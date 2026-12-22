@@ -1,17 +1,17 @@
 #ifndef MAGENTA_H
 #define MAGENTA_H
 
-// Core
-#include "os_types.h"
-
-// Modules
+/* Standard types */
 #include <stdint.h>
-#include <stdio.h>
+#include <stddef.h>
 #include <stdbool.h>
 
+/* Core & Modules */
+#include "os_types.h"
+#include "os_fmt.h"
 #include "os_syscall.h"
 #include "os_kernel.h"
 #include "os_sync.h"
 #include "os_time.h"
 
-#endif
+#endif /* MAGENTA_H */

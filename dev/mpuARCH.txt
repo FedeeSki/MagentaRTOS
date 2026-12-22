@@ -1,3 +1,6 @@
+[NOTA STORICA: documento architetturale della v0.4. Per l'architettura corrente RP2350
+ (MPU senza MMIO/NULL-page, PSPLIM+104, MSPLIM, CPACR, Fault Recorder) vedi docs/book/]
+
 ========================================================================
                       MAGENTARTOS MPU ARCHITECTURE REPORT
                    Target: RP2350 (Cortex-M33 / ARMv8-M)

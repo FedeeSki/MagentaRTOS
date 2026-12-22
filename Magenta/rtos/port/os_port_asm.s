@@ -2,6 +2,19 @@
 .cpu cortex-m33
 .thumb
 
+/* Shared ABI constants — verified against C structs via _Static_assert in os_kernel.c */
+.equ TCB_OFF_STACK_PTR,   0
+.equ TCB_OFF_STACK_BASE,  4
+.equ TCB_OFF_STACK_SIZE,  8
+.equ TCB_OFF_FLAGS,       12
+
+.equ OS_BASEPRI_KERNEL,   0xA0
+.equ OS_CTX_SW_FRAME_MAX, 104
+.equ OS_SW_FRAME_BASIC,   40
+.equ OS_HW_FRAME_BASIC,   32
+.equ OS_HW_FRAME_FPU,     104
+.equ OS_FAULT_STACK_CORR, 5
+
 .global isr_pendsv
 .type isr_pendsv, %function
 .extern currentTCB
@@ -12,39 +25,146 @@
 .type isr_svcall, %function
 .extern OS_Syscall_Handler
 
+.extern OS_Fault_Handler
+
 .section .text
 
-/* isr_svcall: System Call Gatekeeper */
-isr_svcall:
-    /* 1. Determine which stack was in use (MSP or PSP) */
+/* -------------------------------------------------------------------------
+ * Fault Trampolines: zero-stack-push capture of fault_type, frame_ptr, LR
+ * ------------------------------------------------------------------------- */
+.macro FAULT_TRAMPOLINE name, fault_id
+.global \name
+.type \name, %function
+\name:
     TST     LR, #4
     ITE     EQ
-    MRSEQ   R0, MSP
-    MRSNE   R0, PSP
-    
-    /* 2. Extract SVC ID from [Stacked_PC - 2] into R1 */
+    MRSEQ   R1, MSP
+    MRSNE   R1, PSP
+    MOV     R0, #\fault_id
+    MOV     R2, LR
+    B       OS_Fault_Handler
+.endm
+
+FAULT_TRAMPOLINE isr_hardfault,  1
+FAULT_TRAMPOLINE isr_memmanage,  2
+FAULT_TRAMPOLINE isr_busfault,   3
+FAULT_TRAMPOLINE isr_usagefault, 4
+
+/* -------------------------------------------------------------------------
+ * isr_svcall: System Call Gatekeeper (AAPCS 8-byte aligned + bilateral PSP guard)
+ * ------------------------------------------------------------------------- */
+isr_svcall:
+    TST     LR, #4
+    BEQ     svcall_from_msp
+
+    /* Called from PSP (Thread Mode): verify bilateral stack bounds before dereferencing */
+    MRS     R0, PSP
+    LDR     R1, =currentTCB
+    LDR     R1, [R1]
+    CMP     R1, #0
+    BEQ     svcall_stack_corrupt
+
+    /* Frame must be 4-byte aligned */
+    TST     R0, #3
+    BNE     svcall_stack_corrupt
+
+    LDR     R2, [R1, #TCB_OFF_STACK_BASE]   /* R2 = stack_base */
+    LDR     R3, [R1, #TCB_OFF_STACK_SIZE]   /* R3 = stack_size_bytes */
+    ADD     R3, R2, R3                      /* R3 = stack_top */
+
+    /* Lower bound: R0 >= stack_base */
+    CMP     R0, R2
+    BLO     svcall_stack_corrupt
+
+    /* Upper bound: R0 <= stack_top && (stack_top - R0) >= hw_frame_size */
+    CMP     R0, R3
+    BHI     svcall_stack_corrupt
+    SUB     R3, R3, R0
+    TST     LR, #0x10
+    ITE     NE
+    MOVNE   R12, #OS_HW_FRAME_BASIC
+    MOVEQ   R12, #OS_HW_FRAME_FPU
+    CMP     R3, R12
+    BLO     svcall_stack_corrupt
+    B       svcall_dispatch
+
+svcall_from_msp:
+    MRS     R0, MSP
+
+svcall_dispatch:
+    /* Extract SVC immediate from [Stacked_PC - 2] */
     LDR     R1, [R0, #24]
     LDRB    R1, [R1, #-2]
-    
-    /* 3. Prepare arguments for C: R0 = ID, R1 = Pointer to Stack Frame */
-    MOV     R2, R0          /* R2 = pointer */
-    MOV     R0, R1          /* R0 = ID */
-    MOV     R1, R2          /* R1 = pointer */
-    
-    /* 4. Call C Dispatcher */
-    PUSH    {LR}
+
+    /* R0 = SVC ID, R1 = Pointer to stacked frame (R0..R3, R12, LR, PC, xPSR) */
+    MOV     R2, R0
+    MOV     R0, R1
+    MOV     R1, R2
+
+    /* Maintain 8-byte AAPCS alignment on MSP before C call */
+    PUSH    {R4, LR}
     BL      OS_Syscall_Handler
-    POP     {LR}
+    POP     {R4, LR}
     BX      LR
 
-/* isr_pendsv: The working context switch (Clean version) */
+svcall_stack_corrupt:
+    MOV     R1, R0
+    MOV     R0, #OS_FAULT_STACK_CORR
+    MOV     R2, LR
+    B       OS_Fault_Handler
+
+/* -------------------------------------------------------------------------
+ * isr_pendsv: Context Switch with BASEPRI, bilateral PSP guard & PSPLIM+104
+ * ------------------------------------------------------------------------- */
 isr_pendsv:
-    CPSID   I
+    /* Save BASEPRI in R3 and mask kernel exceptions (>= 0xA0) */
+    MRS     R3, BASEPRI
+    MOV     R1, #OS_BASEPRI_KERNEL
+    MSR     BASEPRI_MAX, R1
+    DSB
+    ISB
 
-    /* 1. Save outgoing context */
+    /* 1. Save outgoing context if PSP != 0 */
     MRS     R0, PSP
-    CBZ     R0, skip_context_save
+    CMP     R0, #0
+    BEQ     pendsv_skip_save
 
+    LDR     R1, =currentTCB
+    LDR     R1, [R1]
+    CMP     R1, #0
+    BEQ     pendsv_stack_corrupt
+
+    /* Bilateral guard before writing software frame via R0 */
+    TST     R0, #3
+    BNE     pendsv_stack_corrupt
+
+    LDR     R2, [R1, #TCB_OFF_STACK_BASE]   /* R2 = stack_base */
+    LDR     R12, [R1, #TCB_OFF_STACK_SIZE]  /* R12 = stack_size_bytes */
+    ADD     R12, R2, R12                    /* R12 = stack_top */
+
+    /* Upper bound: R0 <= stack_top && (stack_top - R0) >= hw_frame_size */
+    CMP     R0, R12
+    BHI     pendsv_stack_corrupt
+    SUB     R12, R12, R0
+    TST     LR, #0x10
+    ITE     NE
+    MOVNE   R1, #OS_HW_FRAME_BASIC
+    MOVEQ   R1, #OS_HW_FRAME_FPU
+    CMP     R12, R1
+    BLO     pendsv_stack_corrupt
+
+    /* Lower bound: R0 >= stack_base && (R0 - stack_base) >= sw_frame_size */
+    CMP     R0, R2
+    BLO     pendsv_stack_corrupt
+    SUB     R12, R0, R2
+    TST     LR, #0x10
+    ITE     NE
+    MOVNE   R1, #OS_SW_FRAME_BASIC
+    MOVEQ   R1, #OS_CTX_SW_FRAME_MAX
+    CMP     R12, R1
+    BLO     pendsv_stack_corrupt
+
+    /* Bounds verified: save Lazy FPU (if active) + core callee-saved frame */
     TST     LR, #0x10
     IT      EQ
     VSTMDBEQ R0!, {S16-S31}
@@ -53,31 +173,26 @@ isr_pendsv:
 
     LDR     R1, =currentTCB
     LDR     R1, [R1]
-    STR     R0, [R1]
+    STR     R0, [R1, #TCB_OFF_STACK_PTR]
 
-skip_context_save:
-    /* 2. Call Scheduler */
-    PUSH    {R4, LR}
+pendsv_skip_save:
+    /* 2. Run O(1) Scheduler (keep R3=prev_basepri and LR on 8-byte aligned MSP) */
+    PUSH    {R3, LR}
     BL      OS_Scheduler
-    
-    /* 3. Configure MPU for the new task */
-    LDR     R1, =currentTCB
-    LDR     R1, [R1]        /* R1 = pointer to new TCB */
-    LDR     R0, [R1, #16]   /* R0 = stack_base */
-    LDR     R1, [R1, #20]   /* R1 = stack_size */
-    BL      OS_MPU_Switch   /* Call C function */
-    
-    POP     {R4, LR}
 
-    /* 4. Load incoming context */
+    /* 3. Reconfigure dynamic MPU stack region for incoming task */
     LDR     R1, =currentTCB
     LDR     R1, [R1]
-    
-    /* Set PSPLIM for hardware stack overflow protection */
-    LDR     R2, [R1, #16]   /* R2 = stack_base */
-    MSR     PSPLIM, R2
-    
-    LDR     R0, [R1]        /* R0 = new TCB->stackPtr */
+    LDR     R0, [R1, #TCB_OFF_STACK_BASE]
+    LDR     R1, [R1, #TCB_OFF_STACK_SIZE]
+    BL      OS_MPU_Switch
+
+    POP     {R3, LR}
+
+    /* 4. Restore incoming task context */
+    LDR     R1, =currentTCB
+    LDR     R1, [R1]
+    LDR     R0, [R1, #TCB_OFF_STACK_PTR]
 
     LDMIA   R0!, {R4-R11, R12, LR}
 
@@ -85,27 +200,34 @@ skip_context_save:
     IT      EQ
     VLDMIAEQ R0!, {S16-S31}
 
+    /* Update PSP first, then enforce PSPLIM = stack_base + OS_CTX_SW_FRAME_MAX (104) */
     MSR     PSP, R0
+    LDR     R2, [R1, #TCB_OFF_STACK_BASE]
+    ADD     R2, R2, #OS_CTX_SW_FRAME_MAX
+    MSR     PSPLIM, R2
 
-    /* 5. Determine Privilege: Only force User Mode if flag is NOT set */
-    LDR     R1, =currentTCB
-    LDR     R1, [R1]
-    LDRB    R2, [R1, #35]   /* Offset 35 = flags */
-    TST     R2, #1          /* OS_TASK_FLAG_PRIVILEGED = 0x01 */
-    BNE     skip_user_force
+    /* 5. Set Thread Mode privilege according to TCB->flags BIT0 */
+    LDRB    R2, [R1, #TCB_OFF_FLAGS]
+    TST     R2, #1
+    BNE     pendsv_priv
 
-    /* Force User Mode (Unprivileged) for normal tasks */
-    MOV     R1, #3
+    MOV     R1, #3                  /* Unprivileged Thread Mode + PSP */
     MSR     CONTROL, R1
     ISB
-    B       done_switch
+    B       pendsv_done
 
-skip_user_force:
-    /* Ensure Privileged Mode with PSP */
-    MOV     R1, #2
+pendsv_priv:
+    MOV     R1, #2                  /* Privileged Thread Mode + PSP */
     MSR     CONTROL, R1
     ISB
 
-done_switch:
-    CPSIE   I
+pendsv_done:
+    MSR     BASEPRI, R3
+    ISB
     BX      LR
+
+pendsv_stack_corrupt:
+    MOV     R1, R0
+    MOV     R0, #OS_FAULT_STACK_CORR
+    MOV     R2, LR
+    B       OS_Fault_Handler

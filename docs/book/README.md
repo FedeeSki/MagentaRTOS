@@ -1,0 +1,36 @@
+# MagentaRTOS — Libro di Studio
+
+> **Architettura, Teoria e Implementazione di un Microkernel Real-Time su ARMv8-M (Raspberry Pi Pico 2 WH / RP2350)**
+
+Questo libro accompagna passo dopo passo lo sviluppo di **MagentaRTOS**, documentando sia i **principi teorici** di Sistemi Operativi e Architettura degli Elaboratori, sia l'**evoluzione storica** e le **decisioni ingegneristiche (ADR)** prese sul silicio reale RP2350 — fino all'obiettivo finale di un microkernel privato, isolato via hardware e accessibile via SSH per la domotica domestica.
+
+---
+
+## Indice dei Capitoli
+
+| Cap. | Titolo | Stato | Layer / Tema |
+|---:|---|---|---|
+| 0 | [Genesi, Evoluzione Storica e Visione Microkernel](00_storia_e_visione.md) | Completo | Storia del progetto, osservazioni fisiche, diagnosi v0.x, roadmap |
+| 1 | [Fondamenti Hardware: ARMv8-M (Cortex-M33) e RP2350](01_architettura_rp2350_armv8m.md) | Completo | Modalità CPU, MSP/PSP, PSPLIM, NVIC, Lazy FPU, Memory Map RP2350, PMSAv8 |
+| 2 | [Microkernel Core, Porting ARMv8-M e Scheduler Real-Time $O(1)$](02_kernel_core_e_scheduler_o1.md) | Completo | TCB ABI, `BASEPRI_MAX`, `PSPLIM+104`, `CPACR`, Bitmap+`CLZ`, Time 64-bit, Fault Recorder, Magenta Shell |
+| 3 | Sincronizzazione, IPC e Message Passing *(in arrivo — Fase 2)* | Pianificato | Semaphores, Recursive Mutex via SVC, Priority Inheritance transitiva, Message Queues, Event Flags |
+| 4 | Isolamento Hardware: Microkernel, MPU PMSAv8 e System Calls *(in arrivo — Fase 4)* | Pianificato | User Mode per tutto, 8 regioni MPU, ABI `SVC`, pointer validation, Fault Decoder & Task Recovery |
+| 5 | Networking Embedded, Wi-Fi CYW43439 e Server SSHv2 *(in arrivo — Fase 3)* | Pianificato | Driver CYW43, lwIP su MagentaRTOS, TRNG & SHA-256 hardware RP2350, wolfSSH, Magenta Shell |
+| 6 | Board Support Package, Low Power (Tickless) e Domotica Privata *(in arrivo — Fase 5)* | Pianificato | Driver user-space, Tickless Idle, WFI/Deep Sleep, Dual-Core SMP, pattern per nodi domotici H24 |
+
+---
+
+## Architecture Decision Records (ADR)
+
+Ogni decisione progettuale rilevante è registrata con contesto, alternative valutate, scelta adottata e conseguenze:
+
+- [ADR-0001: Architettura Microkernel rigoroso (User-Mode Services & Drivers)](adr/ADR-0001-microkernel-architecture.md)
+- [ADR-0002: Scheduler Real-Time $O(1)$ a 32 priorità con Bitmap + `CLZ`](adr/ADR-0002-o1-scheduler-32-priorities.md)
+
+---
+
+## Convenzioni del Libro
+
+- Ogni concetto teorico è collegato direttamente al codice sorgente in [`Magenta/rtos/`](../../Magenta/rtos/) e verificato sperimentalmente su hardware **Raspberry Pi Pico 2 WH (RP2350)**.
+- I riferimenti hardware (registri, indirizzi di memoria, comportamento delle eccezioni) sono verificati contro la **ARMv8-M Architecture Reference Manual** e il **datasheeet / SDK ufficiale RP2350**.
+- Il formato Markdown è compatibile con GitHub e strutturato per poter generare un sito/PDF con `mdBook` o `Pandoc` in qualsiasi momento.

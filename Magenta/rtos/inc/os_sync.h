@@ -16,9 +16,9 @@ typedef struct {
  * Mutex structure
  */
 typedef struct os_mutex {
-    os_tcb_t   *owner;
-    uint32_t    lock_count;
-    os_tcb_t   *wait_list;      /* Priority-ordered list of waiting tasks */
+    os_tcb_t        *owner;
+    uint32_t         lock_count;
+    os_tcb_t        *wait_list;  /* Priority-ordered list of waiting tasks */
     struct os_mutex *next_owned; /* Chain of mutexes held by the same task */
 } os_mutex_t;
 
@@ -32,4 +32,7 @@ void OS_MutexInit(os_mutex_t *mutex);
 os_status_t OS_MutexLock(os_mutex_t *mutex);
 void OS_MutexUnlock(os_mutex_t *mutex);
 
-#endif
+/* Kernel-internal cleanup used by OS_Internal_TaskExit */
+void OS_Sync_ReleaseAllOwnedMutexes(os_tcb_t *tcb);
+
+#endif /* OS_SYNC_H */

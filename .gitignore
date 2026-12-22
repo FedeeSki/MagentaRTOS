@@ -12,8 +12,11 @@
 # --- Cartelle di Build ---
 # Solitamente CMake o i Makefile creano una cartella dedicata
 build/
+build_*/
 bin/
 obj/
+__pycache__/
+*.pyc
 
 # --- File di Progetto IDE (specifici dell'utente) ---
 # Visual Studio Code
