@@ -167,9 +167,44 @@ os_status_t OS_Kernel_SetTaskPriority(os_tcb_t *tcb, os_priority_t new_prio) {
     return OS_OK;
 }
 
+/*
+ * Unified atomic task wake helper (caller MUST hold kernel critical section
+ * AND MUST have already detached tcb from any IPC wait_list before calling):
+ *   1. Removes tcb from sorted sleep_list in O(1) if linked
+ *   2. Clears all IPC blocking metadata
+ *   3. Records wait_result and writes it directly to stacked R0 (wait_ret_slot) if waiting in SVC
+ *   4. Transitions task to READY and inserts into O(1) ready_heads[priority]
+ */
+void OS_Kernel_WakeTask(os_tcb_t *tcb, os_status_t result) {
+    if (tcb == NULL || tcb->state == OS_TASK_STATE_TERMINATED) {
+        return;
+    }
+
+    if (tcb->in_sleep_list) {
+        OS_Time_SleepRemove(tcb);
+    }
+
+    tcb->wait_obj_type = OS_WAIT_NONE;
+    tcb->wait_obj_idx  = 0U;
+    tcb->blocked_mutex = NULL;
+    tcb->wait_buf      = NULL;
+    tcb->wait_mask     = 0U;
+    tcb->wait_options  = 0U;
+    tcb->wait_result   = result;
+
+    if (tcb->wait_ret_slot != NULL) {
+        *(tcb->wait_ret_slot) = (uint32_t)result;
+        tcb->wait_ret_slot = NULL;
+    }
+
+    tcb->state = OS_TASK_STATE_READY;
+    OS_Kernel_ReadyInsert(tcb);
+}
+
 /* Internal task creation (allows priority 0 for Idle and arbitrary flags) */
 static os_status_t os_task_create_internal(os_tcb_t *tcb, const char *name,
                                            void (*task_func)(void),
+                                           uintptr_t arg,
                                            os_stack_t *stack_base,
                                            uint32_t stack_size_bytes,
                                            os_priority_t priority,
@@ -219,7 +254,7 @@ static os_status_t os_task_create_internal(os_tcb_t *tcb, const char *name,
     os_stack_t *stack_top = (os_stack_t *)top_addr;
 
     memset(tcb, 0, sizeof(os_tcb_t));
-    tcb->stackPtr         = OS_Port_StackInit(task_func, stack_top);
+    tcb->stackPtr         = OS_Port_StackInit(task_func, arg, stack_top);
     tcb->stack_base       = stack_base;
     tcb->stack_size_bytes = stack_size_bytes;
     tcb->flags            = flags;
@@ -248,8 +283,23 @@ static os_status_t os_task_create_internal(os_tcb_t *tcb, const char *name,
 os_status_t OS_TaskCreate(os_tcb_t *tcb, const char *name, void (*task_func)(void),
                           os_stack_t *stack_base, uint32_t stack_size_bytes,
                           os_priority_t priority) {
-    return os_task_create_internal(tcb, name, task_func, stack_base, stack_size_bytes,
+    return os_task_create_internal(tcb, name, task_func, 0U, stack_base, stack_size_bytes,
                                    priority, OS_TASK_FLAG_STATIC, false);
+}
+
+os_status_t OS_TaskCreateWithArg(os_tcb_t *tcb, const char *name,
+                                 void (*task_func)(uintptr_t), uintptr_t arg,
+                                 os_stack_t *stack_base, uint32_t stack_size_bytes,
+                                 os_priority_t priority, uint8_t extra_flags) {
+    uint8_t safe_flags = (uint8_t)((extra_flags & (uint8_t)~OS_TASK_FLAG_PRIVILEGED) | OS_TASK_FLAG_STATIC);
+    /* ARM AAPCS: R0 carries arg into both (void)(void) and (void)(uintptr_t) entry points */
+    union {
+        void (*fn_arg)(uintptr_t);
+        void (*fn_void)(void);
+    } entry;
+    entry.fn_arg = task_func;
+    return os_task_create_internal(tcb, name, entry.fn_void, arg, stack_base, stack_size_bytes,
+                                   priority, safe_flags, false);
 }
 
 os_status_t OS_TaskCreateWithFlags(os_tcb_t *tcb, const char *name, void (*task_func)(void),
@@ -257,14 +307,14 @@ os_status_t OS_TaskCreateWithFlags(os_tcb_t *tcb, const char *name, void (*task_
                                    os_priority_t priority, uint8_t extra_flags) {
     /* Strip PRIVILEGED bit: unprivileged API cannot mint privileged tasks */
     uint8_t safe_flags = (uint8_t)((extra_flags & (uint8_t)~OS_TASK_FLAG_PRIVILEGED) | OS_TASK_FLAG_STATIC);
-    return os_task_create_internal(tcb, name, task_func, stack_base, stack_size_bytes,
+    return os_task_create_internal(tcb, name, task_func, 0U, stack_base, stack_size_bytes,
                                    priority, safe_flags, false);
 }
 
 os_status_t OS_TaskCreatePrivileged(os_tcb_t *tcb, const char *name, void (*task_func)(void),
                                     os_stack_t *stack_base, uint32_t stack_size_bytes,
                                     os_priority_t priority) {
-    return os_task_create_internal(tcb, name, task_func, stack_base, stack_size_bytes,
+    return os_task_create_internal(tcb, name, task_func, 0U, stack_base, stack_size_bytes,
                                    priority, OS_TASK_FLAG_PRIVILEGED | OS_TASK_FLAG_STATIC, false);
 }
 
@@ -277,6 +327,7 @@ void OS_Init(void) {
     memset(ready_heads, 0, sizeof(ready_heads));
 
     OS_Time_Init();
+    OS_Ipc_Init();
     OS_Syscall_Init();
 
 #ifndef MAGENTA_HOST_TEST
@@ -297,7 +348,7 @@ void OS_Init(void) {
     last_switch_us = OS_Port_GetTimeUs32();
 
     /* Create mandatory Idle task at priority 0 (guarantees ready_bitmap != 0) */
-    (void)os_task_create_internal(&idleTCB, "Idle", OS_IdleTask,
+    (void)os_task_create_internal(&idleTCB, "Idle", OS_IdleTask, 0U,
                                   idle_stack, (uint32_t)sizeof(idle_stack),
                                   OS_PRIO_IDLE,
                                   OS_TASK_FLAG_PRIVILEGED | OS_TASK_FLAG_STATIC,
@@ -305,7 +356,7 @@ void OS_Init(void) {
 
 #ifndef MAGENTA_HOST_TEST
     /* Create dedicated Console Flush task (prio 4, Privileged temporary until Phase 4/5) */
-    (void)os_task_create_internal(&consoleTCB, "Console", OS_Console_TaskFunc,
+    (void)os_task_create_internal(&consoleTCB, "Console", OS_Console_TaskFunc, 0U,
                                   console_stack, (uint32_t)sizeof(console_stack),
                                   4U,
                                   OS_TASK_FLAG_PRIVILEGED | OS_TASK_FLAG_STATIC,
@@ -421,6 +472,39 @@ os_status_t OS_Kernel_GetTaskInfo(uint32_t index, os_task_info_t *out_info) {
     out_info->cpu_time_us      = it->cpu_time_us;
 
     if (it == currentTCB && it->state == OS_TASK_STATE_RUNNING) {
+        uint32_t now_us = OS_Port_GetTimeUs32();
+        out_info->cpu_time_us += (uint64_t)(uint32_t)(now_us - last_switch_us);
+    }
+
+    OS_EXIT_CRITICAL();
+    return OS_OK;
+}
+
+os_status_t OS_Kernel_GetSelfInfo(os_task_info_t *out_info) {
+    if (out_info == NULL) {
+        return OS_ERR_PARAM;
+    }
+    memset(out_info, 0, sizeof(*out_info));
+
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    const os_tcb_t *it = currentTCB;
+    if (it == NULL) {
+        OS_EXIT_CRITICAL();
+        return OS_ERR_NOT_FOUND;
+    }
+
+    out_info->task_id          = it->task_id;
+    memcpy(out_info->name, it->name, OS_TASK_NAME_MAX);
+    out_info->state            = it->state;
+    out_info->priority         = it->priority;
+    out_info->base_priority    = it->base_priority;
+    out_info->flags            = it->flags;
+    out_info->stack_size_bytes = it->stack_size_bytes;
+    out_info->stack_hwm_bytes  = OS_Kernel_ComputeStackHwm(it);
+    out_info->cpu_time_us      = it->cpu_time_us;
+    if (it->state == OS_TASK_STATE_RUNNING) {
         uint32_t now_us = OS_Port_GetTimeUs32();
         out_info->cpu_time_us += (uint64_t)(uint32_t)(now_us - last_switch_us);
     }

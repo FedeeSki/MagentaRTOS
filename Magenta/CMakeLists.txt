@@ -46,6 +46,7 @@ set(MAGENTA_C_SOURCES
 
     # Layer 2: IPC & Sync
     rtos/src/os_sync.c
+    rtos/src/os_fifo.c
 
     # Layer 3 / Syscalls / User-mode Shell & Formatter
     rtos/src/os_fmt.c
@@ -91,6 +92,6 @@ pico_add_extra_outputs(Magenta)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_custom_command(TARGET Magenta POST_BUILD
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/scripts/check_elf_user_isolation.py
-            $<TARGET_FILE:Magenta>
-    COMMENT "Running MagentaRTOS ELF isolation & CLZ post-build verification"
+            --test ${TEST} $<TARGET_FILE:Magenta>
+    COMMENT "Running MagentaRTOS ELF isolation & CLZ post-build verification (TEST=${TEST})"
 )

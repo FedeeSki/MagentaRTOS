@@ -15,6 +15,9 @@
 .equ OS_HW_FRAME_FPU,     104
 .equ OS_FAULT_STACK_CORR, 5
 
+.equ EXC_RETURN_THREAD_PSP_BASIC, 0xFFFFFFFD
+.equ EXC_RETURN_THREAD_PSP_FPU,   0xFFFFFFED
+
 .global isr_pendsv
 .type isr_pendsv, %function
 .extern currentTCB
@@ -27,10 +30,20 @@
 
 .extern OS_Fault_Handler
 
+/* Dedicated 512-byte emergency fault stack (8-byte aligned).
+ * Preserves live MSP frames on Handler-Mode faults while guaranteeing a clean stack
+ * even if the kernel MSP hit MSPLIM. */
+.section .bss.os_fault_stack, "aw", %nobits
+.balign 8
+os_fault_stack:
+    .space 512
+os_fault_stack_top:
+
 .section .text
 
 /* -------------------------------------------------------------------------
- * Fault Trampolines: zero-stack-push capture of fault_type, frame_ptr, LR
+ * Fault Trampolines: capture original MSP/PSP first, then pivot to dedicated
+ * emergency fault stack with MSPLIM cleared so OS_Fault_Handler never faults
  * ------------------------------------------------------------------------- */
 .macro FAULT_TRAMPOLINE name, fault_id
 .global \name
@@ -42,7 +55,7 @@
     MRSNE   R1, PSP
     MOV     R0, #\fault_id
     MOV     R2, LR
-    B       OS_Fault_Handler
+    B       fault_pivot_to_emergency_stack
 .endm
 
 FAULT_TRAMPOLINE isr_hardfault,  1
@@ -50,8 +63,17 @@ FAULT_TRAMPOLINE isr_memmanage,  2
 FAULT_TRAMPOLINE isr_busfault,   3
 FAULT_TRAMPOLINE isr_usagefault, 4
 
+fault_pivot_to_emergency_stack:
+    MOVS    R3, #0
+    MSR     MSPLIM, R3
+    LDR     R3, =os_fault_stack_top
+    MSR     MSP, R3
+    ISB
+    B       OS_Fault_Handler
+
 /* -------------------------------------------------------------------------
  * isr_svcall: System Call Gatekeeper (AAPCS 8-byte aligned + bilateral PSP guard)
+ * Passes R0 = SVC ID, R1 = frame_ptr, R2 = EXC_RETURN to OS_Syscall_Handler
  * ------------------------------------------------------------------------- */
 isr_svcall:
     TST     LR, #4
@@ -96,10 +118,11 @@ svcall_dispatch:
     LDR     R1, [R0, #24]
     LDRB    R1, [R1, #-2]
 
-    /* R0 = SVC ID, R1 = Pointer to stacked frame (R0..R3, R12, LR, PC, xPSR) */
-    MOV     R2, R0
+    /* R0 = SVC ID, R1 = frame_ptr, R2 = EXC_RETURN */
+    MOV     R3, R0
     MOV     R0, R1
-    MOV     R1, R2
+    MOV     R1, R3
+    MOV     R2, LR
 
     /* Maintain 8-byte AAPCS alignment on MSP before C call */
     PUSH    {R4, LR}
@@ -111,10 +134,11 @@ svcall_stack_corrupt:
     MOV     R1, R0
     MOV     R0, #OS_FAULT_STACK_CORR
     MOV     R2, LR
-    B       OS_Fault_Handler
+    B       fault_pivot_to_emergency_stack
 
 /* -------------------------------------------------------------------------
- * isr_pendsv: Context Switch with BASEPRI, bilateral PSP guard & PSPLIM+104
+ * isr_pendsv: Context Switch with BASEPRI, bilateral PSP guard, PSPLIM+104
+ * and EXC_RETURN validation before BX LR
  * ------------------------------------------------------------------------- */
 isr_pendsv:
     /* Save BASEPRI in R3 and mask kernel exceptions (>= 0xA0) */
@@ -196,6 +220,15 @@ pendsv_skip_save:
 
     LDMIA   R0!, {R4-R11, R12, LR}
 
+    /* Defense-in-depth: verify restored LR is strictly an allowed Thread/PSP EXC_RETURN */
+    LDR     R2, =EXC_RETURN_THREAD_PSP_BASIC
+    CMP     LR, R2
+    BEQ     pendsv_lr_valid
+    LDR     R2, =EXC_RETURN_THREAD_PSP_FPU
+    CMP     LR, R2
+    BNE     pendsv_stack_corrupt
+
+pendsv_lr_valid:
     TST     LR, #0x10
     IT      EQ
     VLDMIAEQ R0!, {S16-S31}
@@ -230,4 +263,4 @@ pendsv_stack_corrupt:
     MOV     R1, R0
     MOV     R0, #OS_FAULT_STACK_CORR
     MOV     R2, LR
-    B       OS_Fault_Handler
+    B       fault_pivot_to_emergency_stack

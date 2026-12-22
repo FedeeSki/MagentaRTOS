@@ -22,6 +22,7 @@ static uint64_t g_fake_time_us = 0ULL;
 static uint8_t  g_fake_flash[1024];
 static os_fault_record_t g_fake_fault;
 static bool g_has_fake_fault = false;
+static uintptr_t g_last_stack_init_arg = 0U;
 
 void os_host_trigger_pendsv(void) { g_pendsv_count++; }
 uint32_t os_host_get_time_us32(void) { return (uint32_t)g_fake_time_us; }
@@ -29,8 +30,9 @@ uint64_t os_host_get_time_us64(void) { return g_fake_time_us; }
 uintptr_t OS_Port_FlashStart(void) { return (uintptr_t)g_fake_flash; }
 uintptr_t OS_Port_FlashEnd(void) { return (uintptr_t)(g_fake_flash + sizeof(g_fake_flash)); }
 
-os_stack_t *OS_Port_StackInit(void (*task_func)(void), os_stack_t *stack_top) {
+os_stack_t *OS_Port_StackInit(void (*task_func)(void), uintptr_t arg, os_stack_t *stack_top) {
     (void)task_func;
+    g_last_stack_init_arg = arg;
     return stack_top - 18;
 }
 void OS_Port_InitTick(uint32_t tick_ms) { (void)tick_ms; }
@@ -45,6 +47,7 @@ bool OS_Port_GetLastFault(os_fault_record_t *out_record) {
 }
 
 static void dummy_task(void) {}
+static void dummy_task_arg(uintptr_t arg) { (void)arg; }
 
 /* --- Strict Invariant Checker: ready_bitmap <-> ready_heads[0..31] --- */
 static void assert_ready_invariants(void) {
@@ -108,6 +111,14 @@ static void test_task_create_validation(void) {
                                   OS_TASK_FLAG_PRIVILEGED | OS_TASK_FLAG_SYS_ADMIN) == OS_OK);
     assert((tcb_flag.flags & OS_TASK_FLAG_PRIVILEGED) == 0U);
     assert((tcb_flag.flags & OS_TASK_FLAG_SYS_ADMIN) != 0U);
+
+    /* OS_TaskCreateWithArg passes uintptr_t arg to OS_Port_StackInit & strips PRIVILEGED */
+    __attribute__((aligned(32))) static os_stack_t stk_arg[128];
+    __attribute__((aligned(8)))  static os_tcb_t tcb_arg;
+    assert(OS_TaskCreateWithArg(&tcb_arg, "witharg", dummy_task_arg, (uintptr_t)0xCAFEBABEUL,
+                                stk_arg, sizeof(stk_arg), 7, OS_TASK_FLAG_PRIVILEGED) == OS_OK);
+    assert(g_last_stack_init_arg == (uintptr_t)0xCAFEBABEUL);
+    assert((tcb_arg.flags & OS_TASK_FLAG_PRIVILEGED) == 0U);
 
     /* Stack watermark check: stack painted with 0xA5A5A5A5 -> 0 bytes touched initially in stub */
     assert(OS_Kernel_ComputeStackHwm(&tcb1) == 0U);
@@ -222,12 +233,12 @@ static void test_priority_inheritance_and_task_exit(void) {
     OS_Init();
     __attribute__((aligned(32))) static os_stack_t sL[128], sM[128], sH[128];
     __attribute__((aligned(8)))  static os_tcb_t tL, tM, tH;
-    static os_mutex_t mtx;
 
-    OS_MutexInit(&mtx);
-    assert(OS_TaskCreatePrivileged(&tL, "L", dummy_task, sL, sizeof(sL), 5) == OS_OK);
-    assert(OS_TaskCreatePrivileged(&tM, "M", dummy_task, sM, sizeof(sM), 15) == OS_OK);
-    assert(OS_TaskCreatePrivileged(&tH, "H", dummy_task, sH, sizeof(sH), 25) == OS_OK);
+    os_handle_t mtx = OS_Internal_MutexCreate("mtx_pi");
+    assert(mtx > 0);
+    assert(OS_TaskCreate(&tL, "L", dummy_task, sL, sizeof(sL), 5) == OS_OK);
+    assert(OS_TaskCreate(&tM, "M", dummy_task, sM, sizeof(sM), 15) == OS_OK);
+    assert(OS_TaskCreate(&tH, "H", dummy_task, sH, sizeof(sH), 25) == OS_OK);
 
     /* Start H, make H sleep 2 ticks; M sleeps 2 ticks; L runs and takes mutex */
     OS_Scheduler(); assert(currentTCB == &tH);
@@ -236,8 +247,7 @@ static void test_priority_inheritance_and_task_exit(void) {
     OS_Internal_Delay(2U);
     OS_Scheduler(); assert(currentTCB == &tL);
 
-    assert(OS_MutexLock(&mtx) == OS_OK);
-    assert(mtx.owner == &tL);
+    assert(OS_Internal_MutexLock(mtx, OS_WAIT_FOREVER, NULL) == OS_OK);
 
     /* L sleeps 5 ticks while holding mutex -> test PI when owner is SLEEPING! */
     OS_Internal_Delay(5U);
@@ -247,7 +257,7 @@ static void test_priority_inheritance_and_task_exit(void) {
     (void)OS_Time_Update();
     (void)OS_Time_Update();
     OS_Scheduler(); assert(currentTCB == &tH);
-    assert(OS_MutexLock(&mtx) == OS_OK);
+    assert(OS_Internal_MutexLock(mtx, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
     assert(tH.state == OS_TASK_STATE_BLOCKED);
     assert(tL.priority == 25U);
     assert(tL.state == OS_TASK_STATE_SLEEPING);
@@ -260,11 +270,16 @@ static void test_priority_inheritance_and_task_exit(void) {
     assert(tL.priority == 25U);
     assert_ready_invariants();
 
+    /* Verify OS_Kernel_GetSelfInfo reflects inherited priority */
+    os_task_info_t self_info;
+    assert(OS_Kernel_GetSelfInfo(&self_info) == OS_OK);
+    assert(self_info.priority == 25U && self_info.base_priority == 5U);
+
     /* Now test OS_Internal_TaskExit while owning mutex -> H must inherit mutex and wake up! */
     assert(OS_Internal_TaskExit() == OS_OK);
     assert(tL.state == OS_TASK_STATE_TERMINATED);
-    assert(mtx.owner == &tH);
     assert(tH.state == OS_TASK_STATE_READY);
+    assert(tH.wait_result == OS_OK);
     assert_ready_invariants();
 
     OS_Scheduler();
@@ -280,50 +295,48 @@ static void test_priority_inheritance_and_task_exit(void) {
     assert(OS_Kernel_SetTaskPriority(&tM, 32) == OS_ERR_PARAM);
     assert(OS_Kernel_SetTaskPriority(OS_Kernel_GetIdleTCB(), 5) == OS_ERR_PARAM);
 
-    /* Test OS_MutexUnlock with nested mutexes (priority drops step-by-step) and Semaphores */
+    /* Test OS_Internal_MutexUnlock with nested mutexes (priority drops step-by-step) and Semaphores */
     OS_Init();
     __attribute__((aligned(32))) static os_stack_t sn1[128], sn2[128], sn3[128];
     __attribute__((aligned(8)))  static os_tcb_t tn1, tn2, tn3;
-    static os_mutex_t m1, m2;
-    static os_sem_t sem;
-    OS_MutexInit(&m1);
-    OS_MutexInit(&m2);
-    OS_SemInit(&sem, 1U, 2U);
+    os_handle_t m1 = OS_Internal_MutexCreate("m1");
+    os_handle_t m2 = OS_Internal_MutexCreate("m2");
+    os_handle_t sem = OS_Internal_SemCreate("s1", 1U, 2U);
+    assert(m1 > 0 && m2 > 0 && sem > 0);
 
-    assert(OS_TaskCreatePrivileged(&tn1, "N1", dummy_task, sn1, sizeof(sn1), 5) == OS_OK);
-    assert(OS_TaskCreatePrivileged(&tn2, "N2", dummy_task, sn2, sizeof(sn2), 15) == OS_OK);
-    assert(OS_TaskCreatePrivileged(&tn3, "N3", dummy_task, sn3, sizeof(sn3), 25) == OS_OK);
+    assert(OS_TaskCreate(&tn1, "N1", dummy_task, sn1, sizeof(sn1), 5) == OS_OK);
+    assert(OS_TaskCreate(&tn2, "N2", dummy_task, sn2, sizeof(sn2), 15) == OS_OK);
+    assert(OS_TaskCreate(&tn3, "N3", dummy_task, sn3, sizeof(sn3), 25) == OS_OK);
 
     /* Let N1 acquire m1 & m2 */
     currentTCB = &tn1; tn1.state = OS_TASK_STATE_RUNNING;
-    assert(OS_MutexLock(&m1) == OS_OK);
-    assert(OS_MutexLock(&m2) == OS_OK);
+    assert(OS_Internal_MutexLock(m1, OS_WAIT_FOREVER, NULL) == OS_OK);
+    assert(OS_Internal_MutexLock(m2, OS_WAIT_FOREVER, NULL) == OS_OK);
     /* N2 blocks on m1 -> N1 rises to 15 */
     currentTCB = &tn2; tn2.state = OS_TASK_STATE_RUNNING;
-    assert(OS_MutexLock(&m1) == OS_OK);
+    assert(OS_Internal_MutexLock(m1, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
     assert(tn1.priority == 15U);
     /* N3 blocks on m2 -> N1 rises to 25 */
     currentTCB = &tn3; tn3.state = OS_TASK_STATE_RUNNING;
-    assert(OS_MutexLock(&m2) == OS_OK);
+    assert(OS_Internal_MutexLock(m2, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
     assert(tn1.priority == 25U);
     /* N1 unlocks m2 -> drops to 15 (still holds m1 with N2 waiting!), N3 gets m2 */
     currentTCB = &tn1; tn1.state = OS_TASK_STATE_RUNNING;
-    OS_MutexUnlock(&m2);
+    assert(OS_Internal_MutexUnlock(m2) == OS_OK);
     assert(tn1.priority == 15U);
-    assert(m2.owner == &tn3 && tn3.state == OS_TASK_STATE_READY);
+    assert(tn3.state == OS_TASK_STATE_READY && tn3.wait_result == OS_OK);
     /* N1 unlocks m1 -> drops back to base_priority 5, N2 gets m1 */
-    OS_MutexUnlock(&m1);
+    assert(OS_Internal_MutexUnlock(m1) == OS_OK);
     assert(tn1.priority == 5U);
-    assert(m1.owner == &tn2 && tn2.state == OS_TASK_STATE_READY);
+    assert(tn2.state == OS_TASK_STATE_READY && tn2.wait_result == OS_OK);
     assert_ready_invariants();
 
     /* Semaphore acquire, block, post */
-    assert(OS_SemWait(&sem) == OS_OK);
-    assert(sem.count == 0U);
-    assert(OS_SemWait(&sem) == OS_OK);
+    assert(OS_Internal_SemWait(sem, OS_WAIT_FOREVER, NULL) == OS_OK);
+    assert(OS_Internal_SemWait(sem, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
     assert(tn1.state == OS_TASK_STATE_BLOCKED);
-    OS_SemPost(&sem);
-    assert(tn1.state == OS_TASK_STATE_READY);
+    assert(OS_Internal_SemPost(sem) == OS_OK);
+    assert(tn1.state == OS_TASK_STATE_READY && tn1.wait_result == OS_OK);
     assert_ready_invariants();
 
     printf("[PASS] test_priority_inheritance_and_task_exit\n");
@@ -392,29 +405,43 @@ static void test_syscall_validator_and_dispatch(void) {
 
     /* Syscall permission checks: REBOOT denied without SYS_ADMIN, GPIO denied on non-whitelist pin */
     uint32_t frame[8] = {0};
-    OS_Syscall_Handler(SYSCALL_REBOOT, frame);
+    OS_Syscall_Handler(SYSCALL_REBOOT, frame, 0xFFFFFFFDUL);
     assert((os_status_t)frame[0] == OS_ERR_PERM);
 
     frame[0] = 23U; /* CYW43 REG_ON pin! */
     frame[1] = 1U;
-    OS_Syscall_Handler(SYSCALL_GPIO_SET, frame);
+    OS_Syscall_Handler(SYSCALL_GPIO_SET, frame, 0xFFFFFFFDUL);
     assert((os_status_t)frame[0] == OS_ERR_PERM);
 
     frame[0] = 15U; /* Whitelisted BLUE_LED */
     frame[1] = 1U;
-    OS_Syscall_Handler(SYSCALL_GPIO_SET, frame);
+    OS_Syscall_Handler(SYSCALL_GPIO_SET, frame, 0xFFFFFFFDUL);
     assert((os_status_t)frame[0] == OS_OK);
 
     /* CONSOLE_WRITE > OS_CONSOLE_MAX_WRITE rejected */
     frame[0] = (uint32_t)(uintptr_t)g_fake_flash;
     frame[1] = OS_CONSOLE_MAX_WRITE + 1U;
     frame[2] = 0U;
-    OS_Syscall_Handler(SYSCALL_CONSOLE_WRITE, frame);
+    OS_Syscall_Handler(SYSCALL_CONSOLE_WRITE, frame, 0xFFFFFFFDUL);
     assert((os_status_t)frame[0] == OS_ERR_PARAM);
 
     /* CONSOLE_GETC when RX empty returns -1 */
-    OS_Syscall_Handler(SYSCALL_CONSOLE_GETC, frame);
+    OS_Syscall_Handler(SYSCALL_CONSOLE_GETC, frame, 0xFFFFFFFDUL);
     assert((int32_t)frame[0] == -1);
+
+    /* ValidateBlockingOut: reject output pointer below or inside SVC hardware frame */
+    const uint32_t *fake_frame = (const uint32_t *)(void *)&sU[64]; /* mid-stack */
+    assert(OS_Syscall_ValidateBlockingOut(&tU, fake_frame, 0xFFFFFFFDUL,
+                                          (uintptr_t)&sU[64] + 32U, 16U) == true);
+    assert(OS_Syscall_ValidateBlockingOut(&tU, fake_frame, 0xFFFFFFFDUL,
+                                          (uintptr_t)&sU[64] - 16U, 16U) == false);
+    assert(OS_Syscall_ValidateBlockingOut(&tU, fake_frame, 0xFFFFFFFDUL,
+                                          (uintptr_t)&sU[64] + 16U, 16U) == false);
+    /* With FP frame (EXC_RETURN=0xFFFFFFED, hw_frame=104), +32 is inside FP frame -> rejected, +104 accepted */
+    assert(OS_Syscall_ValidateBlockingOut(&tU, fake_frame, 0xFFFFFFEDUL,
+                                          (uintptr_t)&sU[64] + 32U, 16U) == false);
+    assert(OS_Syscall_ValidateBlockingOut(&tU, fake_frame, 0xFFFFFFEDUL,
+                                          (uintptr_t)&sU[64] + 104U, 16U) == true);
 
     /* Verify TX ring buffer saturation & FINAL dropped counter (1023-byte capacity) */
     extern int32_t OS_Syscall_HostConsoleTxEnqueue(const uint8_t *src, uint32_t len, uint32_t flags);

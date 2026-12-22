@@ -1,0 +1,737 @@
+/*
+ * Host-side Unit Tests for MagentaRTOS Layer 2 IPC & Synchronization
+ * Covers:
+ *   1. Opaque Handle bit-packing, type check, generation bump (use-after-free), Named Registry, Destroy auth
+ *   2. Doubly-linked sleep_list middle/tail removal + wait_ret_slot writeback + no stale re-wake
+ *   3. Semaphores: OS_NO_WAIT, finite timeout, FOREVER, FromISR, Destroy + slot reuse, dynamic PI boost while blocked
+ *   4. Recursive Mutexes: timeout, MutexDestroy busy/free, circular deadlock (OS_ERR_DEADLOCK),
+ *      3-level Transitive Priority Inheritance (L <- Mid <- H) + timeout unwinding chain
+ *   5. Message Queues (os_fifo): bounds check, FIFO order, direct handoff, full-block + atomic FIFO promotion on Recv,
+ *      timeouts, Destroy waking both send+recv waiters + slot reuse, FromISR
+ *   6. Event Flags: WAIT_ANY, WAIT_ALL, CLEAR_ON_EXIT, multi-waiter broadcast, timeout, Destroy + slot reuse, FromISR
+ *   7. OS_Ipc_GetInfo enumeration across all 4 kernel pools
+ */
+#define _GNU_SOURCE
+#include "magenta.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+
+extern os_tcb_t *currentTCB;
+
+/* --- Host Port Stubs --- */
+static uint32_t g_pendsv_count = 0U;
+static uint64_t g_fake_time_us = 0ULL;
+static uint8_t  g_fake_flash[1024];
+
+void os_host_trigger_pendsv(void) { g_pendsv_count++; }
+uint32_t os_host_get_time_us32(void) { return (uint32_t)g_fake_time_us; }
+uint64_t os_host_get_time_us64(void) { return g_fake_time_us; }
+uintptr_t OS_Port_FlashStart(void) { return (uintptr_t)g_fake_flash; }
+uintptr_t OS_Port_FlashEnd(void) { return (uintptr_t)(g_fake_flash + sizeof(g_fake_flash)); }
+
+os_stack_t *OS_Port_StackInit(void (*task_func)(void), uintptr_t arg, os_stack_t *stack_top) {
+    (void)task_func;
+    (void)arg;
+    return stack_top - 18;
+}
+void OS_Port_InitTick(uint32_t tick_ms) { (void)tick_ms; }
+uint32_t OS_Port_ConfigureCoprocessors(void) { return 0U; }
+void OS_Port_EnableFaultHandlers(void) {}
+void OS_Port_Reboot(void) {}
+void OS_Port_FaultRecordBootCheck(void) {}
+bool OS_Port_GetLastFault(os_fault_record_t *out_record) { (void)out_record; return false; }
+
+static void dummy(void) {}
+
+static void assert_ready_invariants(void) {
+    uint32_t bmp = OS_Kernel_GetReadyBitmap();
+    assert((bmp & 1U) != 0U);
+    for (os_priority_t p = 0; p < OS_MAX_PRIORITIES; p++) {
+        os_tcb_t *head = OS_Kernel_GetReadyHead(p);
+        assert((((bmp & (1UL << p)) != 0U)) == (head != NULL));
+        if (head != NULL) {
+            os_tcb_t *it = head;
+            uint32_t n = 0U;
+            do {
+                assert(it->priority == p);
+                assert(it->state == OS_TASK_STATE_READY || it->state == OS_TASK_STATE_RUNNING);
+                assert(it->ready_next->ready_prev == it);
+                it = it->ready_next;
+                assert(++n <= 64U);
+            } while (it != head);
+        }
+    }
+}
+
+static void test_handles_registry_and_permissions(void) {
+    OS_Init();
+    __attribute__((aligned(32))) static os_stack_t s1[128], s2[128], sAdm[128];
+    __attribute__((aligned(8)))  static os_tcb_t t1, t2, tAdm;
+
+    assert(OS_TaskCreate(&t1, "T1", dummy, s1, sizeof(s1), 10) == OS_OK);
+    assert(OS_TaskCreate(&t2, "T2", dummy, s2, sizeof(s2), 10) == OS_OK);
+    assert(OS_TaskCreateWithFlags(&tAdm, "Adm", dummy, sAdm, sizeof(sAdm), 10, OS_TASK_FLAG_SYS_ADMIN) == OS_OK);
+
+    /* Boot-created kernel object (currentTCB == NULL -> creator_id = OS_TASK_ID_KERNEL) */
+    os_handle_t ksem = OS_Kernel_SemCreate("ksem", 0U, 4U);
+    assert(ksem > 0);
+    assert(os_handle_type(ksem) == OS_OBJ_SEM);
+    assert(OS_Internal_IpcFind("ksem") == ksem);
+    /* Duplicate name across different object types must be rejected */
+    assert(OS_Internal_MutexCreate("ksem") == (os_handle_t)OS_ERR_EXISTS);
+    assert(OS_Internal_QueueCreate("ksem", 4U, 4U) == (os_handle_t)OS_ERR_EXISTS);
+    assert(OS_Internal_EventCreate("ksem") == (os_handle_t)OS_ERR_EXISTS);
+
+    /* Normal user T1 cannot destroy kernel-created object, nor another user's object */
+    currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemDestroy(ksem) == OS_ERR_PERM);
+
+    os_handle_t u1_sem = OS_Internal_SemCreate("u1_sem", 1U, 2U);
+    assert(u1_sem > 0);
+
+    /* Wrong type handle rejected */
+    assert(OS_Internal_MutexLock(u1_sem, OS_NO_WAIT, NULL) == OS_ERR_INVALID_HANDLE);
+    assert(OS_Internal_EventSet(u1_sem, 1U) == OS_ERR_INVALID_HANDLE);
+    assert(OS_Internal_QueueDestroy(u1_sem) == OS_ERR_INVALID_HANDLE);
+
+    /* T2 cannot destroy T1's object */
+    currentTCB = &t2; t2.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemDestroy(u1_sem) == OS_ERR_PERM);
+
+    /* SYS_ADMIN can destroy kernel object; creator T1 can destroy u1_sem */
+    currentTCB = &tAdm; tAdm.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemDestroy(ksem) == OS_OK);
+    assert(OS_Internal_IpcFind("ksem") == (os_handle_t)OS_ERR_NOT_FOUND);
+
+    currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemDestroy(u1_sem) == OS_OK);
+
+    /* Re-creating reuses slot with incremented generation -> old handle MUST fail (use-after-free) */
+    os_handle_t u1_sem2 = OS_Internal_SemCreate("u1_sem", 0U, 2U);
+    assert(u1_sem2 > 0);
+    assert(u1_sem2 != u1_sem);
+    assert(os_handle_gen(u1_sem2) != os_handle_gen(u1_sem));
+    assert(OS_Internal_SemPost(u1_sem) == OS_ERR_INVALID_HANDLE);
+    assert(OS_Internal_SemPost(u1_sem2) == OS_OK);
+
+    /* Exact max name length (15 chars + NUL) succeeds, rejects duplicate, and is findable */
+    const char *name15 = "exactly_15chars";
+    const char *name16 = "too_long_16chars";
+    os_handle_t s15 = OS_Internal_SemCreate(name15, 0U, 1U);
+    assert(s15 > 0);
+    assert(OS_Internal_IpcFind(name15) == s15);
+    assert(OS_Internal_SemCreate(name15, 0U, 1U) == (os_handle_t)OS_ERR_EXISTS);
+    assert(OS_Internal_SemDestroy(s15) == OS_OK);
+
+    /* 16-char (or longer) names must be rejected with OS_ERR_PARAM across all 4 Create + IpcFind */
+    assert(OS_Internal_SemCreate(name16, 0U, 1U) == (os_handle_t)OS_ERR_PARAM);
+    assert(OS_Internal_MutexCreate(name16) == (os_handle_t)OS_ERR_PARAM);
+    assert(OS_Internal_QueueCreate(name16, 4U, 4U) == (os_handle_t)OS_ERR_PARAM);
+    assert(OS_Internal_EventCreate(name16) == (os_handle_t)OS_ERR_PARAM);
+    assert(OS_Internal_IpcFind(name16) == (os_handle_t)OS_ERR_PARAM);
+
+    printf("[PASS] test_handles_registry_and_permissions\n");
+}
+
+static void test_sleep_list_middle_removal_and_ret_slot(void) {
+    OS_Init();
+    __attribute__((aligned(32))) static os_stack_t s1[128], s2[128], s3[128];
+    __attribute__((aligned(8)))  static os_tcb_t t1, t2, t3;
+
+    assert(OS_TaskCreate(&t1, "S1", dummy, s1, sizeof(s1), 10) == OS_OK);
+    assert(OS_TaskCreate(&t2, "S2", dummy, s2, sizeof(s2), 11) == OS_OK);
+    assert(OS_TaskCreate(&t3, "S3", dummy, s3, sizeof(s3), 12) == OS_OK);
+
+    os_handle_t sem = OS_Kernel_SemCreate("mid_sem", 0U, 4U);
+    uint32_t ret1 = 0xDEADBEEFUL, ret2 = 0xDEADBEEFUL, ret3 = 0xDEADBEEFUL;
+
+    /* Put 3 tasks in sleep_list at ticks 10, 20, 30 */
+    currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemWait(sem, 10U, &ret1) == OS_INTERNAL_BLOCKED);
+    currentTCB = &t2; t2.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemWait(sem, 20U, &ret2) == OS_INTERNAL_BLOCKED);
+    currentTCB = &t3; t3.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemWait(sem, 30U, &ret3) == OS_INTERNAL_BLOCKED);
+    assert(t1.in_sleep_list && t2.in_sleep_list && t3.in_sleep_list);
+
+    /* Post once -> t3 (highest prio 12, TAIL of sleep_list) wakes with OS_OK */
+    currentTCB = OS_Kernel_GetIdleTCB();
+    assert(OS_Internal_SemPost(sem) == OS_OK);
+    assert(!t3.in_sleep_list && t3.state == OS_TASK_STATE_READY);
+    assert(ret3 == (uint32_t)OS_OK && t3.wait_ret_slot == NULL);
+
+    /* Post again -> t2 (prio 11, MIDDLE of original sleep_list) wakes with OS_OK */
+    assert(OS_Internal_SemPost(sem) == OS_OK);
+    assert(!t2.in_sleep_list && t2.state == OS_TASK_STATE_READY);
+    assert(ret2 == (uint32_t)OS_OK && t2.wait_ret_slot == NULL);
+
+    /* Advance 10 ticks -> only t1 times out with OS_ERR_TIMEOUT */
+    for (int i = 0; i < 10; i++) (void)OS_Time_Update();
+    assert(!t1.in_sleep_list && t1.state == OS_TASK_STATE_READY);
+    assert((os_status_t)ret1 == OS_ERR_TIMEOUT && t1.wait_ret_slot == NULL);
+
+    /* Advance past old wake ticks 20 and 30 -> t2 & t3 must NOT be touched again! */
+    t2.wait_result = OS_OK;
+    t3.wait_result = OS_OK;
+    for (int i = 0; i < 25; i++) (void)OS_Time_Update();
+    assert(t2.wait_result == OS_OK && t3.wait_result == OS_OK);
+    assert_ready_invariants();
+
+    printf("[PASS] test_sleep_list_middle_removal_and_ret_slot\n");
+}
+
+static void test_sem_timeout_destroy_and_dynamic_pi_wake(void) {
+    OS_Init();
+    __attribute__((aligned(32))) static os_stack_t sA[128], sB[128], sH[128];
+    __attribute__((aligned(8)))  static os_tcb_t tA, tB, tH;
+
+    assert(OS_TaskCreate(&tA, "A", dummy, sA, sizeof(sA), 6) == OS_OK);
+    assert(OS_TaskCreate(&tB, "B", dummy, sB, sizeof(sB), 10) == OS_OK);
+    assert(OS_TaskCreate(&tH, "H", dummy, sH, sizeof(sH), 25) == OS_OK);
+
+    os_handle_t sem = OS_Kernel_SemCreate("sem_dyn", 0U, 2U);
+    os_handle_t mtx = OS_Kernel_MutexCreate("mtx_dyn");
+
+    /* OS_NO_WAIT on empty sem returns OS_ERR_TIMEOUT */
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemWait(sem, OS_NO_WAIT, NULL) == OS_ERR_TIMEOUT);
+
+    /* A acquires mtx, then blocks on sem; B (prio 10) also blocks on sem */
+    assert(OS_Internal_MutexLock(mtx, OS_WAIT_FOREVER, NULL) == OS_OK);
+    assert(OS_Internal_SemWait(sem, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = &tB; tB.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemWait(sem, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+
+    /* H (prio 25) blocks on mtx -> boosts A (blocked on sem!) from 6 to 25 */
+    currentTCB = &tH; tH.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexLock(mtx, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    assert(tA.priority == 25U);
+
+    /* Post sem from ISR -> A (dynamic prio 25 > B prio 10) MUST wake first! */
+    assert(OS_SemPostFromISR(sem) == OS_OK);
+    assert(tA.state == OS_TASK_STATE_READY && tB.state == OS_TASK_STATE_BLOCKED);
+
+    /* Destroy sem while B is blocked (also add a finite-timeout waiter) + reuse slot */
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemWait(sem, 5U, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = NULL;
+    assert(OS_Internal_SemDestroy(sem) == OS_OK);
+    assert(tB.state == OS_TASK_STATE_READY && tB.wait_result == OS_ERR_DESTROYED);
+    assert(tA.state == OS_TASK_STATE_READY && tA.wait_result == OS_ERR_DESTROYED);
+    assert(!tA.in_sleep_list);
+
+    /* Reuse slot immediately before tick 5 expires -> new sem must not be disturbed */
+    os_handle_t sem2 = OS_Kernel_SemCreate("sem_dyn", 0U, 2U);
+    assert(sem2 > 0 && sem2 != sem);
+    for (int i = 0; i < 10; i++) (void)OS_Time_Update();
+    assert_ready_invariants();
+
+    printf("[PASS] test_sem_timeout_destroy_and_dynamic_pi_wake\n");
+}
+
+static void test_transitive_pi_deadlock_and_timeout_unwind(void) {
+    OS_Init();
+    __attribute__((aligned(32))) static os_stack_t sL[128], sMid[128], sH[128], sD[128];
+    __attribute__((aligned(8)))  static os_tcb_t tL, tMid, tH, tD;
+
+    assert(OS_TaskCreate(&tL,   "Low",     dummy, sL,   sizeof(sL),   5) == OS_OK);
+    assert(OS_TaskCreate(&tMid, "MidOwn",  dummy, sMid, sizeof(sMid), 12) == OS_OK);
+    assert(OS_TaskCreate(&tD,   "Disturb", dummy, sD,   sizeof(sD),   18) == OS_OK);
+    assert(OS_TaskCreate(&tH,   "High",    dummy, sH,   sizeof(sH),   25) == OS_OK);
+
+    os_handle_t m1 = OS_Kernel_MutexCreate("M1");
+    os_handle_t m2 = OS_Kernel_MutexCreate("M2");
+
+    /* L takes M1 (recursive x2), Mid takes M2 */
+    currentTCB = &tL; tL.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexLock(m1, OS_WAIT_FOREVER, NULL) == OS_OK);
+    assert(OS_Internal_MutexLock(m1, OS_WAIT_FOREVER, NULL) == OS_OK);
+    /* Non-creator cannot destroy kernel-owned mutex -> OS_ERR_PERM;
+     * kernel/creator trying to destroy a busy mutex -> OS_ERR_RESOURCE_BUSY */
+    assert(OS_Internal_MutexDestroy(m1) == OS_ERR_PERM);
+    currentTCB = NULL;
+    assert(OS_Internal_MutexDestroy(m1) == OS_ERR_RESOURCE_BUSY);
+    currentTCB = &tL;
+
+    currentTCB = &tMid; tMid.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexLock(m2, OS_WAIT_FOREVER, NULL) == OS_OK);
+
+    /* Mid blocks on M1 -> L rises from 5 to 12 */
+    assert(OS_Internal_MutexLock(m1, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    assert(tL.priority == 12U);
+
+    /* Circular deadlock check: if L now tries to lock M2 (owned by Mid blocked on M1), must return OS_ERR_DEADLOCK! */
+    currentTCB = &tL; tL.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexLock(m2, OS_WAIT_FOREVER, NULL) == OS_ERR_DEADLOCK);
+    assert(tL.state == OS_TASK_STATE_RUNNING);
+
+    /* H (prio 25) blocks on M2 with finite timeout 4 -> TRANSITIVE PI: Mid -> 25 AND L -> 25! */
+    currentTCB = &tH; tH.state = OS_TASK_STATE_RUNNING;
+    uint32_t retH = 0U;
+    assert(OS_Internal_MutexLock(m2, 4U, &retH) == OS_INTERNAL_BLOCKED);
+    assert(tMid.priority == 25U);
+    assert(tL.priority == 25U);
+    assert_ready_invariants();
+
+    /* Scheduler must pick L (25) over Disturb (18)! */
+    OS_Scheduler();
+    assert(currentTCB == &tL);
+
+    /* Timeout H after 4 ticks -> BOTH Mid (back to 12) and L (back to 12, since Mid still waits on M1) unwind! */
+    for (int i = 0; i < 4; i++) (void)OS_Time_Update();
+    assert(tH.state == OS_TASK_STATE_READY && (os_status_t)retH == OS_ERR_TIMEOUT);
+    assert(tMid.priority == 12U);
+    assert(tL.priority == 12U);
+    assert_ready_invariants();
+
+    /* Now H locks M2 again with FOREVER -> Mid -> 25, L -> 25 */
+    currentTCB = &tH; tH.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexLock(m2, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    assert(tMid.priority == 25U && tL.priority == 25U);
+
+    /* L unlocks M1 twice (recursive) -> L returns to 5, Mid gets M1 at prio 25 */
+    currentTCB = &tL; tL.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexUnlock(m1) == OS_OK); /* lock_count 2 -> 1 */
+    assert(tL.priority == 25U);
+    assert(OS_Internal_MutexUnlock(m1) == OS_OK); /* lock_count 1 -> 0, handoff to Mid */
+    assert(tL.priority == 5U);
+    assert(tMid.state == OS_TASK_STATE_READY && tMid.priority == 25U);
+
+    /* Mid unlocks M2 (handoff to H) and M1 -> Mid returns to base 12 */
+    currentTCB = &tMid; tMid.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexUnlock(m2) == OS_OK);
+    assert(tMid.priority == 12U);
+    assert(tH.state == OS_TASK_STATE_READY && tH.wait_result == OS_OK);
+    assert(OS_Internal_MutexUnlock(m1) == OS_OK);
+
+    /* H unlocks M2 -> now both M1 and M2 can be destroyed cleanly */
+    currentTCB = &tH; tH.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexUnlock(m2) == OS_OK);
+    currentTCB = NULL;
+    assert(OS_Internal_MutexDestroy(m1) == OS_OK);
+    assert(OS_Internal_MutexDestroy(m2) == OS_OK);
+    assert_ready_invariants();
+
+    printf("[PASS] test_transitive_pi_deadlock_and_timeout_unwind\n");
+}
+
+static void test_message_queues_fifo_handoff_timeout_destroy(void) {
+    OS_Init();
+    __attribute__((aligned(32))) static os_stack_t sP1[128], sP2[128], sC[128];
+    __attribute__((aligned(8)))  static os_tcb_t tP1, tP2, tC;
+
+    assert(OS_TaskCreate(&tP1, "P1", dummy, sP1, sizeof(sP1), 10) == OS_OK);
+    assert(OS_TaskCreate(&tP2, "P2", dummy, sP2, sizeof(sP2), 15) == OS_OK);
+    assert(OS_TaskCreate(&tC,  "C",  dummy, sC,  sizeof(sC),  12) == OS_OK);
+
+    /* Bounds & overflow validation */
+    assert(OS_Kernel_QueueCreate("bad0", 0U, 4U) == (os_handle_t)OS_ERR_PARAM);
+    assert(OS_Kernel_QueueCreate("bad1", 4U, 0U) == (os_handle_t)OS_ERR_PARAM);
+    assert(OS_Kernel_QueueCreate("bad2", 513U, 1U) == (os_handle_t)OS_ERR_PARAM);
+    assert(OS_Kernel_QueueCreate("bad3", 64U, 9U) == (os_handle_t)OS_ERR_PARAM); /* 576 > 512 */
+
+    os_handle_t q = OS_Kernel_QueueCreate("q_test", sizeof(uint32_t), 2U);
+    assert(q > 0);
+
+    /* Empty queue recv with OS_NO_WAIT -> OS_ERR_TIMEOUT */
+    uint32_t rx = 0U;
+    currentTCB = &tC; tC.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_QueueRecv(q, &rx, OS_NO_WAIT, NULL) == OS_ERR_TIMEOUT);
+
+    /* Direct handoff: C blocks on empty queue, P1 sends -> C receives directly */
+    uint32_t retC = 0U;
+    assert(OS_Internal_QueueRecv(q, &rx, 10U, &retC) == OS_INTERNAL_BLOCKED);
+    uint32_t v1 = 0x11111111UL;
+    currentTCB = &tP1; tP1.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_QueueSend(q, &v1, OS_NO_WAIT, NULL) == OS_OK);
+    assert(tC.state == OS_TASK_STATE_READY && retC == (uint32_t)OS_OK && rx == v1);
+    assert(!tC.in_sleep_list);
+
+    /* Fill capacity=2 (via normal send + FromISR) */
+    uint32_t v2 = 0x22222222UL, v3 = 0x33333333UL, v4 = 0x44444444UL, v5 = 0x55555555UL;
+    assert(OS_Internal_QueueSend(q, &v2, OS_NO_WAIT, NULL) == OS_OK);
+    assert(OS_QueueSendFromISR(q, &v3) == OS_OK);
+    assert(OS_Internal_QueueSend(q, &v4, OS_NO_WAIT, NULL) == OS_ERR_TIMEOUT);
+
+    uint32_t cnt = 0U, spc = 0U;
+    assert(OS_Internal_QueueGetStats(q, &cnt, &spc) == OS_OK && cnt == 2U && spc == 0U);
+
+    /* P1 (prio 10) and P2 (prio 15) both block sending on full queue */
+    assert(OS_Internal_QueueSend(q, &v4, 5U, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = &tP2; tP2.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_QueueSend(q, &v5, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+
+    /* C receives v2 -> P2 (higher prio 15!) is atomically promoted into ring tail; ring now holds [v3, v5] */
+    currentTCB = &tC; tC.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_QueueRecv(q, &rx, OS_NO_WAIT, NULL) == OS_OK && rx == v2);
+    assert(tP2.state == OS_TASK_STATE_READY && tP2.wait_result == OS_OK);
+    assert(tP1.state == OS_TASK_STATE_BLOCKED);
+
+    /* Next two receives must return v3 then v5 (strict FIFO!), and first one promotes P1's v4 */
+    assert(OS_Internal_QueueRecv(q, &rx, OS_NO_WAIT, NULL) == OS_OK && rx == v3);
+    assert(tP1.state == OS_TASK_STATE_READY && tP1.wait_result == OS_OK);
+    assert(OS_Internal_QueueRecv(q, &rx, OS_NO_WAIT, NULL) == OS_OK && rx == v5);
+    assert(OS_Internal_QueueRecv(q, &rx, OS_NO_WAIT, NULL) == OS_OK && rx == v4);
+
+    /* QueueDestroy with blocked receiver AND blocked sender + slot reuse */
+    assert(OS_Internal_QueueRecv(q, &rx, 6U, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = NULL;
+    assert(OS_Internal_QueueDestroy(q) == OS_OK);
+    assert(tC.state == OS_TASK_STATE_READY && tC.wait_result == OS_ERR_DESTROYED);
+    assert(!tC.in_sleep_list);
+
+    /* Reuse slot with a full queue and destroy with blocked sender */
+    os_handle_t q2 = OS_Kernel_QueueCreate("q_test", sizeof(uint32_t), 1U);
+    assert(q2 > 0 && q2 != q);
+    assert(OS_Internal_QueueSend(q2, &v1, OS_NO_WAIT, NULL) == OS_OK);
+    currentTCB = &tP1; tP1.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_QueueSend(q2, &v2, 6U, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = NULL;
+    assert(OS_Internal_QueueDestroy(q2) == OS_OK);
+    assert(tP1.state == OS_TASK_STATE_READY && tP1.wait_result == OS_ERR_DESTROYED);
+    for (int i = 0; i < 10; i++) (void)OS_Time_Update();
+    assert_ready_invariants();
+
+    printf("[PASS] test_message_queues_fifo_handoff_timeout_destroy\n");
+}
+
+static void test_event_flags_broadcast_clear_timeout_destroy(void) {
+    OS_Init();
+    __attribute__((aligned(32))) static os_stack_t s1[128], s2[128], s3[128];
+    __attribute__((aligned(8)))  static os_tcb_t t1, t2, t3;
+
+    assert(OS_TaskCreate(&t1, "E1", dummy, s1, sizeof(s1), 10) == OS_OK);
+    assert(OS_TaskCreate(&t2, "E2", dummy, s2, sizeof(s2), 12) == OS_OK);
+    assert(OS_TaskCreate(&t3, "E3", dummy, s3, sizeof(s3), 14) == OS_OK);
+
+    os_handle_t ev = OS_Kernel_EventCreate("evt_test");
+    assert(ev > 0);
+
+    uint32_t out1 = 0U, out2 = 0U, out3 = 0U;
+    /* mask == 0 -> OS_ERR_PARAM */
+    currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_EventWait(ev, 0U, OS_EVENT_WAIT_ANY, &out1, OS_NO_WAIT, NULL) == OS_ERR_PARAM);
+    assert(OS_Internal_EventWait(ev, 0x3U, OS_EVENT_WAIT_ANY, &out1, OS_NO_WAIT, NULL) == OS_ERR_TIMEOUT);
+
+    /* E1 waits ANY(0x3), E2 waits ALL(0x3)|CLEAR, E3 waits ALL(0x7) with timeout 3 */
+    assert(OS_Internal_EventWait(ev, 0x3U, OS_EVENT_WAIT_ANY, &out1, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = &t2; t2.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_EventWait(ev, 0x3U, OS_EVENT_WAIT_ALL | OS_EVENT_CLEAR_ON_EXIT, &out2, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = &t3; t3.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_EventWait(ev, 0x7U, OS_EVENT_WAIT_ALL, &out3, 3U, NULL) == OS_INTERNAL_BLOCKED);
+
+    /* Set bit 0 via FromISR -> E1 wakes (WAIT_ANY), E2 & E3 remain blocked */
+    assert(OS_EventSetFromISR(ev, 0x1U) == OS_OK);
+    assert(t1.state == OS_TASK_STATE_READY && out1 == 0x1U);
+    assert(t2.state == OS_TASK_STATE_BLOCKED && t3.state == OS_TASK_STATE_BLOCKED);
+
+    /* Set bit 1 -> E2 wakes (WAIT_ALL 0x3) and CLEAR_ON_EXIT clears bits 0x3! */
+    assert(OS_Internal_EventSet(ev, 0x2U) == OS_OK);
+    assert(t2.state == OS_TASK_STATE_READY && out2 == 0x3U);
+    /* Verify bits were cleared: immediate WAIT_ANY on 0x3 must timeout */
+    currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_EventWait(ev, 0x3U, OS_EVENT_WAIT_ANY, &out1, OS_NO_WAIT, NULL) == OS_ERR_TIMEOUT);
+
+    /* Advance 3 ticks -> E3 times out */
+    for (int i = 0; i < 3; i++) (void)OS_Time_Update();
+    assert(t3.state == OS_TASK_STATE_READY && t3.wait_result == OS_ERR_TIMEOUT);
+
+    /* Multi-waiter broadcast: both E1 & E2 wait ANY(0x8), single Set(0x8) wakes both */
+    currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_EventWait(ev, 0x8U, OS_EVENT_WAIT_ANY, &out1, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = &t2; t2.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_EventWait(ev, 0x8U, OS_EVENT_WAIT_ANY | OS_EVENT_CLEAR_ON_EXIT, &out2, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    assert(OS_Internal_EventSet(ev, 0x8U) == OS_OK);
+    assert(t1.state == OS_TASK_STATE_READY && out1 == 0x8U);
+    assert(t2.state == OS_TASK_STATE_READY && out2 == 0x8U);
+
+    /* EventDestroy wakes blocked waiter + slot reuse */
+    currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_EventWait(ev, 0x1U, OS_EVENT_WAIT_ANY, &out1, 5U, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = NULL;
+    assert(OS_Internal_EventDestroy(ev) == OS_OK);
+    assert(t1.state == OS_TASK_STATE_READY && t1.wait_result == OS_ERR_DESTROYED);
+    assert(!t1.in_sleep_list);
+    os_handle_t ev2 = OS_Kernel_EventCreate("evt_test");
+    assert(ev2 > 0 && ev2 != ev);
+    for (int i = 0; i < 8; i++) (void)OS_Time_Update();
+
+    /* Verify OS_Ipc_GetInfo enumerates across all 4 pools */
+    os_handle_t s = OS_Kernel_SemCreate("isem", 2U, 5U);
+    os_handle_t m = OS_Kernel_MutexCreate("imtx");
+    os_handle_t q = OS_Kernel_QueueCreate("ique", 4U, 4U);
+    assert(s > 0 && m > 0 && q > 0);
+    os_ipc_info_t info;
+    uint32_t seen_types = 0U;
+    for (uint32_t i = 0U; i < 32U; i++) {
+        if (OS_Ipc_GetInfo(i, &info) != OS_OK) break;
+        seen_types |= (1UL << info.type);
+    }
+    assert((seen_types & (1UL << OS_OBJ_SEM)) != 0U);
+    assert((seen_types & (1UL << OS_OBJ_MUTEX)) != 0U);
+    assert((seen_types & (1UL << OS_OBJ_QUEUE)) != 0U);
+    assert((seen_types & (1UL << OS_OBJ_EVENT)) != 0U);
+    assert_ready_invariants();
+
+    printf("[PASS] test_event_flags_broadcast_clear_timeout_destroy\n");
+}
+
+static void test_pendsv_preemption_semantics(void) {
+    OS_Init();
+    __attribute__((aligned(32))) static os_stack_t sA[128], sB[128], sL[128], sH[128];
+    __attribute__((aligned(8)))  static os_tcb_t tA, tB, tL, tH;
+
+    assert(OS_TaskCreate(&tL, "Low",   dummy, sL, sizeof(sL), 5)  == OS_OK);
+    assert(OS_TaskCreate(&tA, "PeerA", dummy, sA, sizeof(sA), 10) == OS_OK);
+    assert(OS_TaskCreate(&tB, "PeerB", dummy, sB, sizeof(sB), 10) == OS_OK);
+    assert(OS_TaskCreate(&tH, "High",  dummy, sH, sizeof(sH), 20) == OS_OK);
+
+    os_handle_t m   = OS_Kernel_MutexCreate("p_mtx");
+    os_handle_t sem = OS_Kernel_SemCreate("p_sem", 0U, 2U);
+    os_handle_t q   = OS_Kernel_QueueCreate("p_q", sizeof(uint32_t), 2U);
+    os_handle_t ev  = OS_Kernel_EventCreate("p_ev");
+
+    /* Block High on sem so only Low(5), PeerA(10), PeerB(10) are ready */
+    currentTCB = &tH; tH.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemWait(sem, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+
+    /* 1. Uncontended MutexUnlock with equal-priority peer ready must NOT trigger PendSV (delta == 0) */
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexLock(m, OS_NO_WAIT, NULL) == OS_OK);
+    uint32_t before = g_pendsv_count;
+    assert(OS_Internal_MutexUnlock(m) == OS_OK);
+    assert(g_pendsv_count == before);
+
+    /* 2. Waking a lower-or-equal priority task via SemPost/EventSet/QueueSend must NOT trigger PendSV */
+    currentTCB = &tL; tL.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_EventWait(ev, 0x1U, OS_EVENT_WAIT_ANY, NULL, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = &tB; tB.state = OS_TASK_STATE_RUNNING;
+    uint32_t dummy_out = 0U;
+    assert(OS_Internal_QueueRecv(q, &dummy_out, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    before = g_pendsv_count;
+    assert(OS_Internal_EventSet(ev, 0x1U) == OS_OK); /* wakes tL (5 < 10) */
+    assert(g_pendsv_count == before);
+    uint32_t val = 77U;
+    assert(OS_Internal_QueueSend(q, &val, OS_NO_WAIT, NULL) == OS_OK); /* wakes tB (10 == 10) */
+    assert(g_pendsv_count == before);
+
+    /* 3. Waking a strictly higher-priority task via FromISR MUST trigger PendSV (delta >= 1) */
+    before = g_pendsv_count;
+    assert(OS_SemPostFromISR(sem) == OS_OK); /* wakes tH (20 > 10) */
+    assert(g_pendsv_count > before);
+
+    /* Also test QueueSendFromISR & EventSetFromISR waking High (20 > 10) */
+    currentTCB = &tH; tH.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_QueueRecv(q, &dummy_out, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    before = g_pendsv_count;
+    assert(OS_QueueSendFromISR(q, &val) == OS_OK);
+    assert(g_pendsv_count > before);
+
+    currentTCB = &tH; tH.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_EventWait(ev, 0x2U, OS_EVENT_WAIT_ANY, NULL, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    before = g_pendsv_count;
+    assert(OS_EventSetFromISR(ev, 0x2U) == OS_OK);
+    assert(g_pendsv_count > before);
+
+    /* 4. MutexUnlock that drops boosted Low(20->5) below ready PeerA(10) & High(20) MUST trigger PendSV */
+    currentTCB = &tL; tL.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexLock(m, OS_NO_WAIT, NULL) == OS_OK);
+    currentTCB = &tH; tH.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexLock(m, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    assert(tL.priority == 20U);
+    currentTCB = &tL; tL.state = OS_TASK_STATE_RUNNING;
+    before = g_pendsv_count;
+    assert(OS_Internal_MutexUnlock(m) == OS_OK);
+    assert(tL.priority == 5U);
+    assert(g_pendsv_count > before);
+
+    assert_ready_invariants();
+    printf("[PASS] test_pendsv_preemption_semantics\n");
+}
+
+static void test_syscall_ipc_dispatch_and_blocking_out(void) {
+    OS_Init();
+
+    /* Allocate a 4KB stack strictly below 4GB (MAP_32BIT) so 32-bit ARM SVC frame registers
+     * can carry real pointers losslessly on 64-bit x86-64 host under ASan+UBSan! */
+    void *low_page = mmap(NULL, 4096U, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    assert(low_page != MAP_FAILED);
+    assert(((uintptr_t)low_page + 4096U) <= 0xFFFFFFFFULL);
+
+    os_stack_t *sU = (os_stack_t *)low_page; /* 1024 words = 4096 bytes */
+    __attribute__((aligned(8))) static os_tcb_t tU;
+    assert(OS_TaskCreate(&tU, "UserIPC", dummy, sU, 2048U, 10) == OS_OK);
+    currentTCB = &tU;
+    tU.state = OS_TASK_STATE_RUNNING;
+
+    /* Simulated SVC hardware frame in middle of tU's 2048-byte stack (word 256 = offset 1024) */
+    uint32_t *frame = &sU[256];
+    memset(frame, 0, 32U);
+
+    /* 1. SYSCALL_SEM_CREATE: valid name, 16-char name rejected, out-of-stack kernel ptr rejected */
+    char *u_name = (char *)&sU[320];
+    strcpy(u_name, "svc_sem");
+    frame[0] = (uint32_t)(uintptr_t)u_name;
+    frame[1] = 0U;
+    frame[2] = 2U;
+    OS_Syscall_Handler(SYSCALL_SEM_CREATE, frame, 0xFFFFFFFDUL);
+    os_handle_t sem = (os_handle_t)frame[0];
+    assert(sem > 0 && os_handle_type(sem) == OS_OBJ_SEM);
+
+    /* 16-char name (no NUL within OS_IPC_NAME_MAX=16) MUST fail with OS_ERR_PARAM */
+    memcpy(u_name, "name_is_16_chars", 16U);
+    frame[0] = (uint32_t)(uintptr_t)u_name;
+    frame[1] = 0U;
+    frame[2] = 2U;
+    OS_Syscall_Handler(SYSCALL_SEM_CREATE, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PARAM);
+
+    /* Out-of-stack address (second half of low_page, outside [sU, sU+2048)) MUST fail on IPC_FIND */
+    char *outside_name = (char *)&sU[600];
+    strcpy(outside_name, "svc_sem");
+    frame[0] = (uint32_t)(uintptr_t)outside_name;
+    OS_Syscall_Handler(SYSCALL_IPC_FIND, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PARAM);
+
+    /* Valid SYSCALL_IPC_FIND succeeds */
+    strcpy(u_name, "svc_sem");
+    frame[0] = (uint32_t)(uintptr_t)u_name;
+    OS_Syscall_Handler(SYSCALL_IPC_FIND, frame, 0xFFFFFFFDUL);
+    assert((os_handle_t)frame[0] == sem);
+
+    /* 2. Blocking SYSCALL_SEM_WAIT: frame[0] MUST stay intact while OS_INTERNAL_BLOCKED,
+     * and receive OS_OK / OS_ERR_TIMEOUT / OS_ERR_DESTROYED via wait_ret_slot! */
+    frame[0] = (uint32_t)sem;
+    frame[1] = 10U;
+    OS_Syscall_Handler(SYSCALL_SEM_WAIT, frame, 0xFFFFFFFDUL);
+    assert(tU.state == OS_TASK_STATE_BLOCKED);
+    assert(frame[0] == (uint32_t)sem);
+    assert(tU.wait_ret_slot == &frame[0]);
+
+    currentTCB = NULL;
+    assert(OS_Internal_SemPost(sem) == OS_OK);
+    assert(tU.state == OS_TASK_STATE_READY);
+    assert((os_status_t)frame[0] == OS_OK);
+
+    currentTCB = &tU; tU.state = OS_TASK_STATE_RUNNING;
+    frame[0] = (uint32_t)sem;
+    frame[1] = 3U;
+    OS_Syscall_Handler(SYSCALL_SEM_WAIT, frame, 0xFFFFFFFDUL);
+    assert(tU.state == OS_TASK_STATE_BLOCKED);
+    assert(frame[0] == (uint32_t)sem);
+    for (int i = 0; i < 3; i++) (void)OS_Time_Update();
+    assert(tU.state == OS_TASK_STATE_READY);
+    assert((os_status_t)frame[0] == OS_ERR_TIMEOUT);
+
+    currentTCB = &tU; tU.state = OS_TASK_STATE_RUNNING;
+    frame[0] = (uint32_t)sem;
+    frame[1] = OS_WAIT_FOREVER;
+    OS_Syscall_Handler(SYSCALL_SEM_WAIT, frame, 0xFFFFFFFDUL);
+    assert(tU.state == OS_TASK_STATE_BLOCKED);
+    currentTCB = NULL;
+    assert(OS_Internal_SemDestroy(sem) == OS_OK);
+    assert((os_status_t)frame[0] == OS_ERR_DESTROYED);
+
+    /* 3. OS_Syscall_ValidateBlockingOut via SYSCALL_QUEUE_RECV (both 32B basic & 104B FPU frames) */
+    currentTCB = &tU; tU.state = OS_TASK_STATE_RUNNING;
+    os_handle_t q  = OS_Kernel_QueueCreate("svc_q", sizeof(uint32_t), 2U);
+    os_handle_t ev = OS_Kernel_EventCreate("svc_ev");
+    assert(q > 0 && ev > 0);
+
+    /* &sU[240] is inside [stack_base+104, stack_top) BUT below frame (&sU[256]) -> REJECTED! */
+    uint32_t *below_sp = &sU[240];
+    assert(OS_Syscall_ValidateUserBuffer(&tU, (uintptr_t)below_sp, sizeof(uint32_t), true));
+    frame[0] = (uint32_t)q;
+    frame[1] = (uint32_t)(uintptr_t)below_sp;
+    frame[2] = OS_NO_WAIT;
+    OS_Syscall_Handler(SYSCALL_QUEUE_RECV, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PARAM);
+
+    /* &sU[268] is above 32B frame (&sU[264]) but inside 104B FPU frame (&sU[282]) -> REJECTED for 0xFFFFFFED! */
+    uint32_t *inside_fpu_frame = &sU[268];
+    frame[0] = (uint32_t)q;
+    frame[1] = (uint32_t)(uintptr_t)inside_fpu_frame;
+    frame[2] = OS_NO_WAIT;
+    OS_Syscall_Handler(SYSCALL_QUEUE_RECV, frame, 0xFFFFFFEDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PARAM);
+
+    /* Above FPU frame (&sU[340]) succeeds on QueueSend + QueueRecv + QueueStats */
+    uint32_t *safe_in  = &sU[340];
+    uint32_t *safe_out = &sU[344];
+    *safe_in = 0xCAFE1234UL;
+    frame[0] = (uint32_t)q;
+    frame[1] = (uint32_t)(uintptr_t)safe_in;
+    frame[2] = OS_NO_WAIT;
+    OS_Syscall_Handler(SYSCALL_QUEUE_SEND, frame, 0xFFFFFFEDUL);
+    assert((os_status_t)frame[0] == OS_OK);
+
+    uint32_t *q_cnt = &sU[348];
+    uint32_t *q_spc = &sU[352];
+    frame[0] = (uint32_t)q;
+    frame[1] = (uint32_t)(uintptr_t)q_cnt;
+    frame[2] = (uint32_t)(uintptr_t)q_spc;
+    OS_Syscall_Handler(SYSCALL_QUEUE_STATS, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_OK && *q_cnt == 1U && *q_spc == 1U);
+
+    frame[0] = (uint32_t)q;
+    frame[1] = (uint32_t)(uintptr_t)safe_out;
+    frame[2] = OS_NO_WAIT;
+    OS_Syscall_Handler(SYSCALL_QUEUE_RECV, frame, 0xFFFFFFEDUL);
+    assert((os_status_t)frame[0] == OS_OK && *safe_out == 0xCAFE1234UL);
+
+    /* 4. SYSCALL_EVENT_WAIT: below-SP rejected; above-SP blocks and writes matched_bits on wake */
+    frame[0] = (uint32_t)(uintptr_t)&sU[220];
+    OS_Syscall_Handler(SYSCALL_EVENT_WAIT, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PARAM);
+
+    os_event_wait_req_t *req = (os_event_wait_req_t *)(void *)&sU[360];
+    req->handle       = ev;
+    req->wait_mask    = 0x5U;
+    req->options      = OS_EVENT_WAIT_ALL | OS_EVENT_CLEAR_ON_EXIT;
+    req->timeout_ms   = OS_WAIT_FOREVER;
+    req->matched_bits = 0U;
+    frame[0] = (uint32_t)(uintptr_t)req;
+    OS_Syscall_Handler(SYSCALL_EVENT_WAIT, frame, 0xFFFFFFFDUL);
+    assert(tU.state == OS_TASK_STATE_BLOCKED);
+
+    currentTCB = NULL;
+    assert(OS_Internal_EventSet(ev, 0x5U) == OS_OK);
+    assert((os_status_t)frame[0] == OS_OK);
+    assert(req->matched_bits == 0x5U);
+
+    /* 5. SYSCALL_GET_SELF_INFO & SYSCALL_GET_IPC_INFO */
+    currentTCB = &tU; tU.state = OS_TASK_STATE_RUNNING;
+    os_task_info_t *self_out = (os_task_info_t *)(void *)&sU[380];
+    frame[0] = (uint32_t)(uintptr_t)self_out;
+    OS_Syscall_Handler(SYSCALL_GET_SELF_INFO, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_OK && self_out->priority == 10U);
+
+    os_ipc_info_t *ipc_out = (os_ipc_info_t *)(void *)&sU[420];
+    frame[0] = 0U;
+    frame[1] = (uint32_t)(uintptr_t)ipc_out;
+    OS_Syscall_Handler(SYSCALL_GET_IPC_INFO, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_OK && ipc_out->handle > 0);
+
+    assert(munmap(low_page, 4096U) == 0);
+    printf("[PASS] test_syscall_ipc_dispatch_and_blocking_out\n");
+}
+
+int main(void) {
+    test_handles_registry_and_permissions();
+    test_sleep_list_middle_removal_and_ret_slot();
+    test_sem_timeout_destroy_and_dynamic_pi_wake();
+    test_transitive_pi_deadlock_and_timeout_unwind();
+    test_message_queues_fifo_handoff_timeout_destroy();
+    test_event_flags_broadcast_clear_timeout_destroy();
+    test_pendsv_preemption_semantics();
+    test_syscall_ipc_dispatch_and_blocking_out();
+    printf("ALL IPC HOST TESTS PASSED!\n");
+    return 0;
+}

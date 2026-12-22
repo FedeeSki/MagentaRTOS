@@ -159,7 +159,7 @@ Tutti e 4 i fault (`HardFault`, `MemManage`, `BusFault`, `UsageFault`, più `Sta
 3. Legge `PC`/`LR`/`xPSR` dal frame **solo se** non sono attivi `MSTKERR`/`STKERR`/`STKOF` e `frame_ptr` ricade nello stack valido (`[__StackBottom, __StackTop)` per MSP, `[stack_base, stack_top)` per PSP); altrimenti imposta `frame_valid = 0`.
 4. Commit atomico di `checksum` + `magic` (`0xFA17C0DE`). Al boot successivo `OS_Init()` stampa il report, ne tiene copia per il comando `faults` e invalida subito il `magic`.
 
-> **Limite noto**: con `MSPLIM = __StackBottom` attivo, se un overflow dovesse colpire lo stack del kernel stesso (`MSP`), il `push` nel prologo C di `OS_Fault_Handler` potrebbe fallire prima di armare il watchdog. Prima della Fase 3 i trampoline di fault azzereranno `MSPLIM` e riporteranno `MSP` a `__StackTop` prima del salto a `OS_Fault_Handler`.
+> **Nota evolutiva (risolto in Fase 2)**: in Fase 1, con `MSPLIM = __StackBottom` attivo, un eventuale overflow dello stack del kernel (`MSP`) avrebbe potuto colpire il prologo C di `OS_Fault_Handler`. Questo limite è stato chiuso in Fase 2 introducendo lo stack di emergenza statico dedicato `os_fault_stack` (512 B) con azzeramento di `MSPLIM` e pivot su `os_fault_stack_top` prima del salto a `OS_Fault_Handler` (vedi [Capitolo 3, §3.4](03_ipc_e_sincronizzazione.md#34-sicurezza-delle-scritture-differite-e-difesa-di-pendsv-e-fault)).
 
 ---
 

@@ -50,7 +50,7 @@ static const char *fault_type_str(uint32_t ft) {
 }
 
 /*
- * Common Fault Handler (called from assembly trampolines in os_port_asm.s).
+ * Common Fault Handler (invoked on dedicated emergency fault stack by os_port_asm.s).
  * Strict anti-lockup order:
  *   1. Arm watchdog_reboot(0, 0, 50) FIRST so no secondary fault can permanently lock up the board.
  *   2. Save CFSR, HFSR, MMFAR, BFAR, exc_return, frame_ptr and task identity.
@@ -80,7 +80,7 @@ void OS_Fault_Handler(uint32_t fault_type, uint32_t frame_ptr, uint32_t exc_retu
     g_boot_fault_record.pc          = 0U;
     g_boot_fault_record.lr          = 0U;
     g_boot_fault_record.psr         = 0U;
-    g_boot_fault_record.task_id     = 0xFFFFFFFFUL;
+    g_boot_fault_record.task_id     = OS_TASK_ID_KERNEL;
     g_boot_fault_record.frame_valid = 0U;
     g_boot_fault_record.reserved[0] = 0U;
     g_boot_fault_record.reserved[1] = 0U;
@@ -89,7 +89,7 @@ void OS_Fault_Handler(uint32_t fault_type, uint32_t frame_ptr, uint32_t exc_retu
         g_boot_fault_record.task_name[i] = '\0';
     }
 
-    /* Validate currentTCB pointer is within BSS/SRAM before dereferencing */
+    /* Validate currentTCB pointer is within SRAM before dereferencing */
     os_tcb_t *tcb = currentTCB;
     uintptr_t tcb_addr = (uintptr_t)tcb;
     uintptr_t sram_lo = (uintptr_t)SRAM_BASE;
@@ -198,8 +198,8 @@ bool OS_Port_GetLastFault(os_fault_record_t *out_record) {
 #define INITIAL_XPSR 0x01000000UL
 #define INITIAL_LR   0xFFFFFFFDUL /* Thread Mode, PSP, Basic (non-FP) frame */
 
-/* Initialize task stack with synthetic context; LR points to OS_TaskExit for clean termination */
-os_stack_t *OS_Port_StackInit(void (*task_func)(void), os_stack_t *stack_top) {
+/* Initialize task stack with synthetic context; R0 receives arg and LR points to OS_TaskExit */
+os_stack_t *OS_Port_StackInit(void (*task_func)(void), uintptr_t arg, os_stack_t *stack_top) {
     stack_top = (os_stack_t *)(((uintptr_t)stack_top) & ~(uintptr_t)0x7U);
 
     /* Hardware Stack Frame (8 words = 32 bytes) */
@@ -210,7 +210,7 @@ os_stack_t *OS_Port_StackInit(void (*task_func)(void), os_stack_t *stack_top) {
     stack_top--; *stack_top = 0x03030303UL; /* R3  */
     stack_top--; *stack_top = 0x02020202UL; /* R2  */
     stack_top--; *stack_top = 0x01010101UL; /* R1  */
-    stack_top--; *stack_top = 0x00000000UL; /* R0  */
+    stack_top--; *stack_top = (os_stack_t)arg; /* R0: optional task argument */
 
     /* Software Stack Frame (10 words = 40 bytes, keeps 8-byte AAPCS alignment) */
     stack_top--; *stack_top = INITIAL_LR;   /* EXC_RETURN */

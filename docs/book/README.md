@@ -13,7 +13,7 @@ Questo libro accompagna passo dopo passo lo sviluppo di **MagentaRTOS**, documen
 | 0 | [Genesi, Evoluzione Storica e Visione Microkernel](00_storia_e_visione.md) | Completo | Storia del progetto, osservazioni fisiche, diagnosi v0.x, roadmap |
 | 1 | [Fondamenti Hardware: ARMv8-M (Cortex-M33) e RP2350](01_architettura_rp2350_armv8m.md) | Completo | Modalità CPU, MSP/PSP, PSPLIM, NVIC, Lazy FPU, Memory Map RP2350, PMSAv8 |
 | 2 | [Microkernel Core, Porting ARMv8-M e Scheduler Real-Time $O(1)$](02_kernel_core_e_scheduler_o1.md) | Completo | TCB ABI, `BASEPRI_MAX`, `PSPLIM+104`, `CPACR`, Bitmap+`CLZ`, Time 64-bit, Fault Recorder, Magenta Shell |
-| 3 | Sincronizzazione, IPC e Message Passing *(in arrivo — Fase 2)* | Pianificato | Semaphores, Recursive Mutex via SVC, Priority Inheritance transitiva, Message Queues, Event Flags |
+| 3 | [Sincronizzazione, IPC e Message Passing in User Mode](03_ipc_e_sincronizzazione.md) | Completo | Opaque Handles, Named Registry, Semaphores, Mutex PI transitiva & Deadlock, `os_fifo`, Event Flags, `SVC 12..32` |
 | 4 | Isolamento Hardware: Microkernel, MPU PMSAv8 e System Calls *(in arrivo — Fase 4)* | Pianificato | User Mode per tutto, 8 regioni MPU, ABI `SVC`, pointer validation, Fault Decoder & Task Recovery |
 | 5 | Networking Embedded, Wi-Fi CYW43439 e Server SSHv2 *(in arrivo — Fase 3)* | Pianificato | Driver CYW43, lwIP su MagentaRTOS, TRNG & SHA-256 hardware RP2350, wolfSSH, Magenta Shell |
 | 6 | Board Support Package, Low Power (Tickless) e Domotica Privata *(in arrivo — Fase 5)* | Pianificato | Driver user-space, Tickless Idle, WFI/Deep Sleep, Dual-Core SMP, pattern per nodi domotici H24 |
@@ -26,6 +26,7 @@ Ogni decisione progettuale rilevante è registrata con contesto, alternative val
 
 - [ADR-0001: Architettura Microkernel rigoroso (User-Mode Services & Drivers)](adr/ADR-0001-microkernel-architecture.md)
 - [ADR-0002: Scheduler Real-Time $O(1)$ a 32 priorità con Bitmap + `CLZ`](adr/ADR-0002-o1-scheduler-32-priorities.md)
+- [ADR-0003: Kernel Object Table, Opaque Handles e Semantica IPC via `SVC`](adr/ADR-0003-kernel-object-handles-and-ipc.md)
 
 ---
 

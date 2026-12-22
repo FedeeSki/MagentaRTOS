@@ -1,9 +1,12 @@
 #include "os_syscall.h"
 #include "os_kernel.h"
 #include "os_time.h"
+#include "os_sync.h"
+#include "os_fifo.h"
 #include "os_port.h"
 #include "os_fmt.h"
 #include <stdarg.h>
+#include <stddef.h>
 #include <string.h>
 
 #ifndef MAGENTA_HOST_TEST
@@ -75,7 +78,7 @@ bool OS_Syscall_ValidateUserBuffer(const os_tcb_t *tcb, uintptr_t ptr, size_t le
         return false;
     }
 
-    /* Privileged tasks (e.g., Console, temporary L2 tests) are trusted; still reject wraparound */
+    /* Privileged tasks (e.g., Console) are trusted; still reject wraparound */
     if ((tcb->flags & OS_TASK_FLAG_PRIVILEGED) != 0U) {
         return (ptr + len) >= ptr;
     }
@@ -96,6 +99,61 @@ bool OS_Syscall_ValidateUserBuffer(const os_tcb_t *tcb, uintptr_t ptr, size_t le
         }
     }
 
+    return false;
+}
+
+/*
+ * Stricter validator for deferred kernel writes into a blocked task's stack (QueueRecv, EventWait):
+ * Requires ptr >= (uintptr_t)frame + hw_frame_size so deferred writes can NEVER overwrite
+ * the {R4-R11, R12, LR/EXC_RETURN} software context saved by PendSV below frame.
+ */
+bool OS_Syscall_ValidateBlockingOut(const os_tcb_t *tcb, const uint32_t *frame,
+                                    uint32_t exc_return, uintptr_t ptr, size_t len) {
+    if (!OS_Syscall_ValidateUserBuffer(tcb, ptr, len, true)) {
+        return false;
+    }
+    if (len == 0U || (tcb->flags & OS_TASK_FLAG_PRIVILEGED) != 0U) {
+        return true;
+    }
+    if (frame == NULL) {
+        return false;
+    }
+    size_t hw_frame_size = ((exc_return & 0x10U) != 0U) ? 32U : 104U;
+    uintptr_t min_allowed = (uintptr_t)frame + hw_frame_size;
+    if (min_allowed < (uintptr_t)frame) {
+        return false;
+    }
+    return ptr >= min_allowed;
+}
+
+/*
+ * Safe byte-by-byte copy of a NUL-terminated user IPC name into a kernel stack buffer.
+ * Rejects strings without NUL within OS_IPC_NAME_MAX bytes (never truncates).
+ * Validates every single byte against caller's stack or Flash RO before dereferencing.
+ */
+static bool os_copy_user_name(const os_tcb_t *tcb, uintptr_t user_ptr,
+                              char kname[OS_IPC_NAME_MAX], bool allow_null) {
+    if (user_ptr == 0U) {
+        if (!allow_null) {
+            return false;
+        }
+        kname[0] = '\0';
+        return true;
+    }
+
+    for (size_t i = 0U; i < OS_IPC_NAME_MAX; i++) {
+        uintptr_t addr = user_ptr + i;
+        if (addr < user_ptr || !OS_Syscall_ValidateUserBuffer(tcb, addr, 1U, false)) {
+            return false;
+        }
+        char c = *(const volatile char *)addr;
+        kname[i] = c;
+        if (c == '\0') {
+            return true;
+        }
+    }
+
+    /* No NUL terminator found within OS_IPC_NAME_MAX bytes -> reject */
     return false;
 }
 
@@ -201,9 +259,11 @@ void OS_Console_TaskFunc(void) {
 /*
  * Kernel SVC Dispatcher (Handler Mode, Privileged).
  * frame[0]=R0, frame[1]=R1, frame[2]=R2, frame[3]=R3, frame[6]=PC.
- * Writes return values into frame[0] (and frame[1] for 64-bit returns).
+ * Writes return values into frame[0] (and frame[1] for 64-bit returns), EXCEPT when a
+ * blocking IPC call returns OS_INTERNAL_BLOCKED — in that case OS_Kernel_WakeTask writes
+ * the final status directly into wait_ret_slot (&frame[0]) upon wakeup/timeout/destroy.
  */
-void OS_Syscall_Handler(uint32_t id, uint32_t *frame) {
+void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
     if (frame == NULL) {
         return;
     }
@@ -334,7 +394,7 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame) {
         case SYSCALL_GPIO_SET: {
             uint32_t pin = frame[0];
             uint32_t val = frame[1];
-            /* Phase 1 strict whitelist: only user test LED GPIOs 14 & 15 (excludes CYW43 23/24/25/29) */
+            /* Strict whitelist: only user test LED GPIOs 14 & 15 (excludes CYW43 23/24/25/29) */
             if (pin != 14U && pin != 15U) {
                 frame[0] = (uint32_t)OS_ERR_PERM;
                 break;
@@ -345,6 +405,225 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame) {
             (void)val;
 #endif
             frame[0] = (uint32_t)OS_OK;
+            break;
+        }
+
+        /* ================= Phase 2: Layer 2 IPC & Sync ================= */
+
+        case SYSCALL_IPC_FIND: {
+            char kname[OS_IPC_NAME_MAX];
+            if (!os_copy_user_name(currentTCB, (uintptr_t)frame[0], kname, false)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            frame[0] = (uint32_t)OS_Internal_IpcFind(kname);
+            break;
+        }
+
+        case SYSCALL_SEM_CREATE: {
+            char kname[OS_IPC_NAME_MAX];
+            if (!os_copy_user_name(currentTCB, (uintptr_t)frame[0], kname, true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            frame[0] = (uint32_t)OS_Internal_SemCreate(kname, frame[1], frame[2]);
+            break;
+        }
+
+        case SYSCALL_SEM_DESTROY:
+            frame[0] = (uint32_t)OS_Internal_SemDestroy((os_handle_t)frame[0]);
+            break;
+
+        case SYSCALL_SEM_WAIT: {
+            int32_t r = OS_Internal_SemWait((os_handle_t)frame[0], frame[1], &frame[0]);
+            if (r != OS_INTERNAL_BLOCKED) {
+                frame[0] = (uint32_t)r;
+            }
+            break;
+        }
+
+        case SYSCALL_SEM_POST:
+            frame[0] = (uint32_t)OS_Internal_SemPost((os_handle_t)frame[0]);
+            break;
+
+        case SYSCALL_MUTEX_CREATE: {
+            char kname[OS_IPC_NAME_MAX];
+            if (!os_copy_user_name(currentTCB, (uintptr_t)frame[0], kname, true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            frame[0] = (uint32_t)OS_Internal_MutexCreate(kname);
+            break;
+        }
+
+        case SYSCALL_MUTEX_DESTROY:
+            frame[0] = (uint32_t)OS_Internal_MutexDestroy((os_handle_t)frame[0]);
+            break;
+
+        case SYSCALL_MUTEX_LOCK: {
+            int32_t r = OS_Internal_MutexLock((os_handle_t)frame[0], frame[1], &frame[0]);
+            if (r != OS_INTERNAL_BLOCKED) {
+                frame[0] = (uint32_t)r;
+            }
+            break;
+        }
+
+        case SYSCALL_MUTEX_UNLOCK:
+            frame[0] = (uint32_t)OS_Internal_MutexUnlock((os_handle_t)frame[0]);
+            break;
+
+        case SYSCALL_QUEUE_CREATE: {
+            char kname[OS_IPC_NAME_MAX];
+            if (!os_copy_user_name(currentTCB, (uintptr_t)frame[0], kname, true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            frame[0] = (uint32_t)OS_Internal_QueueCreate(kname, frame[1], frame[2]);
+            break;
+        }
+
+        case SYSCALL_QUEUE_DESTROY:
+            frame[0] = (uint32_t)OS_Internal_QueueDestroy((os_handle_t)frame[0]);
+            break;
+
+        case SYSCALL_QUEUE_SEND: {
+            os_handle_t h       = (os_handle_t)frame[0];
+            uintptr_t user_item = (uintptr_t)frame[1];
+            uint32_t timeout_ms = frame[2];
+            uint32_t item_size  = 0U;
+            os_status_t st = OS_Internal_QueueGetItemSize(h, &item_size);
+            if (st != OS_OK) {
+                frame[0] = (uint32_t)st;
+                break;
+            }
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_item, item_size, false)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            int32_t r = OS_Internal_QueueSend(h, (const void *)user_item, timeout_ms, &frame[0]);
+            if (r != OS_INTERNAL_BLOCKED) {
+                frame[0] = (uint32_t)r;
+            }
+            break;
+        }
+
+        case SYSCALL_QUEUE_RECV: {
+            os_handle_t h      = (os_handle_t)frame[0];
+            uintptr_t user_out = (uintptr_t)frame[1];
+            uint32_t timeout_ms = frame[2];
+            uint32_t item_size = 0U;
+            os_status_t st = OS_Internal_QueueGetItemSize(h, &item_size);
+            if (st != OS_OK) {
+                frame[0] = (uint32_t)st;
+                break;
+            }
+            /* Strictly validate above SVC hardware frame even for OS_NO_WAIT */
+            if (!OS_Syscall_ValidateBlockingOut(currentTCB, frame, exc_return, user_out, item_size)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            int32_t r = OS_Internal_QueueRecv(h, (void *)user_out, timeout_ms, &frame[0]);
+            if (r != OS_INTERNAL_BLOCKED) {
+                frame[0] = (uint32_t)r;
+            }
+            break;
+        }
+
+        case SYSCALL_QUEUE_STATS: {
+            os_handle_t h        = (os_handle_t)frame[0];
+            uintptr_t user_count = (uintptr_t)frame[1];
+            uintptr_t user_space = (uintptr_t)frame[2];
+            if (user_count != 0U &&
+                !OS_Syscall_ValidateUserBuffer(currentTCB, user_count, sizeof(uint32_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            if (user_space != 0U &&
+                !OS_Syscall_ValidateUserBuffer(currentTCB, user_space, sizeof(uint32_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            uint32_t cnt = 0U, spc = 0U;
+            os_status_t st = OS_Internal_QueueGetStats(h, &cnt, &spc);
+            if (st == OS_OK) {
+                if (user_count != 0U) os_byte_copy((void *)user_count, &cnt, sizeof(cnt));
+                if (user_space != 0U) os_byte_copy((void *)user_space, &spc, sizeof(spc));
+            }
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_EVENT_CREATE: {
+            char kname[OS_IPC_NAME_MAX];
+            if (!os_copy_user_name(currentTCB, (uintptr_t)frame[0], kname, true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            frame[0] = (uint32_t)OS_Internal_EventCreate(kname);
+            break;
+        }
+
+        case SYSCALL_EVENT_DESTROY:
+            frame[0] = (uint32_t)OS_Internal_EventDestroy((os_handle_t)frame[0]);
+            break;
+
+        case SYSCALL_EVENT_SET:
+            frame[0] = (uint32_t)OS_Internal_EventSet((os_handle_t)frame[0], frame[1]);
+            break;
+
+        case SYSCALL_EVENT_CLEAR:
+            frame[0] = (uint32_t)OS_Internal_EventClear((os_handle_t)frame[0], frame[1]);
+            break;
+
+        case SYSCALL_EVENT_WAIT: {
+            uintptr_t user_req = (uintptr_t)frame[0];
+            /* Strictly validate entire request struct above SVC hardware frame even for OS_NO_WAIT */
+            if (!OS_Syscall_ValidateBlockingOut(currentTCB, frame, exc_return,
+                                                user_req, sizeof(os_event_wait_req_t))) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            os_event_wait_req_t kreq;
+            os_byte_copy(&kreq, (const void *)user_req, sizeof(kreq));
+            uint32_t *user_matched = (uint32_t *)(user_req + offsetof(os_event_wait_req_t, matched_bits));
+            int32_t r = OS_Internal_EventWait(kreq.handle, kreq.wait_mask, kreq.options,
+                                              user_matched, kreq.timeout_ms, &frame[0]);
+            if (r != OS_INTERNAL_BLOCKED) {
+                frame[0] = (uint32_t)r;
+            }
+            break;
+        }
+
+        case SYSCALL_GET_IPC_INFO: {
+            uint32_t idx       = frame[0];
+            uintptr_t user_ptr = (uintptr_t)frame[1];
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_ptr, sizeof(os_ipc_info_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            os_ipc_info_t kinfo;
+            memset(&kinfo, 0, sizeof(kinfo));
+            os_status_t st = OS_Ipc_GetInfo(idx, &kinfo);
+            if (st == OS_OK) {
+                os_byte_copy((void *)user_ptr, &kinfo, sizeof(kinfo));
+            }
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_GET_SELF_INFO: {
+            uintptr_t user_ptr = (uintptr_t)frame[0];
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_ptr, sizeof(os_task_info_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            os_task_info_t kinfo;
+            memset(&kinfo, 0, sizeof(kinfo));
+            os_status_t st = OS_Kernel_GetSelfInfo(&kinfo);
+            if (st == OS_OK) {
+                os_byte_copy((void *)user_ptr, &kinfo, sizeof(kinfo));
+            }
+            frame[0] = (uint32_t)st;
             break;
         }
 
@@ -417,6 +696,129 @@ __attribute__((naked)) os_status_t OS_GpioSet(uint32_t pin, uint32_t value) {
     (void)pin;
     (void)value;
     __asm volatile ("svc #11\n\tbx lr");
+}
+
+/* --- Phase 2 IPC User-Mode Wrappers --- */
+
+__attribute__((naked)) os_handle_t OS_IpcFind(const char *name) {
+    (void)name;
+    __asm volatile ("svc #12\n\tbx lr");
+}
+
+__attribute__((naked)) os_handle_t OS_SemCreate(const char *name, uint32_t initial_count, uint32_t max_count) {
+    (void)name; (void)initial_count; (void)max_count;
+    __asm volatile ("svc #13\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_SemDestroy(os_handle_t handle) {
+    (void)handle;
+    __asm volatile ("svc #14\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_SemWait(os_handle_t handle, uint32_t timeout_ms) {
+    (void)handle; (void)timeout_ms;
+    __asm volatile ("svc #15\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_SemPost(os_handle_t handle) {
+    (void)handle;
+    __asm volatile ("svc #16\n\tbx lr");
+}
+
+__attribute__((naked)) os_handle_t OS_MutexCreate(const char *name) {
+    (void)name;
+    __asm volatile ("svc #17\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_MutexDestroy(os_handle_t handle) {
+    (void)handle;
+    __asm volatile ("svc #18\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_MutexLock(os_handle_t handle, uint32_t timeout_ms) {
+    (void)handle; (void)timeout_ms;
+    __asm volatile ("svc #19\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_MutexUnlock(os_handle_t handle) {
+    (void)handle;
+    __asm volatile ("svc #20\n\tbx lr");
+}
+
+__attribute__((naked)) os_handle_t OS_QueueCreate(const char *name, uint32_t item_size, uint32_t capacity) {
+    (void)name; (void)item_size; (void)capacity;
+    __asm volatile ("svc #21\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_QueueDestroy(os_handle_t handle) {
+    (void)handle;
+    __asm volatile ("svc #22\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_QueueSend(os_handle_t handle, const void *item, uint32_t timeout_ms) {
+    (void)handle; (void)item; (void)timeout_ms;
+    __asm volatile ("svc #23\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_QueueRecv(os_handle_t handle, void *out_item, uint32_t timeout_ms) {
+    (void)handle; (void)out_item; (void)timeout_ms;
+    __asm volatile ("svc #24\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_QueueStats(os_handle_t handle, uint32_t *out_count, uint32_t *out_space) {
+    (void)handle; (void)out_count; (void)out_space;
+    __asm volatile ("svc #25\n\tbx lr");
+}
+
+__attribute__((naked)) os_handle_t OS_EventCreate(const char *name) {
+    (void)name;
+    __asm volatile ("svc #26\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_EventDestroy(os_handle_t handle) {
+    (void)handle;
+    __asm volatile ("svc #27\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_EventSet(os_handle_t handle, uint32_t bits) {
+    (void)handle; (void)bits;
+    __asm volatile ("svc #28\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_EventClear(os_handle_t handle, uint32_t bits) {
+    (void)handle; (void)bits;
+    __asm volatile ("svc #29\n\tbx lr");
+}
+
+__attribute__((naked, noinline)) os_status_t OS_EventWaitRaw(os_event_wait_req_t *req) {
+    (void)req;
+    __asm volatile ("svc #30\n\tbx lr");
+}
+
+os_status_t OS_EventWait(os_handle_t handle, uint32_t wait_mask, uint32_t options,
+                         uint32_t *out_bits, uint32_t timeout_ms) {
+    os_event_wait_req_t req;
+    req.handle       = handle;
+    req.wait_mask    = wait_mask;
+    req.options      = options;
+    req.timeout_ms   = timeout_ms;
+    req.matched_bits = 0U;
+
+    os_status_t st = OS_EventWaitRaw(&req);
+    if (st == OS_OK && out_bits != NULL) {
+        *out_bits = req.matched_bits;
+    }
+    return st;
+}
+
+__attribute__((naked)) os_status_t OS_GetIpcInfo(uint32_t index, os_ipc_info_t *out_info) {
+    (void)index; (void)out_info;
+    __asm volatile ("svc #31\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_GetSelfInfo(os_task_info_t *out_info) {
+    (void)out_info;
+    __asm volatile ("svc #32\n\tbx lr");
 }
 
 /*

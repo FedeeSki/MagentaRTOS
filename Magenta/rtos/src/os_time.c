@@ -23,19 +23,64 @@ os_tick_t OS_Time_GetTicks(void) {
     return ticks;
 }
 
-/* Insert tcb into sleep_list_head sorted in ascending order of wake_tick (caller holds critical section) */
-static void sleep_list_insert(os_tcb_t *tcb) {
-    if (sleep_list_head == NULL || tcb->wake_tick < sleep_list_head->wake_tick) {
+/*
+ * Insert tcb into doubly-linked sleep_list_head sorted ascending by wake_tick.
+ * Caller MUST hold kernel critical section.
+ */
+void OS_Time_SleepAdd(os_tcb_t *tcb, os_tick_t wake_tick) {
+    if (tcb == NULL) {
+        return;
+    }
+    if (tcb->in_sleep_list) {
+        OS_Time_SleepRemove(tcb);
+    }
+
+    tcb->wake_tick     = wake_tick;
+    tcb->in_sleep_list = 1U;
+
+    if (sleep_list_head == NULL || wake_tick < sleep_list_head->wake_tick) {
+        tcb->sleep_prev = NULL;
         tcb->sleep_next = sleep_list_head;
+        if (sleep_list_head != NULL) {
+            sleep_list_head->sleep_prev = tcb;
+        }
         sleep_list_head = tcb;
     } else {
         os_tcb_t *cur = sleep_list_head;
-        while (cur->sleep_next != NULL && cur->sleep_next->wake_tick <= tcb->wake_tick) {
+        while (cur->sleep_next != NULL && cur->sleep_next->wake_tick <= wake_tick) {
             cur = cur->sleep_next;
         }
         tcb->sleep_next = cur->sleep_next;
+        tcb->sleep_prev = cur;
+        if (cur->sleep_next != NULL) {
+            cur->sleep_next->sleep_prev = tcb;
+        }
         cur->sleep_next = tcb;
     }
+}
+
+/*
+ * O(1) removal of tcb from doubly-linked sleep_list_head.
+ * Caller MUST hold kernel critical section.
+ */
+void OS_Time_SleepRemove(os_tcb_t *tcb) {
+    if (tcb == NULL || !tcb->in_sleep_list) {
+        return;
+    }
+
+    if (tcb->sleep_prev != NULL) {
+        tcb->sleep_prev->sleep_next = tcb->sleep_next;
+    } else if (sleep_list_head == tcb) {
+        sleep_list_head = tcb->sleep_next;
+    }
+
+    if (tcb->sleep_next != NULL) {
+        tcb->sleep_next->sleep_prev = tcb->sleep_prev;
+    }
+
+    tcb->sleep_prev    = NULL;
+    tcb->sleep_next    = NULL;
+    tcb->in_sleep_list = 0U;
 }
 
 void OS_Internal_Delay(uint32_t ticks) {
@@ -53,9 +98,8 @@ void OS_Internal_Delay(uint32_t ticks) {
     }
 
     OS_Kernel_ReadyRemove(currentTCB);
-    currentTCB->wake_tick = system_ticks + (os_tick_t)ticks;
-    currentTCB->state     = OS_TASK_STATE_SLEEPING;
-    sleep_list_insert(currentTCB);
+    currentTCB->state = OS_TASK_STATE_SLEEPING;
+    OS_Time_SleepAdd(currentTCB, system_ticks + (os_tick_t)ticks);
 
     OS_EXIT_CRITICAL();
     OS_TRIGGER_PENDSV();
@@ -88,9 +132,8 @@ os_status_t OS_Internal_DelayUntil(os_tick_t *last_wake_tick, uint32_t period_ti
     }
 
     OS_Kernel_ReadyRemove(currentTCB);
-    currentTCB->wake_tick = target;
-    currentTCB->state     = OS_TASK_STATE_SLEEPING;
-    sleep_list_insert(currentTCB);
+    currentTCB->state = OS_TASK_STATE_SLEEPING;
+    OS_Time_SleepAdd(currentTCB, target);
 
     OS_EXIT_CRITICAL();
     OS_TRIGGER_PENDSV();
@@ -99,7 +142,7 @@ os_status_t OS_Internal_DelayUntil(os_tick_t *last_wake_tick, uint32_t period_ti
 
 /*
  * Called from isr_systick every 1 ms.
- * O(1) in the common case when no sleeper expires at this tick.
+ * O(1) in the common case when no sleeper/timeout expires at this tick.
  * Returns true if PendSV should be pended.
  */
 bool OS_Time_Update(void) {
@@ -111,13 +154,18 @@ bool OS_Time_Update(void) {
     os_tick_t now = system_ticks + 1ULL;
     system_ticks = now;
 
-    /* Wake all tasks whose wake_tick <= now from the sorted head */
+    /* Wake all sleeping/timed-out tasks whose wake_tick <= now from sorted head */
     while (sleep_list_head != NULL && sleep_list_head->wake_tick <= now) {
         os_tcb_t *woken = sleep_list_head;
-        sleep_list_head = woken->sleep_next;
-        woken->sleep_next = NULL;
-        woken->state = OS_TASK_STATE_READY;
-        OS_Kernel_ReadyInsert(woken);
+        OS_Time_SleepRemove(woken);
+
+        if (woken->state == OS_TASK_STATE_BLOCKED) {
+            /* Timed out while waiting on an IPC object (removes from wait_list & wakes with OS_ERR_TIMEOUT) */
+            OS_Ipc_OnTaskTimeout(woken);
+        } else {
+            /* Normal OS_Delay / OS_DelayUntil expiry */
+            OS_Kernel_WakeTask(woken, OS_OK);
+        }
 
         if (currentTCB == NULL || woken->priority > currentTCB->priority) {
             need_switch = true;

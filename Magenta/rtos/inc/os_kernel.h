@@ -13,6 +13,12 @@ os_status_t OS_TaskCreate(os_tcb_t *tcb, const char *name, void (*task_func)(voi
                           os_stack_t *stack_base, uint32_t stack_size_bytes,
                           os_priority_t priority);
 
+/* Task Creation passing an optional uintptr_t argument in R0 */
+os_status_t OS_TaskCreateWithArg(os_tcb_t *tcb, const char *name,
+                                 void (*task_func)(uintptr_t), uintptr_t arg,
+                                 os_stack_t *stack_base, uint32_t stack_size_bytes,
+                                 os_priority_t priority, uint8_t extra_flags);
+
 /* Task Creation with explicit non-privileged flags (e.g. OS_TASK_FLAG_SYS_ADMIN) */
 os_status_t OS_TaskCreateWithFlags(os_tcb_t *tcb, const char *name, void (*task_func)(void),
                                    os_stack_t *stack_base, uint32_t stack_size_bytes,
@@ -45,6 +51,10 @@ os_status_t OS_TaskCreatePrivileged(os_tcb_t *tcb, const char *name, void (*task
     OS_TaskCreateWithFlags(&name##_tcb, #name, (task_func), name##_stack, \
                            (uint32_t)((words) * sizeof(os_stack_t)), (priority), (flags))
 
+#define OS_TASK_CREATE_STATIC_ARG(name, task_func, arg, words, priority, flags) \
+    OS_TaskCreateWithArg(&name##_tcb, #name, (task_func), (uintptr_t)(arg), name##_stack, \
+                         (uint32_t)((words) * sizeof(os_stack_t)), (priority), (flags))
+
 #define OS_TASK_CREATE_STATIC_PRIVILEGED(name, task_func, words, priority) \
     OS_TaskCreatePrivileged(&name##_tcb, #name, (task_func), name##_stack, \
                             (uint32_t)((words) * sizeof(os_stack_t)), (priority))
@@ -53,6 +63,7 @@ os_status_t OS_TaskCreatePrivileged(os_tcb_t *tcb, const char *name, void (*task
 void OS_Scheduler(void);
 void OS_Kernel_ReadyInsert(os_tcb_t *tcb);
 void OS_Kernel_ReadyRemove(os_tcb_t *tcb);
+void OS_Kernel_WakeTask(os_tcb_t *tcb, os_status_t result);
 os_status_t OS_Kernel_SetTaskPriority(os_tcb_t *tcb, os_priority_t new_prio);
 os_status_t OS_Internal_TaskExit(void);
 
@@ -60,6 +71,7 @@ os_status_t OS_Internal_TaskExit(void);
 uint32_t OS_Kernel_ComputeStackHwm(const os_tcb_t *tcb);
 uint32_t OS_Kernel_GetTaskCount(void);
 os_status_t OS_Kernel_GetTaskInfo(uint32_t index, os_task_info_t *out_info);
+os_status_t OS_Kernel_GetSelfInfo(os_task_info_t *out_info);
 void OS_Kernel_GetMemInfo(os_mem_info_t *out_info);
 uint32_t OS_Kernel_GetReadyBitmap(void);
 os_tcb_t *OS_Kernel_GetReadyHead(os_priority_t prio);

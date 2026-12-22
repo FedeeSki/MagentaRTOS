@@ -1,0 +1,371 @@
+#include "os_fifo.h"
+#include "os_sync.h"
+#include "os_kernel.h"
+#include "os_time.h"
+#include <stddef.h>
+#include <string.h>
+
+extern os_tcb_t *currentTCB;
+
+typedef struct {
+    uint8_t  *storage;
+    uint32_t  item_size;
+    uint32_t  capacity;
+    uint32_t  head;           /* Next slot to read */
+    uint32_t  tail;           /* Next slot to write */
+    uint32_t  count;          /* Current items stored */
+    os_tcb_t *send_wait_list; /* Tasks blocked on full queue */
+    os_tcb_t *recv_wait_list; /* Tasks blocked on empty queue */
+    char      name[OS_IPC_NAME_MAX];
+    uint32_t  gen;
+    uint32_t  creator_id;
+    bool      in_use;
+} os_queue_t;
+
+/* Zero-fragmentation static kernel pool: OS_MAX_QUEUES x OS_QUEUE_SLOT_BYTES (default 8 x 512 = 4 KB) */
+static os_queue_t g_queues[OS_MAX_QUEUES];
+static uint8_t    g_queue_storage[OS_MAX_QUEUES][OS_QUEUE_SLOT_BYTES];
+
+static os_queue_t *queue_lookup_locked(os_handle_t h, uint8_t *out_idx) {
+    if (os_handle_type(h) != OS_OBJ_QUEUE) return NULL;
+    uint8_t idx = os_handle_idx(h);
+    if (idx >= OS_MAX_QUEUES) return NULL;
+    if (!g_queues[idx].in_use || g_queues[idx].gen != os_handle_gen(h)) return NULL;
+    if (out_idx != NULL) *out_idx = idx;
+    return &g_queues[idx];
+}
+
+void OS_Fifo_InitLocked(void) {
+    memset(g_queues, 0, sizeof(g_queues));
+    memset(g_queue_storage, 0, sizeof(g_queue_storage));
+    for (uint32_t i = 0U; i < OS_MAX_QUEUES; i++) {
+        g_queues[i].gen     = 1U;
+        g_queues[i].storage = g_queue_storage[i];
+    }
+}
+
+os_handle_t OS_Fifo_FindByNameLocked(const char *name) {
+    for (uint32_t i = 0U; i < OS_MAX_QUEUES; i++) {
+        if (g_queues[i].in_use && os_ipc_name_eq(g_queues[i].name, name)) {
+            return os_handle_make(OS_OBJ_QUEUE, g_queues[i].gen, (uint8_t)i);
+        }
+    }
+    return OS_HANDLE_INVALID;
+}
+
+uint32_t OS_Fifo_ActiveCountLocked(void) {
+    uint32_t n = 0U;
+    for (uint32_t i = 0U; i < OS_MAX_QUEUES; i++) {
+        if (g_queues[i].in_use) n++;
+    }
+    return n;
+}
+
+bool OS_Fifo_GetActiveInfoLocked(uint32_t rel_index, os_ipc_info_t *out_info) {
+    uint32_t cur = 0U;
+    for (uint32_t i = 0U; i < OS_MAX_QUEUES; i++) {
+        if (!g_queues[i].in_use) continue;
+        if (cur == rel_index) {
+            out_info->handle   = os_handle_make(OS_OBJ_QUEUE, g_queues[i].gen, (uint8_t)i);
+            out_info->type     = OS_OBJ_QUEUE;
+            memcpy(out_info->name, g_queues[i].name, OS_IPC_NAME_MAX);
+            out_info->val1     = g_queues[i].count;
+            out_info->val2     = g_queues[i].capacity;
+            out_info->waiters  = os_wait_list_count(g_queues[i].send_wait_list) +
+                                 os_wait_list_count(g_queues[i].recv_wait_list);
+            out_info->owner_id = OS_TASK_ID_KERNEL;
+            return true;
+        }
+        cur++;
+    }
+    return false;
+}
+
+void OS_Fifo_OnTaskTimeoutLocked(os_tcb_t *tcb) {
+    uint8_t idx = tcb->wait_obj_idx;
+    if (idx >= OS_MAX_QUEUES || !g_queues[idx].in_use) {
+        return;
+    }
+    if (tcb->wait_obj_type == OS_WAIT_QUEUE_SEND) {
+        (void)os_wait_list_remove_specific(&g_queues[idx].send_wait_list, tcb);
+    } else if (tcb->wait_obj_type == OS_WAIT_QUEUE_RECV) {
+        (void)os_wait_list_remove_specific(&g_queues[idx].recv_wait_list, tcb);
+    }
+}
+
+os_handle_t OS_Internal_QueueCreate(const char *name, uint32_t item_size, uint32_t capacity) {
+    /* Overflow-safe bounds check against per-slot fixed storage */
+    if (!OS_Ipc_NameValid(name) ||
+        item_size == 0U || capacity == 0U ||
+        item_size > OS_QUEUE_SLOT_BYTES ||
+        capacity > (OS_QUEUE_SLOT_BYTES / item_size)) {
+        return (os_handle_t)OS_ERR_PARAM;
+    }
+
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    if (OS_Ipc_NameExistsLocked(name)) {
+        OS_EXIT_CRITICAL();
+        return (os_handle_t)OS_ERR_EXISTS;
+    }
+
+    for (uint32_t i = 0U; i < OS_MAX_QUEUES; i++) {
+        if (!g_queues[i].in_use) {
+            g_queues[i].in_use         = true;
+            g_queues[i].storage        = g_queue_storage[i];
+            g_queues[i].item_size      = item_size;
+            g_queues[i].capacity       = capacity;
+            g_queues[i].head           = 0U;
+            g_queues[i].tail           = 0U;
+            g_queues[i].count          = 0U;
+            g_queues[i].send_wait_list = NULL;
+            g_queues[i].recv_wait_list = NULL;
+            g_queues[i].creator_id     = (currentTCB != NULL) ? currentTCB->task_id : OS_TASK_ID_KERNEL;
+            os_ipc_copy_name(g_queues[i].name, name);
+            os_handle_t h = os_handle_make(OS_OBJ_QUEUE, g_queues[i].gen, (uint8_t)i);
+            OS_EXIT_CRITICAL();
+            return h;
+        }
+    }
+
+    OS_EXIT_CRITICAL();
+    return (os_handle_t)OS_ERR_NO_MEM;
+}
+
+os_status_t OS_Internal_QueueDestroy(os_handle_t handle) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    os_queue_t *q = queue_lookup_locked(handle, NULL);
+    if (q == NULL) {
+        OS_EXIT_CRITICAL();
+        return OS_ERR_INVALID_HANDLE;
+    }
+    if (!OS_Ipc_CallerCanDestroy(currentTCB, q->creator_id)) {
+        OS_EXIT_CRITICAL();
+        return OS_ERR_PERM;
+    }
+
+    bool need_switch = false;
+    while (q->recv_wait_list != NULL) {
+        os_tcb_t *w = os_wait_list_remove_highest(&q->recv_wait_list);
+        OS_Kernel_WakeTask(w, OS_ERR_DESTROYED);
+        if (currentTCB == NULL || w->priority > currentTCB->priority) {
+            need_switch = true;
+        }
+    }
+    while (q->send_wait_list != NULL) {
+        os_tcb_t *w = os_wait_list_remove_highest(&q->send_wait_list);
+        OS_Kernel_WakeTask(w, OS_ERR_DESTROYED);
+        if (currentTCB == NULL || w->priority > currentTCB->priority) {
+            need_switch = true;
+        }
+    }
+
+    q->in_use    = false;
+    q->gen       = os_handle_next_gen(q->gen);
+    q->name[0]   = '\0';
+    q->item_size = 0U;
+    q->capacity  = 0U;
+    q->head      = 0U;
+    q->tail      = 0U;
+    q->count     = 0U;
+
+    OS_EXIT_CRITICAL();
+    if (need_switch) {
+        OS_TRIGGER_PENDSV();
+    }
+    return OS_OK;
+}
+
+os_status_t OS_Internal_QueueGetItemSize(os_handle_t handle, uint32_t *out_item_size) {
+    if (out_item_size == NULL) return OS_ERR_PARAM;
+
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    os_queue_t *q = queue_lookup_locked(handle, NULL);
+    if (q == NULL) {
+        OS_EXIT_CRITICAL();
+        return OS_ERR_INVALID_HANDLE;
+    }
+    *out_item_size = q->item_size;
+    OS_EXIT_CRITICAL();
+    return OS_OK;
+}
+
+os_status_t OS_Internal_QueueGetStats(os_handle_t handle, uint32_t *out_count, uint32_t *out_space) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    os_queue_t *q = queue_lookup_locked(handle, NULL);
+    if (q == NULL) {
+        OS_EXIT_CRITICAL();
+        return OS_ERR_INVALID_HANDLE;
+    }
+    if (out_count != NULL) *out_count = q->count;
+    if (out_space != NULL) *out_space = q->capacity - q->count;
+    OS_EXIT_CRITICAL();
+    return OS_OK;
+}
+
+static void queue_ring_push_locked(os_queue_t *q, const void *item) {
+    uint8_t *slot = q->storage + (q->tail * q->item_size);
+    os_ipc_byte_copy(slot, item, q->item_size);
+    q->tail++;
+    if (q->tail >= q->capacity) {
+        q->tail = 0U;
+    }
+    q->count++;
+}
+
+static void queue_ring_pop_locked(os_queue_t *q, void *out_item) {
+    const uint8_t *slot = q->storage + (q->head * q->item_size);
+    os_ipc_byte_copy(out_item, slot, q->item_size);
+    q->head++;
+    if (q->head >= q->capacity) {
+        q->head = 0U;
+    }
+    q->count--;
+}
+
+int32_t OS_Internal_QueueSend(os_handle_t handle, const void *item, uint32_t timeout_ms, uint32_t *ret_slot) {
+    if (item == NULL) {
+        return (int32_t)OS_ERR_PARAM;
+    }
+
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    uint8_t idx = 0U;
+    os_queue_t *q = queue_lookup_locked(handle, &idx);
+    if (q == NULL) {
+        OS_EXIT_CRITICAL();
+        return (int32_t)OS_ERR_INVALID_HANDLE;
+    }
+
+    /* Fast path 1: direct handoff to highest-priority waiting receiver (if queue empty) */
+    if (q->count == 0U && q->recv_wait_list != NULL) {
+        os_tcb_t *cons = os_wait_list_remove_highest(&q->recv_wait_list);
+        if (cons->wait_buf != NULL) {
+            os_ipc_byte_copy(cons->wait_buf, item, q->item_size);
+        }
+        OS_Kernel_WakeTask(cons, OS_OK);
+        bool preempt = (currentTCB == NULL || cons->priority > currentTCB->priority);
+        OS_EXIT_CRITICAL();
+        if (preempt) {
+            OS_TRIGGER_PENDSV();
+        }
+        return (int32_t)OS_OK;
+    }
+
+    /* Fast path 2: space available in ring buffer */
+    if (q->count < q->capacity) {
+        queue_ring_push_locked(q, item);
+        OS_EXIT_CRITICAL();
+        return (int32_t)OS_OK;
+    }
+
+    /* Queue full */
+    if (timeout_ms == OS_NO_WAIT) {
+        OS_EXIT_CRITICAL();
+        return (int32_t)OS_ERR_TIMEOUT;
+    }
+
+    if (currentTCB == NULL || currentTCB == OS_Kernel_GetIdleTCB()) {
+        OS_EXIT_CRITICAL();
+        return (int32_t)OS_ERR_PERM;
+    }
+
+    OS_Kernel_ReadyRemove(currentTCB);
+    currentTCB->state         = OS_TASK_STATE_BLOCKED;
+    currentTCB->wait_obj_type = OS_WAIT_QUEUE_SEND;
+    currentTCB->wait_obj_idx  = idx;
+    currentTCB->wait_ret_slot = ret_slot;
+    currentTCB->wait_buf      = (void *)(uintptr_t)item;
+    currentTCB->wait_result   = OS_ERR_TIMEOUT;
+    os_wait_list_append_fifo(&q->send_wait_list, currentTCB);
+
+    if (timeout_ms != OS_WAIT_FOREVER) {
+        OS_Time_SleepAdd(currentTCB, OS_Time_GetTicks() + (os_tick_t)timeout_ms);
+    }
+
+    OS_EXIT_CRITICAL();
+    OS_TRIGGER_PENDSV();
+    return OS_INTERNAL_BLOCKED;
+}
+
+int32_t OS_Internal_QueueRecv(os_handle_t handle, void *out_item, uint32_t timeout_ms, uint32_t *ret_slot) {
+    if (out_item == NULL) {
+        return (int32_t)OS_ERR_PARAM;
+    }
+
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    uint8_t idx = 0U;
+    os_queue_t *q = queue_lookup_locked(handle, &idx);
+    if (q == NULL) {
+        OS_EXIT_CRITICAL();
+        return (int32_t)OS_ERR_INVALID_HANDLE;
+    }
+
+    /* Fast path: item available in ring buffer */
+    if (q->count > 0U) {
+        queue_ring_pop_locked(q, out_item);
+
+        /* Atomically promote highest-priority blocked sender into ring tail to preserve FIFO order */
+        bool preempt = false;
+        if (q->send_wait_list != NULL) {
+            os_tcb_t *prod = os_wait_list_remove_highest(&q->send_wait_list);
+            if (prod->wait_buf != NULL) {
+                queue_ring_push_locked(q, prod->wait_buf);
+            }
+            OS_Kernel_WakeTask(prod, OS_OK);
+            if (currentTCB == NULL || prod->priority > currentTCB->priority) {
+                preempt = true;
+            }
+        }
+
+        OS_EXIT_CRITICAL();
+        if (preempt) {
+            OS_TRIGGER_PENDSV();
+        }
+        return (int32_t)OS_OK;
+    }
+
+    /* Queue empty */
+    if (timeout_ms == OS_NO_WAIT) {
+        OS_EXIT_CRITICAL();
+        return (int32_t)OS_ERR_TIMEOUT;
+    }
+
+    if (currentTCB == NULL || currentTCB == OS_Kernel_GetIdleTCB()) {
+        OS_EXIT_CRITICAL();
+        return (int32_t)OS_ERR_PERM;
+    }
+
+    OS_Kernel_ReadyRemove(currentTCB);
+    currentTCB->state         = OS_TASK_STATE_BLOCKED;
+    currentTCB->wait_obj_type = OS_WAIT_QUEUE_RECV;
+    currentTCB->wait_obj_idx  = idx;
+    currentTCB->wait_ret_slot = ret_slot;
+    currentTCB->wait_buf      = out_item;
+    currentTCB->wait_result   = OS_ERR_TIMEOUT;
+    os_wait_list_append_fifo(&q->recv_wait_list, currentTCB);
+
+    if (timeout_ms != OS_WAIT_FOREVER) {
+        OS_Time_SleepAdd(currentTCB, OS_Time_GetTicks() + (os_tick_t)timeout_ms);
+    }
+
+    OS_EXIT_CRITICAL();
+    OS_TRIGGER_PENDSV();
+    return OS_INTERNAL_BLOCKED;
+}
+
+os_status_t OS_QueueSendFromISR(os_handle_t handle, const void *item) {
+    if (!OS_Port_IsSafeFromISR()) {
+        return OS_ERR_PERM;
+    }
+    int32_t r = OS_Internal_QueueSend(handle, item, OS_NO_WAIT, NULL);
+    return (os_status_t)r;
+}

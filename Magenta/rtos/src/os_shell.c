@@ -43,15 +43,72 @@ static const char *fault_name(uint32_t ft) {
     }
 }
 
+static const char *ipc_type_name(uint8_t t) {
+    switch (t) {
+        case OS_OBJ_SEM:   return "SEM";
+        case OS_OBJ_MUTEX: return "MUTEX";
+        case OS_OBJ_QUEUE: return "QUEUE";
+        case OS_OBJ_EVENT: return "EVENT";
+        default:           return "?";
+    }
+}
+
 static void cmd_help(void) {
     OS_SafePrintf("MagentaRTOS Shell (User Mode / ARMv8-M)\r\n");
     OS_SafePrintf("  help     - Show this help\r\n");
     OS_SafePrintf("  ps       - List tasks, priority, CPU(us), stack HWM\r\n");
+    OS_SafePrintf("  ipc      - List active kernel IPC objects (sem/mutex/queue/event)\r\n");
     OS_SafePrintf("  uptime   - Show 64-bit tick uptime & HW timer drift\r\n");
     OS_SafePrintf("  mem      - Show Flash/SRAM usage & console stats\r\n");
     OS_SafePrintf("  faults   - Show last captured fault record\r\n");
     OS_SafePrintf("  reboot   - Reboot Pico 2 (requires SYS_ADMIN)\r\n");
-    OS_SafePrintf("  villain <timer|resets|gpio|stkof|stkedge|spbad|syscall>\r\n");
+    OS_SafePrintf("  villain <timer|resets|gpio|stkof|stkedge|spbad|syscall|ipc_sp>\r\n");
+}
+
+static void cmd_ipc(void) {
+    os_ipc_info_t info;
+    uint32_t count = 0U;
+
+    OS_SafePrintf("HANDLE     TYPE  NAME            DETAIL               WAIT\r\n");
+    OS_SafePrintf("---------- ----- --------------- -------------------- ----\r\n");
+
+    for (uint32_t i = 0U; i < 64U; i++) {
+        if (OS_GetIpcInfo(i, &info) != OS_OK) {
+            break;
+        }
+        count++;
+        const char *nm = (info.name[0] != '\0') ? info.name : "<anon>";
+        if (info.type == OS_OBJ_SEM) {
+            OS_SafePrintf("0x%08lX %-5s %-15s cnt=%lu/%-11lu %4lu\r\n",
+                          (unsigned long)info.handle, ipc_type_name(info.type), nm,
+                          (unsigned long)info.val1, (unsigned long)info.val2,
+                          (unsigned long)info.waiters);
+        } else if (info.type == OS_OBJ_MUTEX) {
+            if (info.val1 == 0U) {
+                OS_SafePrintf("0x%08lX %-5s %-15s unlocked             %4lu\r\n",
+                              (unsigned long)info.handle, ipc_type_name(info.type), nm,
+                              (unsigned long)info.waiters);
+            } else {
+                OS_SafePrintf("0x%08lX %-5s %-15s lk=%lu own=%lu(p%lu)   %4lu\r\n",
+                              (unsigned long)info.handle, ipc_type_name(info.type), nm,
+                              (unsigned long)info.val1, (unsigned long)info.owner_id,
+                              (unsigned long)info.val2, (unsigned long)info.waiters);
+            }
+        } else if (info.type == OS_OBJ_QUEUE) {
+            OS_SafePrintf("0x%08lX %-5s %-15s used=%lu/%-10lu %4lu\r\n",
+                          (unsigned long)info.handle, ipc_type_name(info.type), nm,
+                          (unsigned long)info.val1, (unsigned long)info.val2,
+                          (unsigned long)info.waiters);
+        } else if (info.type == OS_OBJ_EVENT) {
+            OS_SafePrintf("0x%08lX %-5s %-15s bits=0x%08lX      %4lu\r\n",
+                          (unsigned long)info.handle, ipc_type_name(info.type), nm,
+                          (unsigned long)info.val1, (unsigned long)info.waiters);
+        }
+    }
+
+    if (count == 0U) {
+        OS_SafePrintf("(no active IPC objects)\r\n");
+    }
 }
 
 static void cmd_ps(void) {
@@ -333,8 +390,24 @@ static void cmd_villain(const char *arg, uintptr_t self_stack_base) {
         OS_SafePrintf("[VILLAIN] syscall checks: %s (null=%ld ovf=%ld kram=%ld out=%d unalign=%d gpio23=%d)\r\n",
                       all_ok ? "PASS" : "FAIL",
                       (long)r1, (long)r2, (long)r3, (int)r4, (int)r5, (int)r6);
+    } else if (sh_streq(arg, "ipc_sp")) {
+        /* Negative test: pass stack pointers strictly BELOW current SP to blocking IPC syscalls.
+         * Must be rejected by OS_Syscall_ValidateBlockingOut with OS_ERR_PARAM (no EXC_RETURN corruption). */
+        os_handle_t q  = OS_QueueCreate(NULL, sizeof(uint32_t), 2U);
+        os_handle_t ev = OS_EventCreate(NULL);
+        uintptr_t cur_sp = 0U;
+        __asm volatile ("mov %0, sp" : "=r" (cur_sp));
+        os_status_t r_q  = OS_QueueRecv(q, (void *)(cur_sp - 48U), OS_NO_WAIT);
+        os_status_t r_ev = OS_EventWaitRaw((os_event_wait_req_t *)(cur_sp - 64U));
+        os_status_t dq   = OS_QueueDestroy(q);
+        os_status_t dev  = OS_EventDestroy(ev);
+        bool ok = (q > 0) && (ev > 0) &&
+                  (r_q == OS_ERR_PARAM) && (r_ev == OS_ERR_PARAM) &&
+                  (dq == OS_OK) && (dev == OS_OK);
+        OS_SafePrintf("[VILLAIN] ipc_sp checks: %s (q_recv=%d ev_wait=%d)\r\n",
+                      ok ? "PASS" : "FAIL", (int)r_q, (int)r_ev);
     } else {
-        OS_SafePrintf("Usage: villain <timer|resets|gpio|stkof|stkedge|spbad|syscall>\r\n");
+        OS_SafePrintf("Usage: villain <timer|resets|gpio|stkof|stkedge|spbad|syscall|ipc_sp>\r\n");
     }
 }
 
@@ -345,6 +418,8 @@ static void shell_execute(const char *line, uintptr_t self_stack_base) {
         cmd_help();
     } else if (sh_streq(line, "ps")) {
         cmd_ps();
+    } else if (sh_streq(line, "ipc")) {
+        cmd_ipc();
     } else if (sh_streq(line, "uptime")) {
         cmd_uptime();
     } else if (sh_streq(line, "mem")) {
@@ -371,7 +446,7 @@ void OS_Shell_Run(uintptr_t self_stack_base) {
     size_t len = 0U;
 
     OS_SafePrintf("\r\n========================================\r\n");
-    OS_SafePrintf("  MagentaRTOS v1.0-phase1 (RP2350 M33)\r\n");
+    OS_SafePrintf("  MagentaRTOS v2.0-phase2 (RP2350 M33)\r\n");
     OS_SafePrintf("  Type 'help' for available commands.\r\n");
     OS_SafePrintf("========================================\r\n");
     OS_SafePrintf("magenta> ");

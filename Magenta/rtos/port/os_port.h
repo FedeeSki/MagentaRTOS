@@ -9,7 +9,7 @@
  *
  * RULE: Because BASEPRI = 0xA0 allows hardware IRQs with priority < 0xA0 (e.g., USB at 0x80)
  * to preempt kernel critical sections, NO hardware ISR with priority < 0xA0 may call
- * scheduler, time, or sync APIs.
+ * scheduler, time, sync, or FromISR APIs.
  */
 #define OS_PRIO_SVCALL      0xA0U
 #define OS_PRIO_SYSTICK     0xC0U
@@ -62,9 +62,29 @@ static inline uint64_t OS_Port_GetTimeUs64(void) {
     return ((uint64_t)hi1 << 32) | (uint64_t)lo;
 }
 
+/*
+ * Runtime guard for FromISR APIs:
+ * Returns true if called from Thread Mode or from an ISR/system exception whose priority
+ * is >= OS_BASEPRI_KERNEL (i.e. maskable by kernel critical sections).
+ * Returns false if called from a high-priority hardware ISR (< 0xA0) or fault/NMI.
+ */
+static inline bool OS_Port_IsSafeFromISR(void) {
+    uint32_t ipsr;
+    __asm volatile ("mrs %0, ipsr" : "=r" (ipsr));
+    if (ipsr == 0U) {
+        return true; /* Thread Mode (Privileged caller) */
+    }
+    if (ipsr < 16U) {
+        return (ipsr == 11U || ipsr == 14U || ipsr == 15U); /* SVCall, PendSV, SysTick */
+    }
+    uint32_t irq = ipsr - 16U;
+    const volatile uint8_t *ipr = (const volatile uint8_t *)(PPB_BASE + M33_NVIC_IPR0_OFFSET);
+    return ipr[irq] >= OS_BASEPRI_KERNEL;
+}
+
 #else /* MAGENTA_HOST_TEST */
 
-/* Host unit-test stubs (injected by test_kernel_host.c) */
+/* Host unit-test stubs (injected by test_kernel_host.c / test_ipc_host.c) */
 #define OS_CRITICAL_STATE()  uint32_t _os_crit_prev = 0U
 #define OS_ENTER_CRITICAL()  do { (void)_os_crit_prev; } while (0)
 #define OS_EXIT_CRITICAL()   do { (void)_os_crit_prev; } while (0)
@@ -72,17 +92,19 @@ static inline uint64_t OS_Port_GetTimeUs64(void) {
 extern void os_host_trigger_pendsv(void);
 extern uint32_t os_host_get_time_us32(void);
 extern uint64_t os_host_get_time_us64(void);
-extern uintptr_t os_host_flash_start(void);
-extern uintptr_t os_host_flash_end(void);
 
 #define OS_TRIGGER_PENDSV()   os_host_trigger_pendsv()
 #define OS_Port_GetTimeUs32() os_host_get_time_us32()
 #define OS_Port_GetTimeUs64() os_host_get_time_us64()
 
+static inline bool OS_Port_IsSafeFromISR(void) {
+    return true;
+}
+
 #endif /* MAGENTA_HOST_TEST */
 
 /* Porting functions */
-os_stack_t *OS_Port_StackInit(void (*task_func)(void), os_stack_t *stack_top);
+os_stack_t *OS_Port_StackInit(void (*task_func)(void), uintptr_t arg, os_stack_t *stack_top);
 void OS_Port_InitTick(uint32_t tick_ms);
 uint32_t OS_Port_ConfigureCoprocessors(void);
 void OS_Port_EnableFaultHandlers(void);
