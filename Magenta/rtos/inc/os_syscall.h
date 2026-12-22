@@ -77,6 +77,8 @@
 #define SYSCALL_EVENT_WAIT      30U
 #define SYSCALL_GET_IPC_INFO    31U
 #define SYSCALL_GET_SELF_INFO   32U
+#define SYSCALL_GET_NET_INFO    33U
+#define SYSCALL_CONSOLE_SESSION 34U
 
 #define OS_CONSOLE_MAX_WRITE    128U
 #define OS_CONSOLE_WRITE_FINAL  (1UL << 0)
@@ -125,9 +127,15 @@ os_status_t OS_EventWaitRaw(os_event_wait_req_t *req);
 
 os_status_t OS_GetIpcInfo(uint32_t index, os_ipc_info_t *out_info);
 os_status_t OS_GetSelfInfo(os_task_info_t *out_info);
+os_status_t OS_GetNetInfo(os_net_info_t *out_info);
+os_status_t OS_ConsoleSessionPoll(os_ssh_session_ev_t *out_ev);
+os_status_t OS_ConsoleSessionDone(uint32_t gen, int32_t exit_code);
 
 /* Safe formatted output (formats on caller stack via os_fmt, max 159 chars per call) */
 void OS_SafePrintf(const char *format, ...);
+
+/* Non-blocking kernel/network log (single attempt, never blocks/delays caller holding locks) */
+void OS_LogPrintfNonBlocking(const char *format, ...);
 
 /* --- Kernel-Internal Syscall & Console Support --- */
 void OS_Syscall_Init(void);
@@ -136,6 +144,20 @@ bool OS_Syscall_ValidateUserBuffer(const os_tcb_t *tcb, uintptr_t ptr, size_t le
 bool OS_Syscall_ValidateBlockingOut(const os_tcb_t *tcb, const uint32_t *frame,
                                     uint32_t exc_return, uintptr_t ptr, size_t len);
 uint32_t OS_Syscall_GetConsoleTxDropped(void);
+
+/* Network info hook (weak default returns OS_NET_DISABLED; overridden by net_manager.c in L3) */
+os_status_t OS_Kernel_GetNetInfo(os_net_info_t *out_info);
+
+/* Kernel-side SSH Console Channel (channel 1) management API (MAGENTA_NET_ENABLED or host test) */
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+uint32_t OS_Console_SshStartSession(uint8_t mode, const char *exec_cmd);
+void     OS_Console_SshEndSession(void);
+uint32_t OS_Console_SshRxPush(const uint8_t *src, uint32_t len);
+uint32_t OS_Console_SshTxPop(uint8_t *dst, uint32_t max_len);
+uint32_t OS_Console_SshTxAvailable(void);
+bool     OS_Console_SshIsDone(uint32_t gen, int32_t *out_exit_code);
+uint32_t OS_Console_GetSshTxDropped(void);
+#endif
 
 #ifndef MAGENTA_HOST_TEST
 void OS_Console_TaskFunc(void);

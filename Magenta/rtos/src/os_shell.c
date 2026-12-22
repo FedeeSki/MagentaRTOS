@@ -1,6 +1,8 @@
 #include "os_shell.h"
 #include "magenta.h"
+#ifndef MAGENTA_HOST_TEST
 #include "hardware/regs/addressmap.h"
+#endif
 
 /* Pure stateless string helpers in Flash (avoid pulling any RAM-resident libc helpers) */
 static bool sh_streq(const char *a, const char *b) {
@@ -53,16 +55,98 @@ static const char *ipc_type_name(uint8_t t) {
     }
 }
 
+static const char *net_state_name(uint8_t st) {
+    switch (st) {
+        case OS_NET_DISABLED:     return "DISABLED";
+        case OS_NET_UNCONFIGURED: return "UNCONFIGURED";
+        case OS_NET_INIT:         return "INIT";
+        case OS_NET_CONNECTING:   return "CONNECTING";
+        case OS_NET_UP:           return "UP";
+        case OS_NET_ERROR:        return "ERROR";
+        default:                  return "?";
+    }
+}
+
 static void cmd_help(void) {
     OS_SafePrintf("MagentaRTOS Shell (User Mode / ARMv8-M)\r\n");
     OS_SafePrintf("  help     - Show this help\r\n");
     OS_SafePrintf("  ps       - List tasks, priority, CPU(us), stack HWM\r\n");
     OS_SafePrintf("  ipc      - List active kernel IPC objects (sem/mutex/queue/event)\r\n");
+    OS_SafePrintf("  net      - Show Wi-Fi CYW43, IPv4, IRQ FromISR & SSH status\r\n");
     OS_SafePrintf("  uptime   - Show 64-bit tick uptime & HW timer drift\r\n");
     OS_SafePrintf("  mem      - Show Flash/SRAM usage & console stats\r\n");
     OS_SafePrintf("  faults   - Show last captured fault record\r\n");
     OS_SafePrintf("  reboot   - Reboot Pico 2 (requires SYS_ADMIN)\r\n");
+    OS_SafePrintf("  exit     - Close active SSH session (no-op on USB)\r\n");
     OS_SafePrintf("  villain <timer|resets|gpio|stkof|stkedge|spbad|syscall|ipc_sp>\r\n");
+}
+
+/* Distinct internal sentinel for `exit` command (never collides with non-zero error codes) */
+#define SH_RC_EXIT (-1000)
+
+/* Stateless Base64 (no '=' padding) for 32-byte OpenSSH SHA256:<b64> fingerprint */
+static void sh_format_sha256_b64(const uint8_t hash[32], char out[44]) {
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t o = 0U;
+    for (size_t i = 0U; i < 32U; i += 3U) {
+        uint32_t v = ((uint32_t)hash[i]) << 16;
+        if (i + 1U < 32U) v |= ((uint32_t)hash[i + 1U]) << 8;
+        if (i + 2U < 32U) v |= ((uint32_t)hash[i + 2U]);
+        out[o++] = b64[(v >> 18) & 0x3FU];
+        out[o++] = b64[(v >> 12) & 0x3FU];
+        if (i + 1U < 32U) out[o++] = b64[(v >> 6) & 0x3FU];
+        if (i + 2U < 32U) out[o++] = b64[v & 0x3FU];
+    }
+    out[o] = '\0';
+}
+
+static const char *selftest_name(uint8_t st) {
+    switch (st) {
+        case OS_SELFTEST_PASS: return "PASS";
+        case OS_SELFTEST_FAIL: return "FAIL";
+        default:               return "PENDING";
+    }
+}
+
+static void cmd_net(void) {
+    os_net_info_t ni;
+    if (OS_GetNetInfo(&ni) != OS_OK) {
+        OS_SafePrintf("net: syscall error\r\n");
+        return;
+    }
+    OS_SafePrintf("Network : %s (SSID=%s)\r\n",
+                  net_state_name(ni.state),
+                  ni.ssid[0] ? ni.ssid : "<none>");
+    if (ni.state == OS_NET_DISABLED) {
+        OS_SafePrintf("  (Build with -DTEST=L3 for CYW43439 Wi-Fi + lwIP + SSHv2)\r\n");
+        return;
+    }
+    char fp_b64[44];
+    sh_format_sha256_b64(ni.hostkey_fp, fp_b64);
+    OS_SafePrintf("  MAC      : %02X:%02X:%02X:%02X:%02X:%02X\r\n",
+                  (unsigned)ni.mac[0], (unsigned)ni.mac[1], (unsigned)ni.mac[2],
+                  (unsigned)ni.mac[3], (unsigned)ni.mac[4], (unsigned)ni.mac[5]);
+    OS_SafePrintf("  IPv4     : %u.%u.%u.%u / %u.%u.%u.%u gw %u.%u.%u.%u\r\n",
+                  (unsigned)(ni.ip_addr & 0xFFU), (unsigned)((ni.ip_addr >> 8) & 0xFFU),
+                  (unsigned)((ni.ip_addr >> 16) & 0xFFU), (unsigned)((ni.ip_addr >> 24) & 0xFFU),
+                  (unsigned)(ni.netmask & 0xFFU), (unsigned)((ni.netmask >> 8) & 0xFFU),
+                  (unsigned)((ni.netmask >> 16) & 0xFFU), (unsigned)((ni.netmask >> 24) & 0xFFU),
+                  (unsigned)(ni.gateway & 0xFFU), (unsigned)((ni.gateway >> 8) & 0xFFU),
+                  (unsigned)((ni.gateway >> 16) & 0xFFU), (unsigned)((ni.gateway >> 24) & 0xFFU));
+    OS_SafePrintf("  HostKey  : SHA256:%s (%s)\r\n",
+                  fp_b64,
+                  ni.hostkey_ephemeral ? "EPHEMERAL" : "PERSISTENT");
+    OS_SafePrintf("  CYW43 IRQ: FromISR ok=%lu err=%lu\r\n",
+                  (unsigned long)ni.irq_from_isr_ok, (unsigned long)ni.irq_from_isr_err);
+    OS_SafePrintf("  SelfTest : crypto_hw=%s loopback_ssh=%s\r\n",
+                  selftest_name(ni.crypto_selftest_ok),
+                  selftest_name(ni.loopback_selftest_ok));
+    OS_SafePrintf("  SSH      : active=%u sessions=%lu auth_ok=%lu auth_fail=%lu tx_drop=%lu\r\n",
+                  (unsigned)ni.ssh_active,
+                  (unsigned long)ni.ssh_sessions,
+                  (unsigned long)ni.ssh_auth_ok,
+                  (unsigned long)ni.ssh_auth_fail,
+                  (unsigned long)ni.ssh_tx_dropped);
 }
 
 static void cmd_ipc(void) {
@@ -232,6 +316,7 @@ static void cmd_faults(void) {
                   (unsigned long)rec.lr);
 }
 
+#ifndef MAGENTA_HOST_TEST
 /* Isolated negative test helper for CP0 GPIO coprocessor bypass (expected UsageFault NOCP) */
 __attribute__((noinline)) static void villain_trigger_cp0_fault(void) {
     __asm volatile (
@@ -410,71 +495,181 @@ static void cmd_villain(const char *arg, uintptr_t self_stack_base) {
         OS_SafePrintf("Usage: villain <timer|resets|gpio|stkof|stkedge|spbad|syscall|ipc_sp>\r\n");
     }
 }
+#else
+static void cmd_villain(const char *arg, uintptr_t self_stack_base) {
+    (void)arg;
+    (void)self_stack_base;
+    OS_SafePrintf("[VILLAIN] unavailable on host build\r\n");
+}
+#endif
 
-static void shell_execute(const char *line, uintptr_t self_stack_base) {
+static int32_t shell_execute(const char *line, uintptr_t self_stack_base) {
     if (line[0] == '\0') {
-        return;
+        return 0;
     } else if (sh_streq(line, "help")) {
         cmd_help();
+        return 0;
     } else if (sh_streq(line, "ps")) {
         cmd_ps();
+        return 0;
     } else if (sh_streq(line, "ipc")) {
         cmd_ipc();
+        return 0;
+    } else if (sh_streq(line, "net")) {
+        cmd_net();
+        return 0;
     } else if (sh_streq(line, "uptime")) {
         cmd_uptime();
+        return 0;
     } else if (sh_streq(line, "mem")) {
         cmd_mem();
+        return 0;
     } else if (sh_streq(line, "faults")) {
         cmd_faults();
+        return 0;
+    } else if (sh_streq(line, "exit")) {
+        return SH_RC_EXIT; /* Distinct sentinel: request session close on SSH channel */
     } else if (sh_streq(line, "reboot")) {
         OS_SafePrintf("Rebooting MagentaRTOS...\r\n");
         OS_Delay(30U);
         os_status_t st = OS_Reboot();
         OS_SafePrintf("Reboot denied (err=%d)\r\n", (int)st);
+        return (st == OS_OK) ? 0 : 1;
     } else if (sh_startswith(line, "villain ")) {
         cmd_villain(line + 8, self_stack_base);
+        return 0;
     } else if (sh_streq(line, "villain")) {
         cmd_villain("", self_stack_base);
+        return 0;
     } else {
         OS_SafePrintf("Unknown command: '%s' (type 'help')\r\n", line);
+        return 127;
     }
 }
 
-void OS_Shell_Run(uintptr_t self_stack_base) {
+static void shell_print_banner(void) {
+    OS_SafePrintf("\r\n========================================\r\n");
+    OS_SafePrintf("  MagentaRTOS v3.0-phase3 (RP2350 M33)\r\n");
+    OS_SafePrintf("  Type 'help' for available commands.\r\n");
+    OS_SafePrintf("========================================\r\n");
+}
+
+void OS_Shell_RunChannel(uintptr_t self_stack_base, uint8_t channel) {
     /* Line buffer lives strictly on the User task stack (zero .bss) */
     char line[64];
     size_t len = 0U;
 
-    OS_SafePrintf("\r\n========================================\r\n");
-    OS_SafePrintf("  MagentaRTOS v2.0-phase2 (RP2350 M33)\r\n");
-    OS_SafePrintf("  Type 'help' for available commands.\r\n");
-    OS_SafePrintf("========================================\r\n");
-    OS_SafePrintf("magenta> ");
+    if (channel == OS_CONSOLE_CH_USB) {
+        shell_print_banner();
+        OS_SafePrintf("magenta> ");
 
+        while (1) {
+            int32_t c = OS_ConsoleGetChar();
+            if (c < 0) {
+                OS_Delay(10U);
+                continue;
+            }
+
+            if (c == '\r' || c == '\n') {
+                OS_SafePrintf("\r\n");
+                line[len] = '\0';
+                (void)shell_execute(line, self_stack_base);
+                len = 0U;
+                OS_SafePrintf("magenta> ");
+            } else if (c == '\b' || c == 0x7F) {
+                if (len > 0U) {
+                    len--;
+                    OS_SafePrintf("\b \b");
+                }
+            } else if (c >= 0x20 && c <= 0x7E) {
+                if (len + 1U < sizeof(line)) {
+                    line[len++] = (char)c;
+                    char echo[2] = { (char)c, '\0' };
+                    (void)OS_ConsoleWrite(echo, 1U, 0U);
+                }
+            }
+        }
+    }
+
+    /* SSH PTY / Exec channel (OS_CONSOLE_CH_SSH): driven by SYSCALL_CONSOLE_SESSION */
+    uint32_t last_gen = 0U;
     while (1) {
-        int32_t c = OS_ConsoleGetChar();
-        if (c < 0) {
+        os_ssh_session_ev_t ev;
+        if (OS_ConsoleSessionPoll(&ev) != OS_OK || !ev.active || ev.gen == last_gen) {
             OS_Delay(10U);
             continue;
         }
 
-        if (c == '\r' || c == '\n') {
-            OS_SafePrintf("\r\n");
-            line[len] = '\0';
-            shell_execute(line, self_stack_base);
-            len = 0U;
+        /* New SSH session generation: reset stack line buffer cleanly */
+        last_gen = ev.gen;
+        len = 0U;
+        line[0] = '\0';
+
+        if (ev.mode == OS_SSH_MODE_EXEC) {
+            /* Exec mode: suppress banner, echo, and prompt; execute command and signal DONE */
+            int32_t rc = shell_execute(ev.exec_cmd, self_stack_base);
+            (void)OS_ConsoleSessionDone(ev.gen, (rc == SH_RC_EXIT) ? 0 : rc);
+            continue;
+        }
+
+        if (ev.mode == OS_SSH_MODE_SHELL) {
+            shell_print_banner();
             OS_SafePrintf("magenta> ");
-        } else if (c == '\b' || c == 0x7F) {
-            if (len > 0U) {
-                len--;
-                OS_SafePrintf("\b \b");
-            }
-        } else if (c >= 0x20 && c <= 0x7E) {
-            if (len + 1U < sizeof(line)) {
-                line[len++] = (char)c;
-                char echo[2] = { (char)c, '\0' };
-                OS_ConsoleWrite(echo, 1U, 0U);
+
+            bool session_open = true;
+            while (session_open) {
+                int32_t c = OS_ConsoleGetChar();
+                if (c == (int32_t)OS_ERR_DESTROYED) {
+                    /* Session closed or superseded by newer generation */
+                    break;
+                }
+                if (c < 0) {
+                    OS_Delay(10U);
+                    continue;
+                }
+
+                if (c == '\r' || c == '\n') {
+                    OS_SafePrintf("\r\n");
+                    line[len] = '\0';
+                    int32_t rc = shell_execute(line, self_stack_base);
+                    len = 0U;
+                    if (rc == SH_RC_EXIT) {
+                        /* User ran `exit`: close SSH session cleanly */
+                        (void)OS_ConsoleSessionDone(ev.gen, 0);
+                        session_open = false;
+                    } else {
+                        OS_SafePrintf("magenta> ");
+                    }
+                } else if (c == 0x04) {
+                    /* Ctrl-D / peer EOF: execute any pending unterminated line, then close cleanly */
+                    int32_t exit_rc = 0;
+                    if (len > 0U) {
+                        OS_SafePrintf("\r\n");
+                        line[len] = '\0';
+                        int32_t rc = shell_execute(line, self_stack_base);
+                        len = 0U;
+                        exit_rc = (rc == SH_RC_EXIT) ? 0 : rc;
+                    } else {
+                        OS_SafePrintf("logout\r\n");
+                    }
+                    (void)OS_ConsoleSessionDone(ev.gen, exit_rc);
+                    session_open = false;
+                } else if (c == '\b' || c == 0x7F) {
+                    if (len > 0U) {
+                        len--;
+                        OS_SafePrintf("\b \b");
+                    }
+                } else if (c >= 0x20 && c <= 0x7E) {
+                    if (len + 1U < sizeof(line)) {
+                        line[len++] = (char)c;
+                        OS_SafePrintf("%c", (char)c);
+                    }
+                }
             }
         }
     }
+}
+
+void OS_Shell_Run(uintptr_t self_stack_base) {
+    OS_Shell_RunChannel(self_stack_base, OS_CONSOLE_CH_USB);
 }

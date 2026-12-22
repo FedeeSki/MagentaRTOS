@@ -27,6 +27,7 @@ USER_ROOT_PREFIXES = (
     "os_u64_divmod",
     "OS_SafePrintf",
     "OS_Shell_Run",
+    "OS_Shell_RunChannel",
     "OS_Yield",
     "OS_Delay",
     "OS_DelayUntil",
@@ -62,10 +63,14 @@ USER_ROOT_PREFIXES = (
     "OS_EventWaitRaw",
     "OS_GetIpcInfo",
     "OS_GetSelfInfo",
-    # L1 User-Mode Tasks
+    "OS_GetNetInfo",
+    "OS_ConsoleSessionPoll",
+    "OS_ConsoleSessionDone",
+    # L1 / L3 User-Mode Tasks
     "Task_Heart_Func",
     "Task_Period_Func",
     "Task_Shell_Func",
+    "Task_SshShell_Func",
     "Task_NonAdmin_Func",
     "Task_Safe_Func",
     # L2 User-Mode Tasks
@@ -106,11 +111,22 @@ MANDATORY_ROOTS = {
         "TaskCons_Func",
         "TaskEvt_Func",
     ),
+    "L3": (
+        "OS_SafePrintf",
+        "OS_Shell_RunChannel",
+        "OS_GetNetInfo",
+        "OS_ConsoleSessionPoll",
+        "OS_ConsoleSessionDone",
+        "Task_Heart_Func",
+        "Task_Period_Func",
+        "Task_Shell_Func",
+        "Task_SshShell_Func",
+    ),
 }
 
 # Functions allowed to deliberately trigger faults or refer to their own stack symbol
 ALLOW_CP0_TEST = {"villain_trigger_cp0_fault"}
-ALLOW_STACK_SYM_LITERAL = {"Task_Shell_Func"}
+ALLOW_STACK_SYM_LITERAL = {"Task_Shell_Func", "Task_SshShell_Func"}
 
 FUNC_HDR_RE = re.compile(r"^([0-9a-fA-F]+)\s+<([^>]+)>:\s*$")
 INSN_RE = re.compile(r"^\s*([0-9a-fA-F]+):\s+[0-9a-fA-F ]+\t(\S+)(?:\s+(.*))?$")
@@ -154,7 +170,7 @@ def parse_disasm(elf_path: str):
 
 def main():
     parser = argparse.ArgumentParser(description="MagentaRTOS post-build ELF static verification")
-    parser.add_argument("--test", choices=("L1", "L2"), default=None,
+    parser.add_argument("--test", choices=("L1", "L2", "L3"), default=None,
                         help="Build test target to enforce mandatory User-Mode root symbols")
     parser.add_argument("elf", help="Path to Magenta.elf")
     args = parser.parse_args()

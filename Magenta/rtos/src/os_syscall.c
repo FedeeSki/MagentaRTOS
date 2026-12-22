@@ -32,6 +32,31 @@ static uint8_t  g_rx_buf[OS_CONSOLE_RX_SIZE];
 static uint32_t g_rx_head = 0U;
 static uint32_t g_rx_tail = 0U;
 
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+#define OS_SSH_TX_SIZE 2048U
+#define OS_SSH_TX_MASK (OS_SSH_TX_SIZE - 1U)
+#define OS_SSH_RX_SIZE 128U
+#define OS_SSH_RX_MASK (OS_SSH_RX_SIZE - 1U)
+
+static uint8_t  g_ssh_tx_buf[OS_SSH_TX_SIZE];
+static uint32_t g_ssh_tx_head    = 0U;
+static uint32_t g_ssh_tx_tail    = 0U;
+static uint32_t g_ssh_tx_dropped = 0U;
+
+static uint8_t  g_ssh_rx_buf[OS_SSH_RX_SIZE];
+static uint32_t g_ssh_rx_head    = 0U;
+static uint32_t g_ssh_rx_tail    = 0U;
+
+static uint32_t g_ssh_session_gen    = 0U;
+static uint32_t g_ssh_acked_gen      = 0U;
+static bool     g_ssh_session_active = false;
+static uint8_t  g_ssh_session_mode   = OS_SSH_MODE_NONE;
+static char     g_ssh_exec_cmd[OS_SSH_EXEC_CMD_MAX];
+static bool     g_ssh_done_flag      = false;
+static int32_t  g_ssh_done_status    = 0;
+static uint32_t g_ssh_done_gen       = 0U;
+#endif
+
 /* Byte-wise copy prevents compiler from emitting unaligned LDRD/STRD/STM on user pointers */
 static void os_byte_copy(void *dst, const void *src, size_t n) {
     volatile uint8_t *d = (volatile uint8_t *)dst;
@@ -49,7 +74,31 @@ void OS_Syscall_Init(void) {
     g_tx_dropped = 0U;
     g_rx_head    = 0U;
     g_rx_tail    = 0U;
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+    g_ssh_tx_head        = 0U;
+    g_ssh_tx_tail        = 0U;
+    g_ssh_tx_dropped     = 0U;
+    g_ssh_rx_head        = 0U;
+    g_ssh_rx_tail        = 0U;
+    g_ssh_session_gen    = 0U;
+    g_ssh_acked_gen      = 0U;
+    g_ssh_session_active = false;
+    g_ssh_session_mode   = OS_SSH_MODE_NONE;
+    g_ssh_exec_cmd[0]    = '\0';
+    g_ssh_done_flag      = false;
+    g_ssh_done_status    = 0;
+    g_ssh_done_gen       = 0U;
+#endif
     OS_EXIT_CRITICAL();
+}
+
+__attribute__((weak)) os_status_t OS_Kernel_GetNetInfo(os_net_info_t *out_info) {
+    if (out_info == NULL) {
+        return OS_ERR_PARAM;
+    }
+    memset(out_info, 0, sizeof(*out_info));
+    out_info->state = (uint8_t)OS_NET_DISABLED;
+    return OS_OK;
 }
 
 uint32_t OS_Syscall_GetConsoleTxDropped(void) {
@@ -201,6 +250,240 @@ static int32_t console_rx_pop(void) {
     return (int32_t)ch;
 }
 
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+static int32_t ssh_tx_enqueue(const uint8_t *src, uint32_t len, uint32_t flags) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    /* Reject writes from stale session generation or closed session */
+    if (!g_ssh_session_active || g_ssh_acked_gen != g_ssh_session_gen) {
+        OS_EXIT_CRITICAL();
+        return (int32_t)OS_ERR_DESTROYED;
+    }
+
+    uint32_t used = (g_ssh_tx_head - g_ssh_tx_tail) & OS_SSH_TX_MASK;
+    uint32_t free_space = (OS_SSH_TX_SIZE - 1U) - used;
+    uint32_t to_copy = (len <= free_space) ? len : free_space;
+
+    if (to_copy == 0U && len > 0U && (flags & OS_CONSOLE_WRITE_FINAL) == 0U) {
+        /* Distinct signal to OS_SafePrintf: SSH channel full -> eligible for long backpressure */
+        OS_EXIT_CRITICAL();
+        return (int32_t)OS_ERR_RESOURCE_BUSY;
+    }
+
+    for (uint32_t i = 0U; i < to_copy; i++) {
+        g_ssh_tx_buf[g_ssh_tx_head] = src[i];
+        g_ssh_tx_head = (g_ssh_tx_head + 1U) & OS_SSH_TX_MASK;
+    }
+
+    if ((flags & OS_CONSOLE_WRITE_FINAL) != 0U && to_copy < len) {
+        g_ssh_tx_dropped += (len - to_copy);
+    }
+
+    OS_EXIT_CRITICAL();
+    return (int32_t)to_copy;
+}
+
+static int32_t ssh_rx_pop(void) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    if (!g_ssh_session_active || g_ssh_acked_gen != g_ssh_session_gen) {
+        OS_EXIT_CRITICAL();
+        return (int32_t)OS_ERR_DESTROYED;
+    }
+
+    if (g_ssh_rx_head == g_ssh_rx_tail) {
+        OS_EXIT_CRITICAL();
+        return -1;
+    }
+
+    uint8_t ch = g_ssh_rx_buf[g_ssh_rx_tail];
+    g_ssh_rx_tail = (g_ssh_rx_tail + 1U) & OS_SSH_RX_MASK;
+
+    OS_EXIT_CRITICAL();
+    return (int32_t)ch;
+}
+
+uint32_t OS_Console_SshStartSession(uint8_t mode, const char *exec_cmd) {
+    /* Strict length check on EXEC command: reject >= OS_SSH_EXEC_CMD_MAX (64) without truncating */
+    size_t cmd_len = 0U;
+    if (mode == OS_SSH_MODE_EXEC) {
+        if (exec_cmd == NULL) {
+            return 0U;
+        }
+        bool found_nul = false;
+        for (size_t i = 0U; i < OS_SSH_EXEC_CMD_MAX; i++) {
+            if (exec_cmd[i] == '\0') {
+                cmd_len = i;
+                found_nul = true;
+                break;
+            }
+        }
+        if (!found_nul) {
+            return 0U;
+        }
+    }
+
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    g_ssh_session_gen++;
+    if (g_ssh_session_gen == 0U) {
+        g_ssh_session_gen = 1U;
+    }
+    g_ssh_tx_head        = 0U;
+    g_ssh_tx_tail        = 0U;
+    g_ssh_rx_head        = 0U;
+    g_ssh_rx_tail        = 0U;
+    g_ssh_session_active = true;
+    g_ssh_session_mode   = mode;
+    g_ssh_done_flag      = false;
+    g_ssh_done_status    = 0;
+    g_ssh_done_gen       = 0U;
+
+    if (mode == OS_SSH_MODE_EXEC) {
+        memcpy(g_ssh_exec_cmd, exec_cmd, cmd_len);
+        g_ssh_exec_cmd[cmd_len] = '\0';
+    } else {
+        g_ssh_exec_cmd[0] = '\0';
+    }
+
+    uint32_t gen = g_ssh_session_gen;
+    OS_EXIT_CRITICAL();
+    return gen;
+}
+
+void OS_Console_SshEndSession(void) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    g_ssh_session_active = false;
+    g_ssh_session_mode   = OS_SSH_MODE_NONE;
+    g_ssh_session_gen++;
+    if (g_ssh_session_gen == 0U) {
+        g_ssh_session_gen = 1U;
+    }
+    OS_EXIT_CRITICAL();
+}
+
+uint32_t OS_Console_SshRxPush(const uint8_t *src, uint32_t len) {
+    if (src == NULL || len == 0U) {
+        return 0U;
+    }
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    if (!g_ssh_session_active) {
+        OS_EXIT_CRITICAL();
+        return 0U;
+    }
+
+    uint32_t accepted = 0U;
+    for (uint32_t i = 0U; i < len; i++) {
+        uint32_t next_head = (g_ssh_rx_head + 1U) & OS_SSH_RX_MASK;
+        if (next_head == g_ssh_rx_tail) {
+            break;
+        }
+        g_ssh_rx_buf[g_ssh_rx_head] = src[i];
+        g_ssh_rx_head = next_head;
+        accepted++;
+    }
+
+    OS_EXIT_CRITICAL();
+    return accepted;
+}
+
+uint32_t OS_Console_SshTxPop(uint8_t *dst, uint32_t max_len) {
+    if (dst == NULL || max_len == 0U) {
+        return 0U;
+    }
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    uint32_t count = 0U;
+    while (count < max_len && g_ssh_tx_tail != g_ssh_tx_head) {
+        dst[count++] = g_ssh_tx_buf[g_ssh_tx_tail];
+        g_ssh_tx_tail = (g_ssh_tx_tail + 1U) & OS_SSH_TX_MASK;
+    }
+
+    OS_EXIT_CRITICAL();
+    return count;
+}
+
+uint32_t OS_Console_SshTxAvailable(void) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    uint32_t avail = (g_ssh_tx_head - g_ssh_tx_tail) & OS_SSH_TX_MASK;
+    OS_EXIT_CRITICAL();
+    return avail;
+}
+
+bool OS_Console_SshIsDone(uint32_t gen, int32_t *out_exit_code) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    bool done = g_ssh_done_flag && (g_ssh_done_gen == gen);
+    if (done && out_exit_code != NULL) {
+        *out_exit_code = g_ssh_done_status;
+    }
+    OS_EXIT_CRITICAL();
+    return done;
+}
+
+static os_status_t ssh_session_poll_impl(os_ssh_session_ev_t *out_ev) {
+    if (out_ev == NULL) {
+        return OS_ERR_PARAM;
+    }
+    memset(out_ev, 0, sizeof(*out_ev));
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    out_ev->gen    = g_ssh_session_gen;
+    out_ev->active = g_ssh_session_active ? 1U : 0U;
+    out_ev->mode   = g_ssh_session_mode;
+    memcpy(out_ev->exec_cmd, g_ssh_exec_cmd, OS_SSH_EXEC_CMD_MAX);
+    if (g_ssh_session_active) {
+        g_ssh_acked_gen = g_ssh_session_gen;
+    }
+    OS_EXIT_CRITICAL();
+    return OS_OK;
+}
+
+static os_status_t ssh_session_done_impl(uint32_t gen, int32_t exit_code) {
+    os_status_t st = OS_ERR_DESTROYED;
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    if (g_ssh_session_active && gen == g_ssh_session_gen && gen == g_ssh_acked_gen) {
+        g_ssh_done_flag   = true;
+        g_ssh_done_status = exit_code;
+        g_ssh_done_gen    = gen;
+        st = OS_OK;
+    }
+    OS_EXIT_CRITICAL();
+    return st;
+}
+
+uint32_t OS_Console_GetSshTxDropped(void) {
+    return g_ssh_tx_dropped;
+}
+
+#ifdef MAGENTA_HOST_TEST
+int32_t OS_Syscall_HostSshWrite(const uint8_t *src, uint32_t len, uint32_t flags) {
+    return ssh_tx_enqueue(src, len, flags);
+}
+
+int32_t OS_Syscall_HostSshGetc(void) {
+    return ssh_rx_pop();
+}
+
+os_status_t OS_Syscall_HostSshSessionPoll(os_ssh_session_ev_t *out_ev) {
+    return ssh_session_poll_impl(out_ev);
+}
+
+os_status_t OS_Syscall_HostSshSessionDone(uint32_t gen, int32_t exit_code) {
+    return ssh_session_done_impl(gen, exit_code);
+}
+#endif
+#endif
+
 #ifndef MAGENTA_HOST_TEST
 /*
  * Dedicated Console Flush Task (prio 4, Privileged temporary until Phase 4/5).
@@ -323,12 +606,28 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
             if (len > 0U) {
                 os_byte_copy(kbuf, (const void *)user_ptr, len);
             }
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+            if (currentTCB != NULL && currentTCB->console_channel == OS_CONSOLE_CH_SSH) {
+                frame[0] = (uint32_t)ssh_tx_enqueue(kbuf, len, flags);
+            } else {
+                frame[0] = (uint32_t)console_tx_enqueue(kbuf, len, flags);
+            }
+#else
             frame[0] = (uint32_t)console_tx_enqueue(kbuf, len, flags);
+#endif
             break;
         }
 
         case SYSCALL_CONSOLE_GETC:
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+            if (currentTCB != NULL && currentTCB->console_channel == OS_CONSOLE_CH_SSH) {
+                frame[0] = (uint32_t)ssh_rx_pop();
+            } else {
+                frame[0] = (uint32_t)console_rx_pop();
+            }
+#else
             frame[0] = (uint32_t)console_rx_pop();
+#endif
             break;
 
         case SYSCALL_GET_TASK_INFO: {
@@ -627,6 +926,54 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
             break;
         }
 
+        case SYSCALL_GET_NET_INFO: {
+            uintptr_t user_ptr = (uintptr_t)frame[0];
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_ptr, sizeof(os_net_info_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            os_net_info_t knet;
+            memset(&knet, 0, sizeof(knet));
+            os_status_t st = OS_Kernel_GetNetInfo(&knet);
+            if (st == OS_OK) {
+                os_byte_copy((void *)user_ptr, &knet, sizeof(knet));
+            }
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_CONSOLE_SESSION: {
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+            if (currentTCB == NULL || currentTCB->console_channel != OS_CONSOLE_CH_SSH) {
+                frame[0] = (uint32_t)OS_ERR_PERM;
+                break;
+            }
+            uint32_t op = frame[0];
+            if (op == OS_CONSOLE_SESSION_OP_POLL) {
+                uintptr_t user_ptr = (uintptr_t)frame[1];
+                if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_ptr, sizeof(os_ssh_session_ev_t), true)) {
+                    frame[0] = (uint32_t)OS_ERR_PARAM;
+                    break;
+                }
+                os_ssh_session_ev_t kev;
+                os_status_t st = ssh_session_poll_impl(&kev);
+                if (st == OS_OK) {
+                    os_byte_copy((void *)user_ptr, &kev, sizeof(kev));
+                }
+                frame[0] = (uint32_t)st;
+            } else if (op == OS_CONSOLE_SESSION_OP_DONE) {
+                uint32_t gen    = frame[1];
+                int32_t  status = (int32_t)frame[2];
+                frame[0] = (uint32_t)ssh_session_done_impl(gen, status);
+            } else {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+            }
+#else
+            frame[0] = (uint32_t)OS_ERR_PERM;
+#endif
+            break;
+        }
+
         default:
             frame[0] = (uint32_t)OS_ERR_PARAM;
             break;
@@ -821,12 +1168,32 @@ __attribute__((naked)) os_status_t OS_GetSelfInfo(os_task_info_t *out_info) {
     __asm volatile ("svc #32\n\tbx lr");
 }
 
+__attribute__((naked)) os_status_t OS_GetNetInfo(os_net_info_t *out_info) {
+    (void)out_info;
+    __asm volatile ("svc #33\n\tbx lr");
+}
+
+static __attribute__((naked, noinline)) os_status_t os_svc_console_session(uint32_t op, uint32_t a1, uint32_t a2) {
+    (void)op; (void)a1; (void)a2;
+    __asm volatile ("svc #34\n\tbx lr");
+}
+
+os_status_t OS_ConsoleSessionPoll(os_ssh_session_ev_t *out_ev) {
+    return os_svc_console_session(OS_CONSOLE_SESSION_OP_POLL, (uint32_t)(uintptr_t)out_ev, 0U);
+}
+
+os_status_t OS_ConsoleSessionDone(uint32_t gen, int32_t exit_code) {
+    return os_svc_console_session(OS_CONSOLE_SESSION_OP_DONE, gen, (uint32_t)exit_code);
+}
+
 /*
  * User-mode formatted print:
  *   - Formats into a 160-byte stack buffer via stateless os_vsnprintf (truncated cleanly at 159 chars)
  *   - Sends in <= 128-byte chunks via SYSCALL_CONSOLE_WRITE
- *   - Retries with OS_Delay(1) (up to 10 retries) so higher-priority tasks yield to Task_Console
- *   - Marks the final retry with OS_CONSOLE_WRITE_FINAL so kernel tracks console_tx_dropped accurately
+ *   - Channel 0 (USB): bounded to 10 attempts x 1 ms (~10 ms max, unchanged from Phase 1/2)
+ *   - Channel 1 (SSH): signaled by OS_ERR_RESOURCE_BUSY when TX ring is full -> extends retry
+ *     budget up to ~2000 ms (200 x 10 ms) to tolerate slow TCP/SSH windows, aborting immediately
+ *     if the session closes (OS_ERR_DESTROYED).
  */
 void OS_SafePrintf(const char *format, ...) {
     char buf[160];
@@ -843,17 +1210,50 @@ void OS_SafePrintf(const char *format, ...) {
         uint32_t chunk = (rem > OS_CONSOLE_MAX_WRITE) ? OS_CONSOLE_MAX_WRITE : (uint32_t)rem;
 
         uint32_t sent_chunk = 0U;
-        for (int attempt = 0; attempt < 10 && sent_chunk < chunk; attempt++) {
-            uint32_t flags = (attempt == 9) ? OS_CONSOLE_WRITE_FINAL : 0U;
+        int max_attempts = 10; /* Default USB budget: 10 x 1 ms */
+        bool is_ssh_backpressure = false;
+
+        for (int attempt = 0; attempt < max_attempts && sent_chunk < chunk; attempt++) {
+            uint32_t flags = (attempt == (max_attempts - 1)) ? OS_CONSOLE_WRITE_FINAL : 0U;
             int32_t written = OS_ConsoleWrite(&buf[offset + sent_chunk], chunk - sent_chunk, flags);
+            if (written == (int32_t)OS_ERR_RESOURCE_BUSY) {
+                /* SSH TX ring full: expand retry budget to ~2000 ms without ever affecting USB */
+                if (!is_ssh_backpressure) {
+                    is_ssh_backpressure = true;
+                    max_attempts = 210;
+                }
+                OS_Delay((attempt < 10) ? 1U : 10U);
+                continue;
+            }
             if (written < 0) {
                 return;
             }
             sent_chunk += (uint32_t)written;
-            if (sent_chunk < chunk && attempt < 9) {
-                OS_Delay(1U);
+            if (sent_chunk < chunk && attempt < (max_attempts - 1)) {
+                OS_Delay((is_ssh_backpressure && attempt >= 10) ? 10U : 1U);
             }
         }
+        offset += chunk;
+    }
+}
+
+/*
+ * Non-blocking single-attempt log for privileged network/driver tasks (CYW43_PRINTF, LWIP_PLATFORM_DIAG).
+ * Never calls OS_Delay or touches stdio_usb directly, preventing lock-holder priority inversion.
+ */
+void OS_LogPrintfNonBlocking(const char *format, ...) {
+    char buf[160];
+    va_list ap;
+    va_start(ap, format);
+    size_t n = os_vsnprintf(buf, sizeof(buf), format, ap);
+    va_end(ap);
+
+    size_t total = (n < sizeof(buf) - 1U) ? n : (sizeof(buf) - 1U);
+    size_t offset = 0U;
+    while (offset < total) {
+        size_t rem = total - offset;
+        uint32_t chunk = (rem > OS_CONSOLE_MAX_WRITE) ? OS_CONSOLE_MAX_WRITE : (uint32_t)rem;
+        (void)console_tx_enqueue((const uint8_t *)&buf[offset], chunk, OS_CONSOLE_WRITE_FINAL);
         offset += chunk;
     }
 }

@@ -8,11 +8,13 @@
  *       Magenta/rtos/src/os_syscall.c Magenta/rtos/src/os_mpu.c \
  *       Magenta/tests/host/test_kernel_host.c -o /tmp/test_kernel_host && /tmp/test_kernel_host
  */
+#define _GNU_SOURCE
 #include "magenta.h"
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 
 extern os_tcb_t *currentTCB;
 
@@ -124,6 +126,19 @@ static void test_task_create_validation(void) {
     assert(OS_Kernel_ComputeStackHwm(&tcb1) == 0U);
     stk_ok[10] = 0x12345678UL; /* simulate deep usage down to word 10 */
     assert(OS_Kernel_ComputeStackHwm(&tcb1) == (128U - 10U) * 4U);
+
+    /* Verify OS_TaskCreateWithArg strips PRIVILEGED while OS_TaskCreatePrivilegedWithArg preserves it */
+    __attribute__((aligned(32))) static os_stack_t sArgU[128], sArgP[128];
+    __attribute__((aligned(8)))  static os_tcb_t tArgU, tArgP;
+    assert(OS_TaskCreateWithArg(&tArgU, "ArgU", dummy_task_arg, 0x1234U, sArgU, sizeof(sArgU), 10,
+                                OS_TASK_FLAG_PRIVILEGED | OS_TASK_FLAG_SYS_ADMIN) == OS_OK);
+    assert((tArgU.flags & OS_TASK_FLAG_PRIVILEGED) == 0U);
+    assert((tArgU.flags & OS_TASK_FLAG_SYS_ADMIN) != 0U);
+    assert(g_last_stack_init_arg == 0x1234U);
+    assert(OS_TaskCreatePrivilegedWithArg(&tArgP, "ArgP", dummy_task_arg, 0x5678U, sArgP, sizeof(sArgP), 12) == OS_OK);
+    assert((tArgP.flags & OS_TASK_FLAG_PRIVILEGED) != 0U);
+    assert(tArgP.priority == 12U);
+    assert(g_last_stack_init_arg == 0x5678U);
 
     printf("[PASS] test_task_create_validation\n");
 }
@@ -459,6 +474,147 @@ static void test_syscall_validator_and_dispatch(void) {
     assert(OS_Syscall_HostConsoleTxEnqueue(chunk, 16U, OS_CONSOLE_WRITE_FINAL) == 0);
     OS_Kernel_GetMemInfo(&mi);
     assert(mi.console_tx_dropped == 16U);
+
+    /* Phase 3 T1: SYSCALL_GET_NET_INFO & SYSCALL_CONSOLE_SESSION (acked_gen, POLL/DONE, rapid reconnect) */
+    void *low_page = mmap(NULL, 4096U, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    assert(low_page != MAP_FAILED && ((uintptr_t)low_page + 4096U) <= 0xFFFFFFFFULL);
+    os_stack_t *sSh = (os_stack_t *)low_page;
+    __attribute__((aligned(8))) static os_tcb_t tSh;
+    assert(OS_TaskCreate(&tSh, "SshShell", dummy_task, sSh, 2048U, 5) == OS_OK);
+
+    /* Channel 0 task MUST be denied SYSCALL_CONSOLE_SESSION with OS_ERR_PERM */
+    currentTCB = &tSh; tSh.state = OS_TASK_STATE_RUNNING;
+    uint32_t sframe[8] = {0};
+    os_ssh_session_ev_t *u_ev = (os_ssh_session_ev_t *)(void *)&sSh[256];
+    sframe[0] = OS_CONSOLE_SESSION_OP_POLL;
+    sframe[1] = (uint32_t)(uintptr_t)u_ev;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_ERR_PERM);
+
+    /* SYSCALL_GET_NET_INFO returns OS_NET_DISABLED on default weak hook */
+    os_net_info_t *u_net = (os_net_info_t *)(void *)&sSh[300];
+    sframe[0] = (uint32_t)(uintptr_t)u_net;
+    OS_Syscall_Handler(SYSCALL_GET_NET_INFO, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_OK && u_net->state == OS_NET_DISABLED);
+
+    /* Move tSh to channel 1 (SSH PTY) */
+    OS_Kernel_SetTaskConsoleChannel(&tSh, OS_CONSOLE_CH_SSH);
+
+    /* Write BEFORE session starts -> OS_ERR_DESTROYED */
+    char *u_msg = (char *)&sSh[200];
+    strcpy(u_msg, "hello");
+    sframe[0] = (uint32_t)(uintptr_t)u_msg;
+    sframe[1] = 5U;
+    sframe[2] = 0U;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_WRITE, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_ERR_DESTROYED);
+
+    /* Start session gen1 (EXEC "uptime"): before POLL, acked_gen != gen1 so write STILL fails! */
+    uint32_t gen1 = OS_Console_SshStartSession(OS_SSH_MODE_EXEC, "uptime");
+    sframe[0] = (uint32_t)(uintptr_t)u_msg;
+    sframe[1] = 5U;
+    sframe[2] = 0U;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_WRITE, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_ERR_DESTROYED);
+
+    /* POLL acknowledges gen1 -> now writes & RX reads succeed */
+    sframe[0] = OS_CONSOLE_SESSION_OP_POLL;
+    sframe[1] = (uint32_t)(uintptr_t)u_ev;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_OK && u_ev->active == 1U && u_ev->gen == gen1 &&
+           u_ev->mode == OS_SSH_MODE_EXEC && strcmp(u_ev->exec_cmd, "uptime") == 0);
+
+    sframe[0] = (uint32_t)(uintptr_t)u_msg;
+    sframe[1] = 5U;
+    sframe[2] = 0U;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_WRITE, sframe, 0xFFFFFFFDUL);
+    assert((int32_t)sframe[0] == 5);
+    uint8_t out_pop[16] = {0};
+    assert(OS_Console_SshTxPop(out_pop, sizeof(out_pop)) == 5U && memcmp(out_pop, "hello", 5U) == 0);
+
+    /* Rapid reconnect while old shell hasn't polled gen2 yet: gen1 writes & DONE MUST be rejected/ignored! */
+    uint32_t gen2 = OS_Console_SshStartSession(OS_SSH_MODE_SHELL, NULL);
+    assert(gen2 != gen1);
+    sframe[0] = (uint32_t)(uintptr_t)u_msg;
+    sframe[1] = 5U;
+    sframe[2] = 0U;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_WRITE, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_ERR_DESTROYED);
+    sframe[0] = OS_CONSOLE_SESSION_OP_DONE;
+    sframe[1] = gen1;
+    sframe[2] = 42U;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+    assert(!OS_Console_SshIsDone(gen2, NULL));
+
+    /* Poll gen2, push RX bytes, verify exact accepted count & read via SYSCALL_CONSOLE_GETC */
+    sframe[0] = OS_CONSOLE_SESSION_OP_POLL;
+    sframe[1] = (uint32_t)(uintptr_t)u_ev;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+    assert(u_ev->gen == gen2 && u_ev->mode == OS_SSH_MODE_SHELL);
+    const uint8_t rx_in[3] = { 'p', 's', '\r' };
+    assert(OS_Console_SshRxPush(rx_in, 3U) == 3U);
+    OS_Syscall_Handler(SYSCALL_CONSOLE_GETC, sframe, 0xFFFFFFFDUL);
+    assert((int32_t)sframe[0] == 'p');
+
+    /* Valid DONE(gen2, 0) sets done flag */
+    sframe[0] = OS_CONSOLE_SESSION_OP_DONE;
+    sframe[1] = gen2;
+    sframe[2] = 0U;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+    int32_t exit_st = -1;
+    assert(OS_Console_SshIsDone(gen2, &exit_st) && exit_st == 0);
+
+    /* EXEC command length bounds (63 chars accepted, 64 chars rejected without truncation) */
+    char cmd63[64], cmd64[65];
+    memset(cmd63, 'a', 63U); cmd63[63] = '\0';
+    memset(cmd64, 'b', 64U); cmd64[64] = '\0';
+    assert(OS_Console_SshStartSession(OS_SSH_MODE_EXEC, cmd64) == 0U);
+    assert(OS_Console_SshStartSession(OS_SSH_MODE_EXEC, NULL) == 0U);
+    uint32_t gen3 = OS_Console_SshStartSession(OS_SSH_MODE_EXEC, cmd63);
+    assert(gen3 > 0U);
+    sframe[0] = OS_CONSOLE_SESSION_OP_POLL;
+    sframe[1] = (uint32_t)(uintptr_t)u_ev;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+    assert(u_ev->gen == gen3 && strcmp(u_ev->exec_cmd, cmd63) == 0);
+
+    /* SSH TX ring saturation returns OS_ERR_RESOURCE_BUSY (flags=0) to enable long backpressure
+     * ONLY on channel 1, and tracks ssh_tx_dropped separately on FINAL write! */
+    char *u_big = (char *)&sSh[128];
+    memset(u_big, 'X', 128U);
+    uint32_t pushed = 0U;
+    for (int i = 0; i < 20; i++) {
+        sframe[0] = (uint32_t)(uintptr_t)u_big;
+        sframe[1] = 128U;
+        sframe[2] = 0U;
+        OS_Syscall_Handler(SYSCALL_CONSOLE_WRITE, sframe, 0xFFFFFFFDUL);
+        int32_t w = (int32_t)sframe[0];
+        if (w == (int32_t)OS_ERR_RESOURCE_BUSY) {
+            break;
+        }
+        assert(w > 0);
+        pushed += (uint32_t)w;
+    }
+    assert(pushed == 2047U); /* 2048-byte ring holds 2047 bytes */
+    /* Next write with flags=0 MUST return OS_ERR_RESOURCE_BUSY (not 0 as USB channel 0 does) */
+    sframe[0] = (uint32_t)(uintptr_t)u_big;
+    sframe[1] = 16U;
+    sframe[2] = 0U;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_WRITE, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_ERR_RESOURCE_BUSY);
+    assert(OS_Console_GetSshTxDropped() == 0U);
+    /* FINAL write on full SSH TX ring returns 0 and increments ssh_tx_dropped by 16 */
+    sframe[0] = (uint32_t)(uintptr_t)u_big;
+    sframe[1] = 16U;
+    sframe[2] = OS_CONSOLE_WRITE_FINAL;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_WRITE, sframe, 0xFFFFFFFDUL);
+    assert((int32_t)sframe[0] == 0);
+    assert(OS_Console_GetSshTxDropped() == 16U);
+
+    OS_Console_SshEndSession();
+    OS_Syscall_Handler(SYSCALL_CONSOLE_GETC, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_ERR_DESTROYED);
+    assert(munmap(low_page, 4096U) == 0);
 
     printf("[PASS] test_syscall_validator_and_dispatch\n");
 }

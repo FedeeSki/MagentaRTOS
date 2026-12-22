@@ -111,6 +111,6 @@ Ogni blocco verrà costruito e validato sul Pico 2 WH reale secondo questa seque
 1. **Fase 0**: Toolchain ARM, Pico SDK 2.x, `picotool`, permessi seriale/USB, prima build verificata.
 2. **Fase 1 (Layer 1)**: Microkernel Core $O(1)$ + fix di tutti i bug di porting + Magenta Shell su USB.
 3. **Fase 2 (Layer 2)**: IPC & Sync completi (Mutex/Sem con timeout e `FromISR`, Priority Inheritance transitiva, Message Queues, Event Flags).
-4. **Fase 3 (Early SSH)**: Stack Wi-Fi CYW43439 + lwIP + `wolfSSH` collegato alla Magenta Shell su Pico 2 WH.
+4. **Fase 3 (Networking & SSHv2 — Completata)**: Stack Wi-Fi CYW43439 (`async_context_magenta` + `IO_IRQ_BANK0@0xA0`), `lwIP NO_SYS=0` nativo su IPC Layer 2 e server SSHv2 embedded `magenta_sshd` (su Mbed TLS 3.6.6 + SHA-256 hardware RP2350, scelto al posto di `wolfSSH` per zero dipendenze esterne — vedi [ADR-0004](adr/ADR-0004-networking-lwip-cyw43-and-sshv2.md)) collegato alla Magenta Shell in User Mode sul Pico 2 W/WH.
 5. **Fase 4 (Layer 3)**: Blindatura Microkernel completa (MPU RP2350, isolamento user-space di servizi e driver, validazione syscall, Fault Recovery).
 6. **Fase 5 (Layer 4)**: BSP user-space, Tickless Low Power, eventuale Dual-Core SMP e primi task domotici privati.

@@ -89,6 +89,34 @@ typedef int32_t  os_handle_t;
 #define OS_TASK_FLAG_STATIC        (1U << 2)
 #define OS_TASK_FLAG_SYS_ADMIN     (1U << 3)
 
+/* Console channels (0 = USB CDC always present; 1 = SSH PTY when MAGENTA_NET_ENABLED) */
+#define OS_CONSOLE_CH_USB          0U
+#define OS_CONSOLE_CH_SSH          1U
+
+/* SSH Session Modes for SYSCALL_CONSOLE_SESSION */
+#define OS_SSH_MODE_NONE           0U
+#define OS_SSH_MODE_SHELL          1U
+#define OS_SSH_MODE_EXEC           2U
+#define OS_SSH_EXEC_CMD_MAX        64U
+
+#define OS_CONSOLE_SESSION_OP_POLL 0U
+#define OS_CONSOLE_SESSION_OP_DONE 1U
+
+/* Self-test tri-state status for os_net_info_t */
+#define OS_SELFTEST_PENDING        0U
+#define OS_SELFTEST_PASS           1U
+#define OS_SELFTEST_FAIL           2U
+
+/* Network stack status codes */
+typedef enum {
+    OS_NET_DISABLED     = 0,
+    OS_NET_UNCONFIGURED = 1,
+    OS_NET_INIT         = 2,
+    OS_NET_CONNECTING   = 3,
+    OS_NET_UP           = 4,
+    OS_NET_ERROR        = 5
+} os_net_state_t;
+
 /* Fault types */
 #define OS_FAULT_NONE              0U
 #define OS_FAULT_HARDFAULT         1U
@@ -160,7 +188,7 @@ typedef struct os_tcb {
     uint8_t          in_sleep_list;    /* 1 iff linked in sorted sleep_list */
     uint8_t          wait_obj_type;    /* OS_WAIT_* */
     uint8_t          wait_obj_idx;     /* Pool index of blocking IPC object */
-    uint8_t          _pad_wait;
+    uint8_t          console_channel;  /* OS_CONSOLE_CH_USB (0) or OS_CONSOLE_CH_SSH (1) */
     uint32_t        *wait_ret_slot;    /* Pointer to stacked R0 during blocking SVC (NULL otherwise) */
     void            *wait_buf;         /* Validated user buffer for QueueSend/Recv or EventWait */
     uint32_t         wait_mask;        /* Event wait bitmask */
@@ -212,6 +240,38 @@ typedef struct {
     uint32_t    timeout_ms;
     uint32_t    matched_bits;          /* Output written safely by kernel on OS_OK */
 } os_event_wait_req_t;
+
+/* User-space DTO for SYSCALL_GET_NET_INFO (shell `net` command) */
+typedef struct {
+    uint8_t  state;                    /* os_net_state_t */
+    uint8_t  hostkey_ephemeral;        /* 1 if ephemeral TRNG host key, 0 if persistent */
+    uint8_t  ssh_active;               /* 1 if an SSH session is currently connected */
+    uint8_t  crypto_selftest_ok;       /* 1 if RP2350 HW crypto self-test passed */
+    uint8_t  loopback_selftest_ok;     /* 1 if lwIP loopback SSH self-test passed */
+    uint8_t  mac[6];                   /* Physical CYW43439 MAC address */
+    uint8_t  reserved;
+    uint32_t ip_addr;                  /* IPv4 in network byte order (0 if none) */
+    uint32_t netmask;
+    uint32_t gateway;
+    uint8_t  hostkey_fp[32];           /* Full 32-byte SHA-256(hostkey blob) -> SHA256:<base64> */
+    uint32_t irq_from_isr_ok;          /* Successful OS_EventSetFromISR from CYW43 IRQ */
+    uint32_t irq_from_isr_err;         /* Failed OS_EventSetFromISR (expected 0) */
+    uint32_t ssh_sessions;             /* Total SSH connections handled */
+    uint32_t ssh_auth_ok;              /* Successful SSH authentications */
+    uint32_t ssh_auth_fail;            /* Failed SSH authentication attempts */
+    uint32_t ssh_tx_dropped;           /* Dropped TX bytes on SSH console channel */
+    char     ssid[33];                 /* Configured Wi-Fi SSID (NUL-terminated) */
+    uint8_t  reserved2[3];
+} os_net_info_t;
+
+/* User-space DTO for SYSCALL_CONSOLE_SESSION(POLL) (channel 1 SSH shell only) */
+typedef struct {
+    uint32_t gen;
+    uint8_t  active;
+    uint8_t  mode;                     /* OS_SSH_MODE_* */
+    uint8_t  reserved[2];
+    char     exec_cmd[OS_SSH_EXEC_CMD_MAX];
+} os_ssh_session_ev_t;
 
 /* Fault crash record preserved across watchdog reboot in .uninitialized_data */
 #define OS_FAULT_RECORD_MAGIC 0xFA17C0DEU

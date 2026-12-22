@@ -62,6 +62,12 @@ static inline uint64_t OS_Port_GetTimeUs64(void) {
     return ((uint64_t)hi1 << 32) | (uint64_t)lo;
 }
 
+static inline bool OS_Port_InISR(void) {
+    uint32_t ipsr;
+    __asm volatile ("mrs %0, ipsr" : "=r" (ipsr));
+    return ipsr != 0U;
+}
+
 /*
  * Runtime guard for FromISR APIs:
  * Returns true if called from Thread Mode or from an ISR/system exception whose priority
@@ -85,6 +91,10 @@ static inline bool OS_Port_IsSafeFromISR(void) {
 #else /* MAGENTA_HOST_TEST */
 
 /* Host unit-test stubs (injected by test_kernel_host.c / test_ipc_host.c) */
+static inline uint32_t os_port_enter_critical(void) { return 0U; }
+static inline void     os_port_exit_critical(uint32_t prev) { (void)prev; }
+static inline bool     OS_Port_InISR(void) { return false; }
+
 #define OS_CRITICAL_STATE()  uint32_t _os_crit_prev = 0U
 #define OS_ENTER_CRITICAL()  do { (void)_os_crit_prev; } while (0)
 #define OS_EXIT_CRITICAL()   do { (void)_os_crit_prev; } while (0)

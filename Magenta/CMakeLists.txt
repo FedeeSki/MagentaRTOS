@@ -20,16 +20,19 @@ set(PICO_PLATFORM rp2350-arm-s CACHE STRING "Platform type")
 
 project(Magenta C CXX ASM)
 
+# Select minimal deterministic Mbed TLS config before pico_sdk_init() (used only when TEST=L3)
+set(PICO_MBEDTLS_CONFIG_FILE "magenta_mbedtls_config.h")
+
 # 2. Initialize the SDK
 pico_sdk_init()
 
-set(TEST "L1" CACHE STRING "Test suite to build (L1 or L2)")
-set_property(CACHE TEST PROPERTY STRINGS "L1" "L2")
+set(TEST "L1" CACHE STRING "Test suite to build (L1, L2 or L3)")
+set_property(CACHE TEST PROPERTY STRINGS "L1" "L2" "L3")
 
 if("${TEST}" STREQUAL "L2")
     set(TEST_APP_SOURCE "tests/test_sync.c")
 elseif("${TEST}" STREQUAL "L3")
-    message(FATAL_ERROR "L3 test target planned for Phase 4")
+    set(TEST_APP_SOURCE "tests/test_net_ssh.c")
 else()
     set(TEST_APP_SOURCE "tests/main.c")
 endif()
@@ -54,6 +57,16 @@ set(MAGENTA_C_SOURCES
     rtos/src/os_mpu.c
     rtos/src/os_shell.c
 )
+
+if("${TEST}" STREQUAL "L3")
+    list(APPEND MAGENTA_C_SOURCES
+        net/cyw43/async_context_magenta.c
+        net/lwip/arch/sys_arch.c
+        net/net_manager.c
+        net/ssh/ssh_crypto.c
+        net/ssh/ssh_server.c
+    )
+endif()
 
 add_executable(Magenta
     ${MAGENTA_C_SOURCES}
@@ -80,6 +93,42 @@ target_link_libraries(Magenta PRIVATE
     hardware_exception
     hardware_watchdog
 )
+
+if("${TEST}" STREQUAL "L3")
+    suppress_mbedtls_warnings()
+    target_sources(Magenta PRIVATE
+        ${PICO_SDK_PATH}/src/rp2_common/pico_mbedtls/pico_mbedtls.c
+    )
+    target_include_directories(Magenta PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/net
+        ${CMAKE_CURRENT_LIST_DIR}/net/cyw43
+        ${CMAKE_CURRENT_LIST_DIR}/net/lwip
+        ${CMAKE_CURRENT_LIST_DIR}/net/ssh
+        ${CMAKE_CURRENT_LIST_DIR}/config
+    )
+    target_compile_definitions(Magenta PRIVATE
+        MAGENTA_NET_ENABLED=1
+        CYW43_LWIP=1
+        PICO_CYW43_ARCH_HEADER=cyw43_arch_magenta.h
+        PICO_CYW43_LOGGING_ENABLED=0
+        PICO_MBEDTLS_SHA256_ALT_USE_DMA=0
+        LWIP_PROVIDE_ERRNO=1
+        OS_MAX_SEMS=24U
+        OS_MAX_MUTEXES=20U
+        OS_MAX_QUEUES=12U
+        OS_MAX_EVENTS=12U
+    )
+    target_link_libraries(Magenta PRIVATE
+        pico_cyw43_arch
+        pico_async_context_base
+        pico_lwip
+        pico_lwip_arch
+        pico_mbedtls_crypto
+        pico_mbedtls_headers
+        pico_sha256
+        pico_rand
+    )
+endif()
 
 # 5. Enable USB CDC stdio only (disabling blocking 115200 UART avoids tick/console stalls)
 pico_enable_stdio_usb(Magenta 1)

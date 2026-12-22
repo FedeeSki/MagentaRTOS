@@ -723,6 +723,153 @@ static void test_syscall_ipc_dispatch_and_blocking_out(void) {
     printf("[PASS] test_syscall_ipc_dispatch_and_blocking_out\n");
 }
 
+#ifdef MAGENTA_TEST_SYS_ARCH
+#include "arch/sys_arch.h"
+typedef uint8_t  u8_t;
+typedef uint32_t u32_t;
+typedef int8_t   err_t;
+typedef void (*lwip_thread_fn)(void *arg);
+#define ERR_OK            0
+#define ERR_MEM          -1
+#define ERR_ARG         -16
+#define SYS_ARCH_TIMEOUT 0xFFFFFFFFUL
+#define SYS_MBOX_EMPTY   SYS_ARCH_TIMEOUT
+void sys_init(void);
+u32_t sys_now(void);
+sys_prot_t sys_arch_protect(void);
+void sys_arch_unprotect(sys_prot_t pval);
+err_t sys_sem_new(sys_sem_t *sem, u8_t count);
+void sys_sem_free(sys_sem_t *sem);
+void sys_sem_signal(sys_sem_t *sem);
+u32_t sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout);
+err_t sys_mutex_new(sys_mutex_t *mutex);
+void sys_mutex_free(sys_mutex_t *mutex);
+void sys_mutex_lock(sys_mutex_t *mutex);
+void sys_mutex_unlock(sys_mutex_t *mutex);
+err_t sys_mbox_new(sys_mbox_t *mbox, int size);
+void sys_mbox_free(sys_mbox_t *mbox);
+void sys_mbox_post(sys_mbox_t *mbox, void *msg);
+err_t sys_mbox_trypost(sys_mbox_t *mbox, void *msg);
+err_t sys_mbox_trypost_fromisr(sys_mbox_t *mbox, void *msg);
+u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout);
+u32_t sys_arch_mbox_tryfetch(sys_mbox_t *mbox, void **msg);
+sys_thread_t sys_thread_new(const char *name, lwip_thread_fn thread, void *arg, int stacksize, int prio);
+
+static void dummy_lwip_fn(void *arg) { (void)arg; }
+
+static void test_lwip_sys_arch_host(void) {
+    OS_Init();
+    sys_init();
+    __attribute__((aligned(32))) static os_stack_t s1[128];
+    __attribute__((aligned(8)))  static os_tcb_t t1;
+    assert(OS_TaskCreate(&t1, "LwipUser", dummy, s1, sizeof(s1), 10) == OS_OK);
+    currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
+
+    /* 1. sys_now & nestable sys_arch_protect/unprotect */
+    sys_prot_t p1 = sys_arch_protect();
+    sys_prot_t p2 = sys_arch_protect();
+    assert(sys_now() == (u32_t)OS_Time_GetTicks());
+    sys_arch_unprotect(p2);
+    sys_arch_unprotect(p1);
+
+    /* 2. Semaphore: signal, immediate wait, timeout == 0 -> OS_WAIT_FOREVER (blocks without sleep_list!),
+     *    and finite timeout -> adds to sleep_list and returns SYS_ARCH_TIMEOUT on host block */
+    sys_sem_t sem = SYS_SEM_NULL;
+    assert(sys_sem_new(&sem, 0U) == ERR_OK && sys_sem_valid(&sem));
+    sys_sem_signal(&sem);
+    assert(sys_arch_sem_wait(&sem, 50U) == 0U);
+    /* timeout == 0 MUST map to OS_WAIT_FOREVER (NOT OS_NO_WAIT): task blocks with in_sleep_list == 0! */
+    (void)sys_arch_sem_wait(&sem, 0U);
+    assert(t1.state == OS_TASK_STATE_BLOCKED && !t1.in_sleep_list);
+    sys_sem_signal(&sem);
+    assert(t1.state == OS_TASK_STATE_READY);
+    /* Finite timeout adds to sleep_list */
+    currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
+    (void)sys_arch_sem_wait(&sem, 5U);
+    assert(t1.state == OS_TASK_STATE_BLOCKED && t1.in_sleep_list);
+    for (int i = 0; i < 5; i++) (void)OS_Time_Update();
+    assert(t1.state == OS_TASK_STATE_READY && t1.wait_result == OS_ERR_TIMEOUT);
+    sys_sem_free(&sem);
+    assert(!sys_sem_valid(&sem));
+
+    /* 3. Mutex: recursive lock/unlock */
+    currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
+    sys_mutex_t mtx = SYS_MUTEX_NULL;
+    assert(sys_mutex_new(&mtx) == ERR_OK && sys_mutex_valid(&mtx));
+    sys_mutex_lock(&mtx);
+    sys_mutex_lock(&mtx);
+    sys_mutex_unlock(&mtx);
+    sys_mutex_unlock(&mtx);
+    sys_mutex_free(&mtx);
+    assert(!sys_mutex_valid(&mtx));
+
+    /* 4. Mailbox: trypost, trypost_fromisr, full -> ERR_MEM, tryfetch FIFO, empty -> SYS_MBOX_EMPTY,
+     *    fetch(timeout=0) -> OS_WAIT_FOREVER */
+    sys_mbox_t mbox = SYS_MBOX_NULL;
+    assert(sys_mbox_new(&mbox, 2) == ERR_OK && sys_mbox_valid(&mbox));
+    void *a = (void *)0x1111, *b = (void *)0x2222, *c = (void *)0x3333, *out = NULL;
+    assert(sys_mbox_trypost(&mbox, a) == ERR_OK);
+    assert(sys_mbox_trypost_fromisr(&mbox, b) == ERR_OK);
+    assert(sys_mbox_trypost(&mbox, c) == ERR_MEM);
+    assert(sys_arch_mbox_tryfetch(&mbox, &out) == 0U && out == a);
+    assert(sys_arch_mbox_fetch(&mbox, &out, 10U) == 0U && out == b);
+    assert(sys_arch_mbox_tryfetch(&mbox, &out) == SYS_MBOX_EMPTY);
+    /* timeout == 0 blocks forever (not in sleep_list) */
+    (void)sys_arch_mbox_fetch(&mbox, &out, 0U);
+    assert(t1.state == OS_TASK_STATE_BLOCKED && !t1.in_sleep_list);
+    assert(sys_mbox_trypost_fromisr(&mbox, c) == ERR_OK);
+    assert(t1.state == OS_TASK_STATE_READY);
+    sys_mbox_free(&mbox);
+    assert(!sys_mbox_valid(&mbox));
+
+    /* 5. sys_thread_new creates a Privileged task via OS_TaskCreatePrivilegedWithArg */
+    sys_thread_t thr = sys_thread_new("tcpip_test", dummy_lwip_fn, (void *)0x9999, 4096, 12);
+    assert(thr != NULL && (thr->flags & OS_TASK_FLAG_PRIVILEGED) != 0U && thr->priority == 12U);
+
+    printf("[PASS] test_lwip_sys_arch_host\n");
+}
+
+#include "net_manager.h"
+
+static void test_wifi_reconnect_fsm_host(void) {
+    os_wifi_fsm_t fsm;
+    memset(&fsm, 0, sizeof(fsm));
+
+    /* Sequence 1: Initial join -> UP -> disassociation (LINK_DOWN=0) -> rejoin after 10s -> backoff 20s */
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_DOWN, 1000ULL) == OS_WIFI_ACT_JOIN);
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_UP,   2500ULL) == OS_WIFI_ACT_UP);
+    assert(fsm.retry_count == 0U && fsm.was_up);
+
+    /* Link drops to 0 (CYW43_LINK_DOWN): immediate none (backoff starts at t=5000), rejoin at t=15000 */
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_DOWN, 5000ULL)  == OS_WIFI_ACT_NONE);
+    assert(!fsm.was_up);
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_DOWN, 14999ULL) == OS_WIFI_ACT_NONE);
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_DOWN, 15000ULL) == OS_WIFI_ACT_JOIN);
+    /* Still down -> next backoff is 20s (t=35000) */
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_DOWN, 34999ULL) == OS_WIFI_ACT_NONE);
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_DOWN, 35000ULL) == OS_WIFI_ACT_JOIN);
+
+    /* Sequence 2: UP -> stuck in LINK_JOIN (1) beyond 30s -> LEAVE, then settle 500 ms -> JOIN */
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_UP,   40000ULL) == OS_WIFI_ACT_UP);
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_JOIN, 50000ULL) == OS_WIFI_ACT_NONE);
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_JOIN, 79999ULL) == OS_WIFI_ACT_NONE);
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_JOIN, 80000ULL) == OS_WIFI_ACT_LEAVE);
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_DOWN, 80499ULL) == OS_WIFI_ACT_NONE);
+    assert(OS_Net_EvalWifiFsm(&fsm, OS_WIFI_LINK_DOWN, 80500ULL) == OS_WIFI_ACT_JOIN);
+
+    /* Sequence 3: BADAUTH (-3) retries with capped exponential backoff (10s -> 20s -> 40s -> 40s) */
+    memset(&fsm, 0, sizeof(fsm));
+    assert(OS_Net_EvalWifiFsm(&fsm, -3, 0ULL)      == OS_WIFI_ACT_JOIN);
+    assert(OS_Net_EvalWifiFsm(&fsm, -3, 10000ULL)  == OS_WIFI_ACT_JOIN); /* retry 1 -> next 20s */
+    assert(OS_Net_EvalWifiFsm(&fsm, -3, 30000ULL)  == OS_WIFI_ACT_JOIN); /* retry 2 -> next 40s */
+    assert(OS_Net_EvalWifiFsm(&fsm, -3, 69999ULL)  == OS_WIFI_ACT_NONE);
+    assert(OS_Net_EvalWifiFsm(&fsm, -3, 70000ULL)  == OS_WIFI_ACT_JOIN); /* retry 3 -> capped 40s */
+    assert(OS_Net_EvalWifiFsm(&fsm, -3, 110000ULL) == OS_WIFI_ACT_JOIN);
+
+    printf("[PASS] test_wifi_reconnect_fsm_host\n");
+}
+#endif
+
 int main(void) {
     test_handles_registry_and_permissions();
     test_sleep_list_middle_removal_and_ret_slot();
@@ -732,6 +879,10 @@ int main(void) {
     test_event_flags_broadcast_clear_timeout_destroy();
     test_pendsv_preemption_semantics();
     test_syscall_ipc_dispatch_and_blocking_out();
+#ifdef MAGENTA_TEST_SYS_ARCH
+    test_lwip_sys_arch_host();
+    test_wifi_reconnect_fsm_host();
+#endif
     printf("ALL IPC HOST TESTS PASSED!\n");
     return 0;
 }

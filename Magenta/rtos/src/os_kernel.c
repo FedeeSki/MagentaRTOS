@@ -318,6 +318,29 @@ os_status_t OS_TaskCreatePrivileged(os_tcb_t *tcb, const char *name, void (*task
                                    priority, OS_TASK_FLAG_PRIVILEGED | OS_TASK_FLAG_STATIC, false);
 }
 
+os_status_t OS_TaskCreatePrivilegedWithArg(os_tcb_t *tcb, const char *name,
+                                           void (*task_func)(uintptr_t), uintptr_t arg,
+                                           os_stack_t *stack_base, uint32_t stack_size_bytes,
+                                           os_priority_t priority) {
+    union {
+        void (*fn_arg)(uintptr_t);
+        void (*fn_void)(void);
+    } entry;
+    entry.fn_arg = task_func;
+    return os_task_create_internal(tcb, name, entry.fn_void, arg, stack_base, stack_size_bytes,
+                                   priority, OS_TASK_FLAG_PRIVILEGED | OS_TASK_FLAG_STATIC, false);
+}
+
+void OS_Kernel_SetTaskConsoleChannel(os_tcb_t *tcb, uint8_t channel) {
+    if (tcb == NULL) {
+        return;
+    }
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    tcb->console_channel = (channel == OS_CONSOLE_CH_SSH) ? OS_CONSOLE_CH_SSH : OS_CONSOLE_CH_USB;
+    OS_EXIT_CRITICAL();
+}
+
 void OS_Init(void) {
     currentTCB     = NULL;
     all_tasks_head = NULL;

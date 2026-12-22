@@ -25,12 +25,19 @@ os_status_t OS_TaskCreateWithFlags(os_tcb_t *tcb, const char *name, void (*task_
                                    os_priority_t priority, uint8_t extra_flags);
 
 /*
- * TEMPORARY Phase 1 API (to be removed in Phase 2 once Layer 2 IPC moves behind SVC).
- * Creates a task with OS_TASK_FLAG_PRIVILEGED set BEFORE ready-queue insertion.
+ * Kernel/Driver Privileged Task Creation APIs (used by Console & Phase 3 Network Services
+ * until Phase 4 driver isolation). Sets OS_TASK_FLAG_PRIVILEGED BEFORE ready-queue insertion.
  */
 os_status_t OS_TaskCreatePrivileged(os_tcb_t *tcb, const char *name, void (*task_func)(void),
                                     os_stack_t *stack_base, uint32_t stack_size_bytes,
                                     os_priority_t priority);
+
+os_status_t OS_TaskCreatePrivilegedWithArg(os_tcb_t *tcb, const char *name,
+                                           void (*task_func)(uintptr_t), uintptr_t arg,
+                                           os_stack_t *stack_base, uint32_t stack_size_bytes,
+                                           os_priority_t priority);
+
+void OS_Kernel_SetTaskConsoleChannel(os_tcb_t *tcb, uint8_t channel);
 
 /* Static Allocation Macros (32-byte MPU stack alignment + 8-byte TCB alignment for uint64_t) */
 #define OS_TASK_STACK_DEFINE(name, words) \
@@ -58,6 +65,10 @@ os_status_t OS_TaskCreatePrivileged(os_tcb_t *tcb, const char *name, void (*task
 #define OS_TASK_CREATE_STATIC_PRIVILEGED(name, task_func, words, priority) \
     OS_TaskCreatePrivileged(&name##_tcb, #name, (task_func), name##_stack, \
                             (uint32_t)((words) * sizeof(os_stack_t)), (priority))
+
+#define OS_TASK_CREATE_STATIC_PRIVILEGED_ARG(name, task_func, arg, words, priority) \
+    OS_TaskCreatePrivilegedWithArg(&name##_tcb, #name, (task_func), (uintptr_t)(arg), name##_stack, \
+                                   (uint32_t)((words) * sizeof(os_stack_t)), (priority))
 
 /* --- Internal Kernel Helpers (Privileged / Handler Mode only) --- */
 void OS_Scheduler(void);
