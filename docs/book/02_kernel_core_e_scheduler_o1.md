@@ -175,8 +175,10 @@ Tutti i test sono stati eseguiti sul silicio reale (`/dev/ttyACM0`) e verificati
 | `Task_NonAdmin` (`OS_Reboot`, `OS_GpioSet(23)`, exit) | `PASS` (`OS_ERR_PERM = -4` su entrambi, transizione a `EXIT` via `OS_TaskExit`) |
 | `villain syscall` (NULL, overflow, SRAM, unaligned `DelayUntil`, GPIO 23) | `PASS` (tutti respinti senza crash; puntatore disallineato gestito byte-safe) |
 | `villain stkedge` (`SP = stack_base + 208` con FPU attiva + `Yield`) | `PASS` (tutti i 24 registri `R4–R11` e `S16–S31` preservati; integrità sotto `stack_base` garantita da `PSPLIM+104` e guard bilaterale) |
-| `villain timer` (`0x400B0000`) / `resets` (`0x40020000`) | `MemManage CFSR=0x00000082 (DACCVIOL)` con `MMFAR` esatto + watchdog recovery |
-| `villain gpio` (`MCRR p0`) | `UsageFault CFSR=0x00080000 (NOCP)` + watchdog recovery |
-| `villain stkof` (SP < `PSPLIM`) | `UsageFault CFSR=0x00100000 (STKOF)`, `valid=0` + watchdog recovery |
-| `villain spbad` (`SP = 0x30000000` + `SVC`) | `MemManage CFSR=0x00000010 (MSTKERR)`, `valid=0`, zero lockup + watchdog recovery |
+| `villain timer` (`0x400B0000`) / `resets` (`0x40020000`) | `MemManage CFSR=0x00000082 (DACCVIOL)` con `MMFAR` esatto + watchdog recovery (Fase 1–3) / Fault Containment (Fase 4) |
+| `villain gpio` (`MCRR p0`) | `UsageFault CFSR=0x00080000 (NOCP)` + watchdog recovery (Fase 1–3) / Fault Containment (Fase 4) |
+| `villain stkof` (SP < `PSPLIM`) | `UsageFault CFSR=0x00100000 (STKOF)`, `valid=0` + watchdog recovery (Fase 1–3) / Fault Containment (Fase 4) |
+| `villain spbad` (`SP = 0x30000000` + `SVC`) | `MemManage CFSR=0x00000010 (MSTKERR)`, `valid=0`, zero lockup + watchdog recovery (Fase 1–3) / Fault Containment (Fase 4) |
 | `TEST=L2` Priority Inheritance live | `TaskL: 5 → 25` (da `SLEEPING`!) → `TaskH (25)` acquisisce → `TaskL: 5` |
+
+> **Nota evolutiva (Fase 4)**: a partire dalla Fase 4 ([Capitolo 4](04_isolamento_mpu_capability_e_fault_recovery.md), [ADR-0005](adr/ADR-0005-mpu-domains-capabilities-and-fault-containment.md)), i fault originati in Unprivileged User Mode (inclusi `villain timer`, `resets`, `gpio`, `stkof`, `spbad`, `bkpt`) sono **contenuti dal vivo senza watchdog reboot**, registrati nel Fault Ring (`faults`) e — per task `RESTARTABLE` come la shell — riavviati automaticamente mantenendo `drift = 0 ms`. Il watchdog recovery rimane attivo per i fault Privileged/Kernel, `HardFault` e `BusFault` imprecisi.

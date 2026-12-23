@@ -1,7 +1,7 @@
 # ADR-0001 — Architettura Microkernel Rigoroso (User-Mode Services & Drivers)
 
 - **Data**: 2026-12-22
-- **Stato**: Accettata
+- **Stato**: Accettata (emendata per il confine dei driver SDK in [ADR-0005](ADR-0005-mpu-domains-capabilities-and-fault-containment.md))
 - **Autore**: Federico
 
 ---

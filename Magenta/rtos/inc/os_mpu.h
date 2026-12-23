@@ -1,11 +1,18 @@
 #ifndef OS_MPU_H
 #define OS_MPU_H
 
-#include <stdint.h>
+#include "os_types.h"
 
-/* MPU Region IDs (Phase 1 hardened layout: zero MMIO & zero NULL/ROM regions exposed to User Mode) */
+/* MPU Region IDs (PMSAv8 8-region layout on RP2350 Cortex-M33):
+ *   REG 0: Flash XIP User RO+Exec [XIP_BASE, __magenta_user_flash_end__) (excludes .magenta_kernel_secrets)
+ *   REG 1: Dynamic active task stack [stack_base, stack_base + stack_size)
+ *   REG 2..5: Per-task isolated domains (USER_RW_DATA / USER_RO_DATA / USER_DEVICE_MMIO)
+ *   REG 6..7: Reserved (always disabled)
+ */
 #define REG_FLASH_XIP       0U
 #define REG_STACK           1U
+#define REG_TASK_FIRST      2U
+#define REG_TASK_LAST       (REG_TASK_FIRST + OS_MPU_MAX_TASK_REGIONS - 1U) /* 5 */
 
 #define OS_MPU_NUM_REGIONS  8U
 
@@ -24,7 +31,9 @@
 #define MPU_RLAR_ATTR_1     (1UL << 1) /* MAIR0 Attr1: Device-nGnRE  */
 #define MPU_RLAR_ENABLE     (1UL << 0)
 
-void OS_MPU_Init(void);
-void OS_MPU_Switch(uintptr_t stack_base, uint32_t stack_size_bytes);
+void        OS_MPU_Init(void);
+void        OS_MPU_Switch(const os_tcb_t *tcb);
+os_status_t OS_MPU_AddTaskRegion(os_tcb_t *tcb, uintptr_t base, uint32_t size,
+                                 uint8_t attr, bool allow_shared);
 
 #endif /* OS_MPU_H */

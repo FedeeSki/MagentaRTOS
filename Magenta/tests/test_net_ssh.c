@@ -20,6 +20,10 @@
 #  include "wifi_secrets.h.example"
 #endif
 
+/* Place SSH private host key and optional password strictly in Privileged-only Flash partition */
+static const char g_ssh_hostkey_priv_secret[] OS_KERNEL_SECRET = SSH_HOST_KEY_P256_PRIV_HEX;
+static const char g_ssh_password_secret[]     OS_KERNEL_SECRET = SSH_PASSWORD;
+
 #define BLUE_LED 15U
 #define RED_LED  14U
 
@@ -428,8 +432,8 @@ static void Task_NetSsh_Func(void) {
     /* 2. Load persistent host key (or generate ephemeral key with explicit warning) */
     bool host_ok = false;
     if (crypto_ok) {
-        if (SSH_HOST_KEY_P256_PRIV_HEX[0] != '\0') {
-            host_ok = ssh_crypto_p256_load_hex(SSH_HOST_KEY_P256_PRIV_HEX, &g_host_kp);
+        if (g_ssh_hostkey_priv_secret[0] != '\0') {
+            host_ok = ssh_crypto_p256_load_hex(g_ssh_hostkey_priv_secret, &g_host_kp);
             if (!host_ok) {
                 OS_LogPrintfNonBlocking("[SSH] WARNING: invalid SSH_HOST_KEY_P256_PRIV_HEX; falling back to ephemeral\r\n");
             }
@@ -481,7 +485,7 @@ static void Task_NetSsh_Func(void) {
     if (listen_fd >= 0) {
         OS_LogPrintfNonBlocking("[SSH] Listening on 0.0.0.0:%u (user=%s, auth=%s)\r\n",
                                 (unsigned)SSH_PORT, SSH_USERNAME,
-                                (SSH_ALLOW_PASSWORD && SSH_PASSWORD[0] != '\0')
+                                (SSH_ALLOW_PASSWORD && g_ssh_password_secret[0] != '\0')
                                 ? "publickey,password" : "publickey");
     } else {
         OS_LogPrintfNonBlocking("[SSH] Public listener DISABLED (fail-closed: self-test or net init failed)\r\n");
@@ -497,7 +501,7 @@ static void Task_NetSsh_Func(void) {
     pub_cfg.loopback_pubkey_len    = 0U;
     pub_cfg.peer_is_loopback       = false;
     pub_cfg.allow_password         = (SSH_ALLOW_PASSWORD != 0);
-    pub_cfg.password               = SSH_PASSWORD;
+    pub_cfg.password               = g_ssh_password_secret;
     pub_cfg.consec_auth_fails      = &g_consec_auth_fails;
 
     while (1) {
@@ -559,7 +563,9 @@ int main(void) {
     (void)OS_TASK_CREATE_STATIC(Task_Heart,  Task_Heart_Func,  256, 10);
     (void)OS_TASK_CREATE_STATIC(Task_Period, Task_Period_Func, 256, 8);
     (void)OS_TASK_CREATE_STATIC_FLAGS(Task_Shell,    Task_Shell_Func,    512, 3, OS_TASK_FLAG_SYS_ADMIN);
+    (void)OS_Kernel_SetTaskRestartPolicy(&Task_Shell_tcb, true, OS_TASK_DEFAULT_MAX_RESTARTS);
     (void)OS_TASK_CREATE_STATIC_FLAGS(Task_SshShell, Task_SshShell_Func, 512, 3, OS_TASK_FLAG_SYS_ADMIN);
+    (void)OS_Kernel_SetTaskRestartPolicy(&Task_SshShell_tcb, true, OS_TASK_DEFAULT_MAX_RESTARTS);
     OS_Kernel_SetTaskConsoleChannel(&Task_SshShell_tcb, OS_CONSOLE_CH_SSH);
 
     (void)OS_TASK_CREATE_STATIC_PRIVILEGED(Task_NetSsh, Task_NetSsh_Func, 2048, 6);

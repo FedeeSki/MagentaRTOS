@@ -48,7 +48,7 @@ Poiché i task User Mode non condividono variabili globali `.bss`, hanno bisogno
 
 - **Nessun troncamento silenzioso**: sia `OS_Ipc_NameValid()` lato kernel sia `os_copy_user_name()` nel dispatcher `SVC` rifiutano con `OS_ERR_PARAM` qualunque stringa priva di terminatore `'\0'` entro 16 byte. Un troncamento silenzioso permetterebbe infatti collisioni tra nomi diversi e renderebbe irrecuperabili gli oggetti appena creati.
 - **Oggetti creati a boot (`OS_TASK_ID_KERNEL`)**: gli oggetti creati in `main()` prima di `OS_Start()` tramite `OS_Kernel_SemCreate`, `OS_Kernel_MutexCreate`, `OS_Kernel_QueueCreate` e `OS_Kernel_EventCreate` registrano `creator_id = OS_TASK_ID_KERNEL (0xFFFFFFFF)`, distinto da `task_id = 0` dell'Idle Task.
-- **Regola di autorizzazione `Destroy`**: un task può distruggere un oggetto IPC solo se possiede `OS_TASK_FLAG_PRIVILEGED` o `OS_TASK_FLAG_SYS_ADMIN`, oppure se è il creatore effettivo (`creator_id != OS_TASK_ID_KERNEL && caller->task_id == creator_id`).
+- **Regola di autorizzazione `Destroy`** *(aggiornato in Fase 4 — vedi [Capitolo 4](04_isolamento_mpu_capability_e_fault_recovery.md) e [ADR-0005](adr/ADR-0005-mpu-domains-capabilities-and-fault-containment.md))*: in Fase 2 un task poteva distruggere un oggetto con `PRIVILEGED`, `SYS_ADMIN` o se era il creatore; dalla Fase 4 gli oggetti con `OS_IPC_FLAG_KERNEL_ONLY` o `creator_id == OS_TASK_ID_KERNEL` (creati al boot, condivisi o orfani) **non** sono più distruggibili da alcun task User, mentre `OS_CAP_IPC_ADMIN` consente di distruggere solo oggetti creati da altri task User.
 
 ---
 
@@ -208,12 +208,12 @@ Alle 12 syscall di Fase 1 (`0..11`) si aggiungono 21 nuove syscall IPC e di intr
 |---:|---|---|---|---|
 | `12` | `SYSCALL_IPC_FIND` | `name` | `os_handle_t` | `os_copy_user_name` byte-by-byte, no truncation |
 | `13` | `SYSCALL_SEM_CREATE` | `name, init, max` | `os_handle_t` | `name == NULL` ammesso (anonimo) |
-| `14` | `SYSCALL_SEM_DESTROY` | `handle` | `os_status_t` | Solo creator / `SYS_ADMIN` / `PRIVILEGED` |
+| `14` | `SYSCALL_SEM_DESTROY` | `handle` | `os_status_t` | Creator / `OS_CAP_IPC_ADMIN` (non kernel/boot, [Cap. 4](04_isolamento_mpu_capability_e_fault_recovery.md)) |
 | `15` | `SYSCALL_SEM_WAIT` | `handle, timeout_ms` | `os_status_t` | Bloccante (`wait_ret_slot = &frame[0]`) |
 | `16` | `SYSCALL_SEM_POST` | `handle` | `os_status_t` | Risveglio priority-ordered |
 | `17` | `SYSCALL_MUTEX_CREATE` | `name` | `os_handle_t` | Pool `OS_MAX_MUTEXES` |
 | `18` | `SYSCALL_MUTEX_DESTROY` | `handle` | `os_status_t` | Rifiuta occupati (`OS_ERR_RESOURCE_BUSY`) |
-| `19` | `SYSCALL_MUTEX_LOCK` | `handle, timeout_ms` | `os_status_t` | Bloccante + PI transitiva + `OS_ERR_DEADLOCK` |
+| `19` | `SYSCALL_MUTEX_LOCK` | `handle, timeout_ms` | `os_status_t` | Bloccante + PI transitiva + `OS_ERR_DEADLOCK`; Fase 4: **`OS_ERR_OWNER_DEAD`** (acquisisce comunque l'ownership, richiede `Unlock` — vedi [Cap. 4](04_isolamento_mpu_capability_e_fault_recovery.md)) |
 | `20` | `SYSCALL_MUTEX_UNLOCK` | `handle` | `os_status_t` | Ricalcolo catena PI + `PendSV` solo se prio `>` |
 | `21` | `SYSCALL_QUEUE_CREATE` | `name, item_size, cap` | `os_handle_t` | Check `cap <= 512 / item_size` |
 | `22` | `SYSCALL_QUEUE_DESTROY` | `handle` | `os_status_t` | Sveglia send+recv con `OS_ERR_DESTROYED` |

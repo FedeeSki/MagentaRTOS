@@ -38,6 +38,12 @@ os_status_t OS_TaskCreatePrivilegedWithArg(os_tcb_t *tcb, const char *name,
                                            os_priority_t priority);
 
 void OS_Kernel_SetTaskConsoleChannel(os_tcb_t *tcb, uint8_t channel);
+bool OS_Kernel_IsConsoleChannelAlive(uint8_t channel);
+
+/* Phase 4 pre-OS_Start() task configuration setters (return OS_ERR_PERM after OS_Start) */
+bool        OS_Kernel_IsStarted(void);
+os_status_t OS_Kernel_SetTaskCaps(os_tcb_t *tcb, uint32_t caps, uint32_t gpio_mask, uint8_t ipc_quota);
+os_status_t OS_Kernel_SetTaskRestartPolicy(os_tcb_t *tcb, bool restartable, uint8_t max_restarts);
 
 /* Static Allocation Macros (32-byte MPU stack alignment + 8-byte TCB alignment for uint64_t) */
 #define OS_TASK_STACK_DEFINE(name, words) \
@@ -77,15 +83,18 @@ void OS_Kernel_ReadyRemove(os_tcb_t *tcb);
 void OS_Kernel_WakeTask(os_tcb_t *tcb, os_status_t result);
 os_status_t OS_Kernel_SetTaskPriority(os_tcb_t *tcb, os_priority_t new_prio);
 os_status_t OS_Internal_TaskExit(void);
+bool OS_Kernel_HandleUserFault(os_tcb_t *tcb);
 
 /* Accounting & Introspection Helpers (used by Syscall handlers & host tests) */
 uint32_t OS_Kernel_ComputeStackHwm(const os_tcb_t *tcb);
 uint32_t OS_Kernel_GetTaskCount(void);
 os_status_t OS_Kernel_GetTaskInfo(uint32_t index, os_task_info_t *out_info);
+os_status_t OS_Kernel_GetTaskCapsInfo(uint32_t index, os_task_caps_info_t *out_info);
 os_status_t OS_Kernel_GetSelfInfo(os_task_info_t *out_info);
 void OS_Kernel_GetMemInfo(os_mem_info_t *out_info);
 uint32_t OS_Kernel_GetReadyBitmap(void);
 os_tcb_t *OS_Kernel_GetReadyHead(os_priority_t prio);
 os_tcb_t *OS_Kernel_GetIdleTCB(void);
+os_tcb_t *OS_Kernel_GetTaskListHead(void);
 
 #endif /* OS_KERNEL_H */

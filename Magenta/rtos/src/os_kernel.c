@@ -31,6 +31,7 @@ os_tcb_t *currentTCB = NULL;
 static os_tcb_t *all_tasks_head = NULL;
 static os_tcb_t *all_tasks_tail = NULL;
 static uint32_t next_task_id = 0U;
+static bool     g_os_started = false;
 
 /* O(1) Priority Ready Table (ADR-0002): bit p == 1 iff ready_heads[p] != NULL */
 static uint32_t ready_bitmap = 0U;
@@ -262,7 +263,25 @@ static os_status_t os_task_create_internal(os_tcb_t *tcb, const char *name,
     tcb->priority         = priority;
     tcb->base_priority    = priority;
     tcb->task_id          = next_task_id++;
+    tcb->entry_func       = task_func;
+    tcb->entry_arg        = arg;
     copy_task_name(tcb->name, name);
+
+    /* Derive capability bitmask, GPIO mask & IPC quota (single source of truth) */
+    if ((flags & OS_TASK_FLAG_PRIVILEGED) != 0U) {
+        tcb->caps              = OS_CAP_ALL;
+        tcb->allowed_gpio_mask = 0xFFFFFFFFUL;
+        tcb->ipc_quota         = OS_IPC_QUOTA_UNLIMITED;
+    } else {
+        tcb->caps              = OS_CAP_DEFAULT_USER;
+        if ((flags & OS_TASK_FLAG_SYS_ADMIN) != 0U) {
+            tcb->caps |= OS_CAP_SYS_ADMIN_SET;
+        }
+        tcb->allowed_gpio_mask = OS_GPIO_DEFAULT_USER_MASK;
+        tcb->ipc_quota         = OS_IPC_DEFAULT_USER_QUOTA;
+    }
+    tcb->max_restarts = ((flags & OS_TASK_FLAG_RESTARTABLE) != 0U)
+                        ? OS_TASK_DEFAULT_MAX_RESTARTS : 0U;
 
     /* Append to global task list */
     if (all_tasks_head == NULL) {
@@ -331,6 +350,60 @@ os_status_t OS_TaskCreatePrivilegedWithArg(os_tcb_t *tcb, const char *name,
                                    priority, OS_TASK_FLAG_PRIVILEGED | OS_TASK_FLAG_STATIC, false);
 }
 
+bool OS_Kernel_IsStarted(void) {
+    return g_os_started;
+}
+
+#ifdef MAGENTA_HOST_TEST
+void OS_Kernel_HostSetStarted(bool started) {
+    g_os_started = started;
+}
+#endif
+
+os_status_t OS_Kernel_SetTaskCaps(os_tcb_t *tcb, uint32_t caps, uint32_t gpio_mask, uint8_t ipc_quota) {
+    if (tcb == NULL || tcb == &idleTCB) {
+        return OS_ERR_PARAM;
+    }
+    if (g_os_started) {
+        return OS_ERR_PERM;
+    }
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    if (!tcb_is_registered(tcb)) {
+        OS_EXIT_CRITICAL();
+        return OS_ERR_NOT_FOUND;
+    }
+    tcb->caps              = caps;
+    tcb->allowed_gpio_mask = gpio_mask;
+    tcb->ipc_quota         = ipc_quota;
+    OS_EXIT_CRITICAL();
+    return OS_OK;
+}
+
+os_status_t OS_Kernel_SetTaskRestartPolicy(os_tcb_t *tcb, bool restartable, uint8_t max_restarts) {
+    if (tcb == NULL || tcb == &idleTCB) {
+        return OS_ERR_PARAM;
+    }
+    if (g_os_started) {
+        return OS_ERR_PERM;
+    }
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    if (!tcb_is_registered(tcb)) {
+        OS_EXIT_CRITICAL();
+        return OS_ERR_NOT_FOUND;
+    }
+    if (restartable) {
+        tcb->flags        |= OS_TASK_FLAG_RESTARTABLE;
+        tcb->max_restarts  = (max_restarts > 0U) ? max_restarts : OS_TASK_DEFAULT_MAX_RESTARTS;
+    } else {
+        tcb->flags        &= (uint8_t)~OS_TASK_FLAG_RESTARTABLE;
+        tcb->max_restarts  = 0U;
+    }
+    OS_EXIT_CRITICAL();
+    return OS_OK;
+}
+
 void OS_Kernel_SetTaskConsoleChannel(os_tcb_t *tcb, uint8_t channel) {
     if (tcb == NULL) {
         return;
@@ -341,12 +414,33 @@ void OS_Kernel_SetTaskConsoleChannel(os_tcb_t *tcb, uint8_t channel) {
     OS_EXIT_CRITICAL();
 }
 
+/* Returns false if tasks are assigned to `channel` and ALL of them are TERMINATED (quarantined).
+ * Returns true if at least one assigned task is alive (or no TCB is assigned, e.g. POSIX host harness). */
+bool OS_Kernel_IsConsoleChannelAlive(uint8_t channel) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    bool has_owner = false;
+    bool any_alive = false;
+    for (const os_tcb_t *it = all_tasks_head; it != NULL; it = it->all_next) {
+        if (it->console_channel == channel) {
+            has_owner = true;
+            if (it->state != OS_TASK_STATE_TERMINATED) {
+                any_alive = true;
+                break;
+            }
+        }
+    }
+    OS_EXIT_CRITICAL();
+    return (!has_owner) || any_alive;
+}
+
 void OS_Init(void) {
     currentTCB     = NULL;
     all_tasks_head = NULL;
     all_tasks_tail = NULL;
     next_task_id   = 0U;
     ready_bitmap   = 0U;
+    g_os_started   = false;
     memset(ready_heads, 0, sizeof(ready_heads));
 
     OS_Time_Init();
@@ -357,6 +451,13 @@ void OS_Init(void) {
     /* Hardware main-stack overflow protection via ARMv8-M MSPLIM */
     __asm volatile ("msr msplim, %0" :: "r" ((uint32_t)(uintptr_t)&__StackBottom) : "memory");
     __asm volatile ("isb" ::: "memory");
+
+    /* Deterministically zero NOLOAD .magenta_user_domains SRAM partition at boot */
+    uintptr_t ud_lo = OS_Port_UserDomainsStart();
+    uintptr_t ud_hi = OS_Port_UserDomainsEnd();
+    if (ud_hi > ud_lo) {
+        memset((void *)ud_lo, 0, (size_t)(ud_hi - ud_lo));
+    }
 
     printf("[KERNEL] Initializing MagentaRTOS Phase 1 (O(1) 32-prio Microkernel)...\n");
     OS_Port_FaultRecordBootCheck();
@@ -395,6 +496,9 @@ void OS_Init(void) {
  * task in ready_heads[p] is in state READY or RUNNING.
  */
 void OS_Scheduler(void) {
+    /* Clear fault containment reentry guard on clean scheduler handoff */
+    OS_Port_ResetContainGuard();
+
     uint32_t now_us = OS_Port_GetTimeUs32();
     if (currentTCB != NULL) {
         currentTCB->cpu_time_us += (uint64_t)(uint32_t)(now_us - last_switch_us);
@@ -426,8 +530,9 @@ os_status_t OS_Internal_TaskExit(void) {
         return OS_ERR_PERM;
     }
 
-    /* Release any mutexes owned by the exiting task so waiters do not deadlock */
-    OS_Sync_ReleaseAllOwnedMutexes(currentTCB);
+    /* Release owned mutexes (clean exit -> OS_OK) and reclaim task-created IPC objects */
+    OS_Sync_ReleaseAllOwnedMutexes(currentTCB, false);
+    (void)OS_Ipc_ReclaimTaskObjectsLocked(currentTCB);
 
     OS_Kernel_ReadyRemove(currentTCB);
     currentTCB->state = OS_TASK_STATE_TERMINATED;
@@ -435,6 +540,102 @@ os_status_t OS_Internal_TaskExit(void) {
     OS_EXIT_CRITICAL();
     OS_TRIGGER_PENDSV();
     return OS_OK;
+}
+
+/*
+ * Fault Containment & Controlled Recovery for an Unprivileged User task.
+ * Called inside fault containment (or host tests). Returns true if the task was
+ * cleanly reset and scheduled for backoff restart, false if quarantined (TERMINATED).
+ */
+bool OS_Kernel_HandleUserFault(os_tcb_t *tcb) {
+    if (tcb == NULL || tcb == &idleTCB || (tcb->flags & OS_TASK_FLAG_PRIVILEGED) != 0U) {
+        return false;
+    }
+
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    /* 1. Detach from scheduler ready queue & sleep list */
+    OS_Kernel_ReadyRemove(tcb);
+    if (tcb->in_sleep_list) {
+        OS_Time_SleepRemove(tcb);
+    }
+    tcb->wait_obj_type = OS_WAIT_NONE;
+    tcb->wait_obj_idx  = 0U;
+    tcb->blocked_mutex = NULL;
+    tcb->wait_ret_slot = NULL;
+    tcb->wait_buf      = NULL;
+    tcb->wait_mask     = 0U;
+    tcb->wait_options  = 0U;
+
+    /* 2. Release owned mutexes (from_fault=true -> OS_ERR_OWNER_DEAD) & reclaim created IPC */
+    OS_Sync_ReleaseAllOwnedMutexes(tcb, true);
+    (void)OS_Ipc_ReclaimTaskObjectsLocked(tcb);
+
+    /* 3. If faulted task owned SSH console channel, abort active session atomically (exit=139) */
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+    if (tcb->console_channel == OS_CONSOLE_CH_SSH) {
+        OS_Console_SshAbortSession(139);
+    }
+#endif
+
+    /* 4. Update fault counters & sliding 10-second crash-burst window */
+    os_tick_t now = OS_Time_GetTicks();
+    if (tcb->fault_total < UINT16_MAX) {
+        tcb->fault_total++;
+    }
+    if (tcb->crash_burst_count == 0U ||
+        (now - tcb->last_fault_tick) >= OS_TASK_RESTART_WINDOW_MS) {
+        tcb->crash_burst_count = 1U;
+    } else if (tcb->crash_burst_count < 0xFFU) {
+        tcb->crash_burst_count++;
+    }
+    tcb->last_fault_tick = now;
+    tcb->priority        = tcb->base_priority;
+    tcb->flags          &= (uint8_t)~OS_TASK_FLAG_FPU_ACTIVE;
+
+    /* 5. Controlled restart (if RESTARTABLE and within burst budget) or quarantine */
+    bool can_restart = ((tcb->flags & OS_TASK_FLAG_RESTARTABLE) != 0U) &&
+                       (tcb->entry_func != NULL) &&
+                       (tcb->crash_burst_count <= tcb->max_restarts);
+
+    if (can_restart) {
+        /* Scrub ONLY private (!SHARED) USER_RW_DATA domains (preserve SHARED & RO & MMIO) */
+        uint32_t rcnt = tcb->mpu_region_count;
+        if (rcnt > OS_MPU_MAX_TASK_REGIONS) {
+            rcnt = OS_MPU_MAX_TASK_REGIONS;
+        }
+        for (uint32_t i = 0U; i < rcnt; i++) {
+            const os_mpu_region_t *reg = &tcb->mpu_regions[i];
+            if ((reg->flags & OS_MPU_REG_FLAG_VALID) != 0U &&
+                (reg->flags & OS_MPU_REG_FLAG_SHARED) == 0U &&
+                reg->attr == OS_MPU_ATTR_USER_RW_DATA &&
+                reg->size > 0U) {
+                memset((void *)reg->base, 0, (size_t)reg->size);
+            }
+        }
+
+        /* Re-paint stack watermark & re-initialize synthetic hardware/software frame */
+        uint32_t words = tcb->stack_size_bytes / (uint32_t)sizeof(os_stack_t);
+        for (uint32_t i = 0U; i < words; i++) {
+            tcb->stack_base[i] = OS_STACK_WATERMARK_PATTERN;
+        }
+        tcb->stackPtr = OS_Port_StackInit(tcb->entry_func, tcb->entry_arg,
+                                          tcb->stack_base + words);
+
+        /* Linear anti-crash-loop backoff: 50 ms * crash_burst_count */
+        uint32_t backoff_ms = 50U * (uint32_t)tcb->crash_burst_count;
+        tcb->state = OS_TASK_STATE_SLEEPING;
+        OS_Time_SleepAdd(tcb, now + (os_tick_t)backoff_ms);
+
+        OS_EXIT_CRITICAL();
+        return true;
+    }
+
+    tcb->state    = OS_TASK_STATE_TERMINATED;
+    tcb->stackPtr = NULL;
+    OS_EXIT_CRITICAL();
+    return false;
 }
 
 uint32_t OS_Kernel_ComputeStackHwm(const os_tcb_t *tcb) {
@@ -498,6 +699,42 @@ os_status_t OS_Kernel_GetTaskInfo(uint32_t index, os_task_info_t *out_info) {
         uint32_t now_us = OS_Port_GetTimeUs32();
         out_info->cpu_time_us += (uint64_t)(uint32_t)(now_us - last_switch_us);
     }
+
+    OS_EXIT_CRITICAL();
+    return OS_OK;
+}
+
+os_status_t OS_Kernel_GetTaskCapsInfo(uint32_t index, os_task_caps_info_t *out_info) {
+    if (out_info == NULL) {
+        return OS_ERR_PARAM;
+    }
+    memset(out_info, 0, sizeof(*out_info));
+
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    const os_tcb_t *it = all_tasks_head;
+    uint32_t cur = 0U;
+    while (it != NULL && cur < index) {
+        it = it->all_next;
+        cur++;
+    }
+    if (it == NULL) {
+        OS_EXIT_CRITICAL();
+        return OS_ERR_NOT_FOUND;
+    }
+
+    out_info->task_id           = it->task_id;
+    memcpy(out_info->name, it->name, OS_TASK_NAME_MAX);
+    out_info->caps              = it->caps;
+    out_info->allowed_gpio_mask = it->allowed_gpio_mask;
+    out_info->flags             = it->flags;
+    out_info->ipc_owned_count   = it->ipc_owned_count;
+    out_info->ipc_quota         = it->ipc_quota;
+    out_info->mpu_region_count  = it->mpu_region_count;
+    out_info->fault_total       = it->fault_total;
+    out_info->crash_burst_count = it->crash_burst_count;
+    out_info->max_restarts      = it->max_restarts;
 
     OS_EXIT_CRITICAL();
     return OS_OK;
@@ -580,10 +817,15 @@ os_tcb_t *OS_Kernel_GetIdleTCB(void) {
     return &idleTCB;
 }
 
+os_tcb_t *OS_Kernel_GetTaskListHead(void) {
+    return all_tasks_head;
+}
+
 #ifndef MAGENTA_HOST_TEST
 void OS_Start(void) {
     printf("[KERNEL] Launching O(1) Scheduler (SysTick 1kHz)...\n");
 
+    g_os_started   = true;
     boot_time_us   = OS_Port_GetTimeUs64();
     last_switch_us = OS_Port_GetTimeUs32();
 

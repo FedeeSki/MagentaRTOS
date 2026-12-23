@@ -113,19 +113,27 @@ static inline bool OS_Port_IsSafeFromISR(void) {
 
 #endif /* MAGENTA_HOST_TEST */
 
+/* Sentinel marking FPU registers dirty after a contained fault (forces scrub before next non-FPU User task) */
+#define OS_FPU_OWNER_DIRTY  ((os_tcb_t *)(uintptr_t)1U)
+
 /* Porting functions */
 os_stack_t *OS_Port_StackInit(void (*task_func)(void), uintptr_t arg, os_stack_t *stack_top);
 void OS_Port_InitTick(uint32_t tick_ms);
 uint32_t OS_Port_ConfigureCoprocessors(void);
 void OS_Port_EnableFaultHandlers(void);
 void OS_Port_Reboot(void);
+uint32_t OS_Port_GetFpuScrubCount(void);
 
-/* Fault crash record API (populated at boot from .uninitialized_data) */
+/* Fault crash record & live contained Fault Ring API */
 void OS_Port_FaultRecordBootCheck(void);
 bool OS_Port_GetLastFault(os_fault_record_t *out_record);
+bool OS_Port_GetFaultRing(uint32_t index, os_fault_record_t *out_record);
+void OS_Port_ResetContainGuard(void);
 
 /* Linker bounds helpers */
 uintptr_t OS_Port_FlashStart(void);
 uintptr_t OS_Port_FlashEnd(void);
+uintptr_t OS_Port_UserDomainsStart(void);
+uintptr_t OS_Port_UserDomainsEnd(void);
 
 #endif /* OS_PORT_H */

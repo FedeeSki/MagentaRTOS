@@ -79,6 +79,8 @@
 #define SYSCALL_GET_SELF_INFO   32U
 #define SYSCALL_GET_NET_INFO    33U
 #define SYSCALL_CONSOLE_SESSION 34U
+#define SYSCALL_GET_TASK_CAPS   35U
+#define SYSCALL_GET_FAULT_RING  36U
 
 #define OS_CONSOLE_MAX_WRITE    128U
 #define OS_CONSOLE_WRITE_FINAL  (1UL << 0)
@@ -128,6 +130,8 @@ os_status_t OS_EventWaitRaw(os_event_wait_req_t *req);
 os_status_t OS_GetIpcInfo(uint32_t index, os_ipc_info_t *out_info);
 os_status_t OS_GetSelfInfo(os_task_info_t *out_info);
 os_status_t OS_GetNetInfo(os_net_info_t *out_info);
+os_status_t OS_GetTaskCaps(uint32_t index, os_task_caps_info_t *out_info);
+os_status_t OS_GetFaultRing(uint32_t index, os_fault_record_t *out_record);
 os_status_t OS_ConsoleSessionPoll(os_ssh_session_ev_t *out_ev);
 os_status_t OS_ConsoleSessionDone(uint32_t gen, int32_t exit_code);
 
@@ -152,6 +156,7 @@ os_status_t OS_Kernel_GetNetInfo(os_net_info_t *out_info);
 #if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
 uint32_t OS_Console_SshStartSession(uint8_t mode, const char *exec_cmd);
 void     OS_Console_SshEndSession(void);
+void     OS_Console_SshAbortSession(int32_t exit_code);
 uint32_t OS_Console_SshRxPush(const uint8_t *src, uint32_t len);
 uint32_t OS_Console_SshTxPop(uint8_t *dst, uint32_t max_len);
 uint32_t OS_Console_SshTxAvailable(void);

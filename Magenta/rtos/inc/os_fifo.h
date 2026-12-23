@@ -14,6 +14,7 @@
 
 /* Kernel-Internal Queue API (Privileged / Handler Mode) */
 os_handle_t OS_Internal_QueueCreate(const char *name, uint32_t item_size, uint32_t capacity);
+os_handle_t OS_Kernel_QueueCreateShared(const char *name, uint32_t item_size, uint32_t capacity);
 os_status_t OS_Internal_QueueDestroy(os_handle_t handle);
 int32_t     OS_Internal_QueueSend(os_handle_t handle, const void *item, uint32_t timeout_ms, uint32_t *ret_slot);
 int32_t     OS_Internal_QueueRecv(os_handle_t handle, void *out_item, uint32_t timeout_ms, uint32_t *ret_slot);
@@ -28,9 +29,10 @@ static inline os_handle_t OS_Kernel_QueueCreate(const char *name, uint32_t item_
 
 /* Internal coordination hooks called under critical section by os_sync.c */
 void        OS_Fifo_InitLocked(void);
-os_handle_t OS_Fifo_FindByNameLocked(const char *name);
+os_handle_t OS_Fifo_FindByNameLocked(const char *name, const os_tcb_t *caller, bool *out_perm_denied);
 void        OS_Fifo_OnTaskTimeoutLocked(os_tcb_t *tcb);
-bool        OS_Fifo_GetActiveInfoLocked(uint32_t rel_index, os_ipc_info_t *out_info);
+bool        OS_Fifo_GetActiveInfoLocked(uint32_t rel_index, const os_tcb_t *caller, os_ipc_info_t *out_info);
 uint32_t    OS_Fifo_ActiveCountLocked(void);
+bool        OS_Fifo_ReclaimTaskQueuesLocked(os_tcb_t *tcb);
 
 #endif /* OS_FIFO_H */

@@ -14,11 +14,13 @@ Post-build ELF static verification for MagentaRTOS (Phase 1 + Phase 2):
 """
 import argparse
 import re
+import struct
 import subprocess
 import sys
 
-SRAM_LO = 0x20000000
-SRAM_HI = 0x20082000
+XIP_BASE = 0x10000000
+SRAM_LO  = 0x20000000
+SRAM_HI  = 0x20082000
 
 # User-Mode root functions (any present in ELF will be checked transitively)
 USER_ROOT_PREFIXES = (
@@ -64,6 +66,8 @@ USER_ROOT_PREFIXES = (
     "OS_GetIpcInfo",
     "OS_GetSelfInfo",
     "OS_GetNetInfo",
+    "OS_GetTaskCaps",
+    "OS_GetFaultRing",
     "OS_ConsoleSessionPoll",
     "OS_ConsoleSessionDone",
     # L1 / L3 User-Mode Tasks
@@ -81,6 +85,24 @@ USER_ROOT_PREFIXES = (
     "TaskProd_Func",
     "TaskCons_Func",
     "TaskEvt_Func",
+    # L4 User-Mode Tasks
+    "Task_DomA_Func",
+    "Task_DomB_Func",
+    "Task_DomRoWrite_Func",
+    "Task_SecretProbe_Func",
+    "Task_FpuWriter_Func",
+    "Task_FpuProbe1_Func",
+    "Task_FpuCrasher_Func",
+    "Task_FpuProbe2_Func",
+    "Task_CapTest_Entry",
+    "Task_MutexCrasher_Func",
+    "Task_MutexWaiter_Func",
+    "Task_Restartable_Func",
+    "Task_SpInDom_Func",
+    "Task_SpInDomPendsv_Func",
+    "Task_SpBad_Func",
+    "Task_Bkpt_Func",
+    "Task_CoincStkof_Func",
 )
 
 MANDATORY_ROOTS = {
@@ -122,11 +144,50 @@ MANDATORY_ROOTS = {
         "Task_Shell_Func",
         "Task_SshShell_Func",
     ),
+    "L4": (
+        "OS_SafePrintf",
+        "OS_Shell_Run",
+        "OS_GetTaskCaps",
+        "OS_GetFaultRing",
+        "Task_Heart_Func",
+        "Task_Period_Func",
+        "Task_Shell_Func",
+        "Task_DomA_Func",
+        "Task_DomB_Func",
+        "Task_DomRoWrite_Func",
+        "Task_SecretProbe_Func",
+        "Task_FpuWriter_Func",
+        "Task_FpuProbe1_Func",
+        "Task_FpuCrasher_Func",
+        "Task_FpuProbe2_Func",
+        "Task_CapTest_Entry",
+        "Task_MutexCrasher_Func",
+        "Task_MutexWaiter_Func",
+        "Task_Restartable_Func",
+        "Task_SpInDom_Func",
+        "Task_SpInDomPendsv_Func",
+        "Task_SpBad_Func",
+        "Task_Bkpt_Func",
+        "Task_CoincStkof_Func",
+    ),
 }
 
 # Functions allowed to deliberately trigger faults or refer to their own stack symbol
 ALLOW_CP0_TEST = {"villain_trigger_cp0_fault"}
 ALLOW_STACK_SYM_LITERAL = {"Task_Shell_Func", "Task_SshShell_Func"}
+
+# Explicit (function, .magenta_user_domains symbol) allowlist for TEST=L4 User tasks
+L4_ALLOWED_USER_DOMAIN_REFS = {
+    ("Task_DomA_Func",        "g_dom_a"),
+    ("Task_DomA_Func",        "g_dom_shared"),
+    ("Task_DomB_Func",        "g_dom_shared"),
+    ("Task_DomB_Func",        "g_dom_a"),       # Deliberate cross-domain MemManage test
+    ("Task_DomRoWrite_Func",  "g_dom_shared"),  # Deliberate RO-write MemManage test
+    ("Task_Restartable_Func", "g_dom_rst"),
+    ("Task_Restartable_Func", "g_dom_rst_sh"),
+    ("Task_SpInDom_Func",       "g_dom_sp"),
+    ("Task_SpInDomPendsv_Func", "g_dom_sp_pendsv"),
+}
 
 FUNC_HDR_RE = re.compile(r"^([0-9a-fA-F]+)\s+<([^>]+)>:\s*$")
 INSN_RE = re.compile(r"^\s*([0-9a-fA-F]+):\s+[0-9a-fA-F ]+\t(\S+)(?:\s+(.*))?$")
@@ -168,15 +229,147 @@ def parse_disasm(elf_path: str):
     return funcs
 
 
+def parse_symbols(elf_path: str):
+    """Returns dict[name] -> (addr, size) parsed from `arm-none-eabi-nm -S -n`."""
+    out = subprocess.check_output(["arm-none-eabi-nm", "-S", "-n", elf_path], text=True)
+    syms = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 4:
+            # addr size type name
+            try:
+                addr = int(parts[0], 16)
+                size = int(parts[1], 16)
+            except ValueError:
+                continue
+            syms[parts[3]] = (addr, size)
+        elif len(parts) == 3:
+            # addr type name (no size)
+            try:
+                addr = int(parts[0], 16)
+            except ValueError:
+                continue
+            syms[parts[2]] = (addr, 0)
+    return syms
+
+
+def read_elf_vaddr_slice(elf_path: str, start_va: int, end_va: int) -> bytes:
+    """Read raw bytes mapped at [start_va, end_va) from ELF PT_LOAD segments (32-bit LE ELF)."""
+    if end_va <= start_va:
+        return b""
+    with open(elf_path, "rb") as f:
+        data = f.read()
+    if data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
+        return b""
+    e_phoff = struct.unpack_from("<I", data, 28)[0]
+    e_phentsize = struct.unpack_from("<H", data, 42)[0]
+    e_phnum = struct.unpack_from("<H", data, 44)[0]
+    out = bytearray(end_va - start_va)
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz = struct.unpack_from("<6I", data, off)
+        if p_type != 1 or p_filesz == 0:  # PT_LOAD
+            continue
+        seg_lo = p_paddr if (XIP_BASE <= p_paddr < XIP_BASE + 0x01000000) else p_vaddr
+        seg_hi = seg_lo + p_filesz
+        ov_lo = max(start_va, seg_lo)
+        ov_hi = min(end_va, seg_hi)
+        if ov_hi > ov_lo:
+            src_off = p_offset + (ov_lo - seg_lo)
+            dst_off = ov_lo - start_va
+            out[dst_off:dst_off + (ov_hi - ov_lo)] = data[src_off:src_off + (ov_hi - ov_lo)]
+    return bytes(out)
+
+
+def check_kernel_secrets_partition(elf_path: str, test_name, errors: list):
+    syms = parse_symbols(elf_path)
+    user_fl_entry = syms.get("__magenta_user_flash_end__")
+    sec_start_entry = syms.get("__magenta_kernel_secrets_start__")
+    sec_end_entry = syms.get("__magenta_kernel_secrets_end__")
+
+    if user_fl_entry is None or sec_start_entry is None or sec_end_entry is None:
+        errors.append("FLASH-PARTITION-MISSING: __magenta_user_flash_end__ / __magenta_kernel_secrets_* symbols missing!")
+        return
+    user_fl_end = user_fl_entry[0]
+    sec_start = sec_start_entry[0]
+    sec_end = sec_end_entry[0]
+
+    if (user_fl_end & 31) != 0:
+        errors.append(f"FLASH-PARTITION-ALIGN: __magenta_user_flash_end__=0x{user_fl_end:08x} is not 32-byte aligned!")
+    if sec_start < user_fl_end or sec_end < sec_start:
+        errors.append(
+            f"FLASH-PARTITION-ORDER: secrets [0x{sec_start:08x}, 0x{sec_end:08x}) "
+            f"not placed strictly after __magenta_user_flash_end__=0x{user_fl_end:08x}!"
+        )
+        return
+
+    if test_name == "L3":
+        for sym_name in ("g_wifi_password_secret", "g_ssh_hostkey_priv_secret", "g_ssh_password_secret"):
+            entry = syms.get(sym_name)
+            if entry is None:
+                errors.append(f"SECRET-SYMBOL-MISSING (L3): `{sym_name}` not found in ELF!")
+            elif not (sec_start <= entry[0] < sec_end):
+                errors.append(
+                    f"SECRET-OUTSIDE-PARTITION (L3): `{sym_name}` @ 0x{entry[0]:08x} "
+                    f"is NOT inside .magenta_kernel_secrets [0x{sec_start:08x}, 0x{sec_end:08x})!"
+                )
+    elif test_name == "L4":
+        entry = syms.get("g_l4_kernel_secret")
+        if entry is None:
+            errors.append("SECRET-SYMBOL-MISSING (L4): `g_l4_kernel_secret` not found in ELF!")
+        elif not (sec_start <= entry[0] < sec_end):
+            errors.append(
+                f"SECRET-OUTSIDE-PARTITION (L4): `g_l4_kernel_secret` @ 0x{entry[0]:08x} "
+                f"is NOT inside .magenta_kernel_secrets [0x{sec_start:08x}, 0x{sec_end:08x})!"
+            )
+
+    if sec_end > sec_start:
+        user_flash_bytes = read_elf_vaddr_slice(elf_path, XIP_BASE, user_fl_end)
+        # Check every sized symbol inside .magenta_kernel_secrets individually (immune to section padding),
+        # stripping at the first NUL byte. Never print secret byte values in diagnostics!
+        checked_any = False
+        for sym_name, (saddr, ssize) in sorted(syms.items(), key=lambda kv: kv[1][0]):
+            if sym_name.startswith("__magenta_"):
+                continue
+            if sec_start <= saddr < sec_end and ssize > 0:
+                checked_any = True
+                raw = read_elf_vaddr_slice(elf_path, saddr, min(saddr + ssize, sec_end))
+                payload = raw.split(b"\x00", 1)[0]
+                if len(payload) >= 8 and payload in user_flash_bytes:
+                    errors.append(
+                        f"SECRET-LEAK-IN-USER-FLASH: symbol `{sym_name}` ({len(payload)} B) from "
+                        f".magenta_kernel_secrets also appears inside User Flash "
+                        f"[0x{XIP_BASE:08x}, 0x{user_fl_end:08x})!"
+                    )
+        # Fallback chunk check if an anonymous/unsized object was placed in .magenta_kernel_secrets
+        if not checked_any:
+            secret_bytes = read_elf_vaddr_slice(elf_path, sec_start, sec_end)
+            for idx, chunk in enumerate(secret_bytes.split(b"\x00")):
+                if len(chunk) >= 8 and chunk in user_flash_bytes:
+                    errors.append(
+                        f"SECRET-LEAK-IN-USER-FLASH: chunk#{idx} ({len(chunk)} B) from .magenta_kernel_secrets "
+                        f"also appears inside User Flash [0x{XIP_BASE:08x}, 0x{user_fl_end:08x})!"
+                    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="MagentaRTOS post-build ELF static verification")
-    parser.add_argument("--test", choices=("L1", "L2", "L3"), default=None,
+    parser.add_argument("--test", choices=("L1", "L2", "L3", "L4"), default=None,
                         help="Build test target to enforce mandatory User-Mode root symbols")
     parser.add_argument("elf", help="Path to Magenta.elf")
     args = parser.parse_args()
 
     elf_path = args.elf
     funcs = parse_disasm(elf_path)
+    syms = parse_symbols(elf_path)
+    ud_start = syms.get("__magenta_user_domains_start__", (0, 0))[0]
+    ud_end = syms.get("__magenta_user_domains_end__", (0, 0))[0]
+    # Build sorted list of (addr, end, name) inside .magenta_user_domains for L4 allowlist lookup
+    ud_syms = []
+    if ud_end > ud_start:
+        for sname, (saddr, ssize) in syms.items():
+            if not sname.startswith("__magenta_") and ud_start <= saddr < ud_end:
+                ud_syms.append((saddr, saddr + max(ssize, 1), sname))
     errors = []
 
     # 1. Verify CLZ instruction in OS_Scheduler
@@ -220,6 +413,14 @@ def main():
             if SRAM_LO <= wval < SRAM_HI:
                 if fn in ALLOW_STACK_SYM_LITERAL:
                     continue
+                if args.test == "L4" and ud_start <= wval < ud_end:
+                    matched_sym = None
+                    for slo, shi, sname in ud_syms:
+                        if slo <= wval < shi:
+                            matched_sym = sname
+                            break
+                    if matched_sym is not None and (fn, matched_sym) in L4_ALLOWED_USER_DOMAIN_REFS:
+                        continue
                 errors.append(
                     f"USER-SRAM-REF: `{fn}` @ 0x{waddr:08x} has literal .word 0x{wval:08x} in SRAM "
                     f"(call chain: {' -> '.join(path)})"
@@ -244,6 +445,9 @@ def main():
         for callee in sorted(info["calls"]):
             if callee not in visited:
                 queue.append((callee, path + [callee]))
+
+    # 4. Verify .magenta_kernel_secrets Flash partition & zero secret leakage into User Flash
+    check_kernel_secrets_partition(elf_path, args.test, errors)
 
     if errors:
         print(f"[ELF-CHECK] FAILED ({len(errors)} violation(s)) on {elf_path}:", file=sys.stderr)

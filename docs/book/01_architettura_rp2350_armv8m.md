@@ -127,17 +127,17 @@ Rispetto alla vecchia MPU ARMv7-M (che imponeva dimensioni potenze di 2 e alline
 
 ### Budget delle 8 Regioni MPU per il Microkernel MagentaRTOS
 
-Con 8 regioni hardware per core possiamo isolare **anche i driver e i servizi di rete** in User Mode:
+Con 8 regioni hardware per core, il layout implementato in Fase 4 ([ADR-0005](adr/ADR-0005-mpu-domains-capabilities-and-fault-containment.md)) assegna le regioni PMSAv8 come segue:
 
 | Slot | Tipo | Scopo | Permessi User |
 |---:|---|---|---|
-| `0` | Statica | Flash XIP (`.text` + `.rodata`) | `RO`, `Exec` |
-| `1` | Statica | *(Opzionale)* Boot ROM helper se richiesto | `RO`, `Exec` |
-| `2` | Dinamica (per-task) | **Stack del task** (abbinato a `PSPLIM`) | `RW`, `XN` |
-| `3` | Dinamica (per-task) | **Data/BSS/Heap privato** del task (es. stato `lwIP`, sessione `wolfSSH`, stato sensore) | `RW`, `XN` |
-| `4` | Dinamica (per-task) | **MMIO Capability 0** (es. solo `UART0` per il driver UART, o solo `PIO` per CYW43; disabilitata per task puri!) | `RW` Device, `XN` |
-| `5` | Dinamica (per-task) | **MMIO Capability 1** (seconda periferica se necessaria al driver, es. `DMA` o `IO_BANK0`; altrimenti disabilitata) | `RW` Device, `XN` |
-| `6` | Dinamica (per-task) | **Shared IPC / Ring Buffer** (finestra condivisa controllata tra produttore e consumatore, es. `net ↔ sshd`) | `RW`/`RO`, `XN` |
-| `7` | Riservata | Espansione futura / finestra temporanea per zero-copy IPC | Dinamica |
+| `0` | Statica (`REG_FLASH_XIP`) | Flash User XIP `[XIP_BASE, __magenta_user_flash_end__ - 1]` (esclude `.magenta_kernel_secrets`) | `RO`, `Exec` |
+| `1` | Dinamica (`REG_STACK`) | **Stack del task attivo** (abbinato a `PSPLIM = stack_base + 104`) | `RW`, `XN` |
+| `2` | Dinamica (per-task) | **Dominio 0** (`USER_RW_DATA`, `USER_RO_DATA` in `.magenta_user_domains` o `USER_DEVICE_MMIO` allowlisted) | `RW`/`RO`, `XN` |
+| `3` | Dinamica (per-task) | **Dominio 1** (es. buffer condiviso asimmetrico `RW|SHARED` / `RO|SHARED`) | `RW`/`RO`, `XN` |
+| `4` | Dinamica (per-task) | **Dominio 2** (es. finestra MMIO non-critica da 4 KB come `UART0`, `I2C0`, `SPI0`, `ADC`, `PWM`, `TIMER1`) | `RW` Device, `XN` |
+| `5` | Dinamica (per-task) | **Dominio 3** (quarto slot per-task; disabilitato con `RLAR = 0` se inutilizzato) | `RW`/`RO`/Device, `XN` |
+| `6` | Riservata | Disabilitata (`RLAR = 0`) — espansione futura | Nessuno |
+| `7` | Riservata | Disabilitata (`RLAR = 0`) — espansione futura | Nessuno |
 
-Questa partizione in **2 regioni statiche + 6 regioni dinamiche per-task** trasforma l'idea iniziale delle *Isolated Windows* in un vero **Capability-Based Microkernel** su Cortex-M33: un bug o un exploit nel server SSH o in un task di domotica rimane fisicamente confinato nella sua sandbox hardware.
+Questa partizione in **1 regione statica + 5 regioni dinamiche per-task (zero-first a ogni context switch)** isola la pagina NULL (`0x00000000`), la SRAM kernel, i segreti Flash (`.magenta_kernel_secrets`) e tutte le periferiche critiche (`TIMER0`, `RESETS`, `WATCHDOG`, `DMA`, `SIO`, `PPB`, `IO_BANK0`) al di fuori della vista dei task Unprivileged.

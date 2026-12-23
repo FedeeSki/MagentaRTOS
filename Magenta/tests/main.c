@@ -91,6 +91,7 @@ int main(void) {
     (void)OS_TASK_CREATE_STATIC(Task_Heart,    Task_Heart_Func,    256, 10);
     (void)OS_TASK_CREATE_STATIC(Task_Period,   Task_Period_Func,   256, 8);
     (void)OS_TASK_CREATE_STATIC_FLAGS(Task_Shell, Task_Shell_Func, 512, 3, OS_TASK_FLAG_SYS_ADMIN);
+    (void)OS_Kernel_SetTaskRestartPolicy(&Task_Shell_tcb, true, OS_TASK_DEFAULT_MAX_RESTARTS);
     (void)OS_TASK_CREATE_STATIC(Task_NonAdmin, Task_NonAdmin_Func, 384, 2);
 
     OS_Start();

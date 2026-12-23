@@ -1,7 +1,7 @@
 # ADR-0003 — Kernel Object Table, Opaque Handles e Semantica IPC via `SVC`
 
 - **Data**: 2026-12-22
-- **Stato**: Accettata
+- **Stato**: Accettata (estesa con capability, quote IPC, `OS_IPC_FLAG_KERNEL_ONLY`, `OS_IPC_FLAG_ORPHANED` e `OS_ERR_OWNER_DEAD` in [ADR-0005](ADR-0005-mpu-domains-capabilities-and-fault-containment.md))
 - **Autore**: Federico
 - **Dipendenze**: [ADR-0001](ADR-0001-microkernel-architecture.md), [ADR-0002](ADR-0002-o1-scheduler-32-priorities.md)
 

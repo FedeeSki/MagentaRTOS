@@ -1,0 +1,12 @@
+/* Dedicated SRAM partition for User-Mode MPU data domains (PMSAv8 32-byte granularity).
+ * Placed cleanly after .data/.bss and before heap/stacks; zeroed at boot by OS_Init(). */
+SECTIONS
+{
+    .magenta_user_domains (NOLOAD) : ALIGN(32) {
+        __magenta_user_domains_start__ = .;
+        *(.magenta_user_domains)
+        *(.magenta_user_domains.*)
+        . = ALIGN(32);
+        __magenta_user_domains_end__ = .;
+    } > RAM
+}

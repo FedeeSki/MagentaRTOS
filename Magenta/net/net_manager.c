@@ -90,6 +90,9 @@ _Static_assert(CYW43_LINK_UP   == OS_WIFI_LINK_UP,   "CYW43_LINK_UP mismatch");
 #  include "wifi_secrets.h.example"
 #endif
 
+/* Place Wi-Fi PSK strictly in Privileged-only .magenta_kernel_secrets Flash partition */
+static const char g_wifi_password_secret[] OS_KERNEL_SECRET = WIFI_PASSWORD;
+
 static os_net_info_t g_net_info;
 static os_wifi_fsm_t g_wifi_fsm;
 static bool          g_cyw43_ready = false;
@@ -208,8 +211,8 @@ void OS_Net_PollWifi(void) {
         (void)cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     } else if (act == OS_WIFI_ACT_JOIN) {
         g_net_info.state = (uint8_t)OS_NET_CONNECTING;
-        uint32_t auth = (WIFI_PASSWORD[0] != '\0') ? CYW43_AUTH_WPA2_AES_PSK : CYW43_AUTH_OPEN;
-        int err = cyw43_arch_wifi_connect_async(WIFI_SSID, WIFI_PASSWORD, auth);
+        uint32_t auth = (g_wifi_password_secret[0] != '\0') ? CYW43_AUTH_WPA2_AES_PSK : CYW43_AUTH_OPEN;
+        int err = cyw43_arch_wifi_connect_async(WIFI_SSID, g_wifi_password_secret, auth);
         if (err != 0) {
             OS_LogPrintfNonBlocking("[NET] Wi-Fi join start error: %d\r\n", err);
         }

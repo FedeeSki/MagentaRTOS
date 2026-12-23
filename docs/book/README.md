@@ -14,7 +14,7 @@ Questo libro accompagna passo dopo passo lo sviluppo di **MagentaRTOS**, documen
 | 1 | [Fondamenti Hardware: ARMv8-M (Cortex-M33) e RP2350](01_architettura_rp2350_armv8m.md) | Completo | Modalità CPU, MSP/PSP, PSPLIM, NVIC, Lazy FPU, Memory Map RP2350, PMSAv8 |
 | 2 | [Microkernel Core, Porting ARMv8-M e Scheduler Real-Time $O(1)$](02_kernel_core_e_scheduler_o1.md) | Completo | TCB ABI, `BASEPRI_MAX`, `PSPLIM+104`, `CPACR`, Bitmap+`CLZ`, Time 64-bit, Fault Recorder, Magenta Shell |
 | 3 | [Sincronizzazione, IPC e Message Passing in User Mode](03_ipc_e_sincronizzazione.md) | Completo | Opaque Handles, Named Registry, Semaphores, Mutex PI transitiva & Deadlock, `os_fifo`, Event Flags, `SVC 12..32` |
-| 4 | Isolamento Hardware: Microkernel, MPU PMSAv8 e System Calls *(in arrivo — Fase 4)* | Pianificato | User Mode per tutto, 8 regioni MPU, ABI `SVC`, pointer validation, Fault Decoder & Task Recovery |
+| 4 | [Isolamento Hardware, Capability e Fault Containment](04_isolamento_mpu_capability_e_fault_recovery.md) | Completo | Capability & Quote IPC, `KERNEL_ONLY`, Linker `.magenta_kernel_secrets`, MPU `REG 2..5`, FPU Scrubbing, Fault Containment senza reboot |
 | 5 | [Networking Embedded, Wi-Fi CYW43439 e Server SSHv2](05_networking_wifi_lwip_e_ssh.md) | Completo | `async_context_magenta` (`IO_IRQ_BANK0@0xA0`), `lwIP NO_SYS=0`, SHA-256 HW RP2350, `magenta_sshd` (Mbed TLS 3.6.6), Shell SSH User Mode |
 | 6 | Board Support Package, Low Power (Tickless) e Domotica Privata *(in arrivo — Fase 5)* | Pianificato | Driver user-space, Tickless Idle, WFI/Deep Sleep, Dual-Core SMP, pattern per nodi domotici H24 |
 
@@ -28,6 +28,7 @@ Ogni decisione progettuale rilevante è registrata con contesto, alternative val
 - [ADR-0002: Scheduler Real-Time $O(1)$ a 32 priorità con Bitmap + `CLZ`](adr/ADR-0002-o1-scheduler-32-priorities.md)
 - [ADR-0003: Kernel Object Table, Opaque Handles e Semantica IPC via `SVC`](adr/ADR-0003-kernel-object-handles-and-ipc.md)
 - [ADR-0004: Networking Wi-Fi CYW43439, Port `lwIP NO_SYS=0` e Server SSHv2 (`magenta_sshd`)](adr/ADR-0004-networking-lwip-cyw43-and-sshv2.md)
+- [ADR-0005: Domini MPU PMSAv8, Capability per-Task, FPU Scrubbing e Fault Containment](adr/ADR-0005-mpu-domains-capabilities-and-fault-containment.md)
 
 ---
 

@@ -110,10 +110,46 @@ uint32_t OS_Syscall_GetConsoleTxDropped(void) {
 int32_t OS_Syscall_HostConsoleTxEnqueue(const uint8_t *src, uint32_t len, uint32_t flags);
 #endif
 
+static bool ptr_in_user_mpu_domain(const os_tcb_t *tcb, uintptr_t ptr, size_t len,
+                                   bool write, bool allow_shared_rw) {
+    uint32_t count = tcb->mpu_region_count;
+    if (count > OS_MPU_MAX_TASK_REGIONS) {
+        count = OS_MPU_MAX_TASK_REGIONS;
+    }
+    for (uint32_t i = 0U; i < count; i++) {
+        const os_mpu_region_t *reg = &tcb->mpu_regions[i];
+        if ((reg->flags & OS_MPU_REG_FLAG_VALID) == 0U || reg->size == 0U) {
+            continue;
+        }
+        /* Never allow kernel syscall byte-copy against device MMIO regions */
+        if (reg->attr == OS_MPU_ATTR_USER_DEVICE_MMIO) {
+            continue;
+        }
+        if (write) {
+            if (reg->attr != OS_MPU_ATTR_USER_RW_DATA) {
+                continue;
+            }
+            if (!allow_shared_rw && (reg->flags & OS_MPU_REG_FLAG_SHARED) != 0U) {
+                continue;
+            }
+        } else {
+            if (reg->attr != OS_MPU_ATTR_USER_RW_DATA && reg->attr != OS_MPU_ATTR_USER_RO_DATA) {
+                continue;
+            }
+        }
+        uintptr_t lo = reg->base;
+        uintptr_t hi = lo + (uintptr_t)reg->size;
+        if (hi > lo && ptr >= lo && ptr <= hi && len <= (hi - ptr)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * Validate user-space pointer against caller's authorized regions:
- *   - write == true:  must lie strictly within [stack_base + OS_CTX_SW_FRAME_MAX, stack_top)
- *   - write == false: must lie within [stack_base, stack_top) OR [FlashStart, FlashEnd)
+ *   - write == true:  [stack_base + OS_CTX_SW_FRAME_MAX, stack_top) OR USER_RW_DATA domain
+ *   - write == false: [stack_base, stack_top) OR USER_RW/RO_DATA domain OR [FlashStart, FlashEnd)
  *   - overflow-safe check: ptr >= lo && ptr <= hi && len <= (hi - ptr)
  */
 bool OS_Syscall_ValidateUserBuffer(const os_tcb_t *tcb, uintptr_t ptr, size_t len, bool write) {
@@ -140,6 +176,10 @@ bool OS_Syscall_ValidateUserBuffer(const os_tcb_t *tcb, uintptr_t ptr, size_t le
         return true;
     }
 
+    if (ptr_in_user_mpu_domain(tcb, ptr, len, write, true)) {
+        return true;
+    }
+
     if (!write) {
         uintptr_t fl_lo = OS_Port_FlashStart();
         uintptr_t fl_hi = OS_Port_FlashEnd();
@@ -152,9 +192,14 @@ bool OS_Syscall_ValidateUserBuffer(const os_tcb_t *tcb, uintptr_t ptr, size_t le
 }
 
 /*
- * Stricter validator for deferred kernel writes into a blocked task's stack (QueueRecv, EventWait):
- * Requires ptr >= (uintptr_t)frame + hw_frame_size so deferred writes can NEVER overwrite
- * the {R4-R11, R12, LR/EXC_RETURN} software context saved by PendSV below frame.
+ * Stricter validator for deferred kernel writes into a blocked task's buffer (QueueRecv, EventWait):
+ *   - If ptr lies in a PRIVATE (!SHARED) USER_RW_DATA domain, allow immediately: private domains
+ *     cannot overlap any other task's MPU regions (e.g. a peer's USER_RO_DATA PRO_URO mapping),
+ *     so deferred writes from another task/ISR always hit the PRIVDEFENA RW background map.
+ *   - SHARED USER_RW_DATA domains are rejected for deferred writes to prevent Handler-Mode
+ *     MemManage if a peer maps the same memory as USER_RO_DATA.
+ *   - If ptr lies in the caller's stack, require ptr >= (uintptr_t)frame + hw_frame_size so deferred
+ *     writes can NEVER overwrite the {R4-R11, R12, LR/EXC_RETURN} software context saved by PendSV.
  */
 bool OS_Syscall_ValidateBlockingOut(const os_tcb_t *tcb, const uint32_t *frame,
                                     uint32_t exc_return, uintptr_t ptr, size_t len) {
@@ -163,6 +208,13 @@ bool OS_Syscall_ValidateBlockingOut(const os_tcb_t *tcb, const uint32_t *frame,
     }
     if (len == 0U || (tcb->flags & OS_TASK_FLAG_PRIVILEGED) != 0U) {
         return true;
+    }
+    if (ptr_in_user_mpu_domain(tcb, ptr, len, true, false)) {
+        return true;
+    }
+    /* Reject SHARED RW domains for deferred cross-task writes */
+    if (ptr_in_user_mpu_domain(tcb, ptr, len, true, true)) {
+        return false;
     }
     if (frame == NULL) {
         return false;
@@ -306,6 +358,11 @@ static int32_t ssh_rx_pop(void) {
 }
 
 uint32_t OS_Console_SshStartSession(uint8_t mode, const char *exec_cmd) {
+    /* Fail fast if Task_SshShell has been quarantined (TERMINATED) so clients do not hang */
+    if (!OS_Kernel_IsConsoleChannelAlive(OS_CONSOLE_CH_SSH)) {
+        return 0U;
+    }
+
     /* Strict length check on EXEC command: reject >= OS_SSH_EXEC_CMD_MAX (64) without truncating */
     size_t cmd_len = 0U;
     if (mode == OS_SSH_MODE_EXEC) {
@@ -362,6 +419,24 @@ void OS_Console_SshEndSession(void) {
     g_ssh_session_gen++;
     if (g_ssh_session_gen == 0U) {
         g_ssh_session_gen = 1U;
+    }
+    OS_EXIT_CRITICAL();
+}
+
+/* Atomically abort an active SSH shell/exec session upon User Fault containment:
+ *   - Publishes done=true with exit_code (e.g. 139) for current gen so magenta_sshd exits cleanly
+ *   - Deactivates g_ssh_session_active & clears g_ssh_acked_gen so a restarted Task_SshShell
+ *     will NOT re-execute the crashed exec command before magenta_sshd closes the channel. */
+void OS_Console_SshAbortSession(int32_t exit_code) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    if (g_ssh_session_active) {
+        g_ssh_done_flag      = true;
+        g_ssh_done_status    = exit_code;
+        g_ssh_done_gen       = g_ssh_session_gen;
+        g_ssh_session_active = false;
+        g_ssh_session_mode   = OS_SSH_MODE_NONE;
+        g_ssh_acked_gen      = 0U;
     }
     OS_EXIT_CRITICAL();
 }
@@ -662,8 +737,7 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
         }
 
         case SYSCALL_REBOOT:
-            if (currentTCB == NULL ||
-                ((currentTCB->flags & (OS_TASK_FLAG_SYS_ADMIN | OS_TASK_FLAG_PRIVILEGED)) == 0U)) {
+            if (currentTCB == NULL || (currentTCB->caps & OS_CAP_REBOOT) == 0U) {
                 frame[0] = (uint32_t)OS_ERR_PERM;
                 break;
             }
@@ -674,6 +748,10 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
             break;
 
         case SYSCALL_GET_LAST_FAULT: {
+            if (currentTCB == NULL || (currentTCB->caps & OS_CAP_FAULT_VIEW) == 0U) {
+                frame[0] = (uint32_t)OS_ERR_PERM;
+                break;
+            }
             uintptr_t user_ptr = (uintptr_t)frame[0];
             if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_ptr, sizeof(os_fault_record_t), true)) {
                 frame[0] = (uint32_t)OS_ERR_PARAM;
@@ -693,8 +771,11 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
         case SYSCALL_GPIO_SET: {
             uint32_t pin = frame[0];
             uint32_t val = frame[1];
-            /* Strict whitelist: only user test LED GPIOs 14 & 15 (excludes CYW43 23/24/25/29) */
-            if (pin != 14U && pin != 15U) {
+            /* Per-task capability + GPIO pin bitmask (never allows CYW43 23/24/25/29 by default) */
+            if (currentTCB == NULL ||
+                (currentTCB->caps & OS_CAP_GPIO) == 0U ||
+                pin >= 32U ||
+                ((currentTCB->allowed_gpio_mask & (1UL << pin)) == 0U)) {
                 frame[0] = (uint32_t)OS_ERR_PERM;
                 break;
             }
@@ -927,6 +1008,10 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
         }
 
         case SYSCALL_GET_NET_INFO: {
+            if (currentTCB == NULL || (currentTCB->caps & OS_CAP_NET_INFO) == 0U) {
+                frame[0] = (uint32_t)OS_ERR_PERM;
+                break;
+            }
             uintptr_t user_ptr = (uintptr_t)frame[0];
             if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_ptr, sizeof(os_net_info_t), true)) {
                 frame[0] = (uint32_t)OS_ERR_PARAM;
@@ -971,6 +1056,49 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
 #else
             frame[0] = (uint32_t)OS_ERR_PERM;
 #endif
+            break;
+        }
+
+        case SYSCALL_GET_TASK_CAPS: {
+            if (currentTCB == NULL || (currentTCB->caps & OS_CAP_FAULT_VIEW) == 0U) {
+                frame[0] = (uint32_t)OS_ERR_PERM;
+                break;
+            }
+            uint32_t idx       = frame[0];
+            uintptr_t user_ptr = (uintptr_t)frame[1];
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_ptr, sizeof(os_task_caps_info_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            os_task_caps_info_t kcaps;
+            memset(&kcaps, 0, sizeof(kcaps));
+            os_status_t st = OS_Kernel_GetTaskCapsInfo(idx, &kcaps);
+            if (st == OS_OK) {
+                os_byte_copy((void *)user_ptr, &kcaps, sizeof(kcaps));
+            }
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_GET_FAULT_RING: {
+            if (currentTCB == NULL || (currentTCB->caps & OS_CAP_FAULT_VIEW) == 0U) {
+                frame[0] = (uint32_t)OS_ERR_PERM;
+                break;
+            }
+            uint32_t idx       = frame[0];
+            uintptr_t user_ptr = (uintptr_t)frame[1];
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_ptr, sizeof(os_fault_record_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            os_fault_record_t krec;
+            memset(&krec, 0, sizeof(krec));
+            if (OS_Port_GetFaultRing(idx, &krec)) {
+                os_byte_copy((void *)user_ptr, &krec, sizeof(krec));
+                frame[0] = (uint32_t)OS_OK;
+            } else {
+                frame[0] = (uint32_t)OS_ERR_NOT_FOUND;
+            }
             break;
         }
 
@@ -1184,6 +1312,16 @@ os_status_t OS_ConsoleSessionPoll(os_ssh_session_ev_t *out_ev) {
 
 os_status_t OS_ConsoleSessionDone(uint32_t gen, int32_t exit_code) {
     return os_svc_console_session(OS_CONSOLE_SESSION_OP_DONE, gen, (uint32_t)exit_code);
+}
+
+__attribute__((naked)) os_status_t OS_GetTaskCaps(uint32_t index, os_task_caps_info_t *out_info) {
+    (void)index; (void)out_info;
+    __asm volatile ("svc #35\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_GetFaultRing(uint32_t index, os_fault_record_t *out_record) {
+    (void)index; (void)out_record;
+    __asm volatile ("svc #36\n\tbx lr");
 }
 
 /*

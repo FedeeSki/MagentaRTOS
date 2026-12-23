@@ -158,6 +158,16 @@ os_status_t OS_GetLastFault(os_fault_record_t *out_record) {
     return OS_ERR_NOT_FOUND;
 }
 
+os_status_t OS_GetFaultRing(uint32_t index, os_fault_record_t *out_record) {
+    (void)index; (void)out_record;
+    return OS_ERR_NOT_FOUND;
+}
+
+os_status_t OS_GetTaskCaps(uint32_t index, os_task_caps_info_t *out_info) {
+    (void)index; (void)out_info;
+    return OS_ERR_NOT_FOUND;
+}
+
 os_status_t OS_GpioSet(uint32_t pin, uint32_t value) {
     (void)pin; (void)value;
     return OS_ERR_PERM;
@@ -180,6 +190,12 @@ bool OS_Port_GpioSetWhitelisted(uint32_t pin, uint32_t val) { (void)pin; (void)v
 uintptr_t OS_Port_FlashStart(void) { return 0U; }
 uintptr_t OS_Port_FlashEnd(void)   { return 0U; }
 bool OS_Port_GetLastFault(os_fault_record_t *out) { (void)out; return false; }
+bool OS_Port_GetFaultRing(uint32_t index, os_fault_record_t *out) {
+    (void)index; (void)out; return false;
+}
+void OS_Port_ResetContainGuard(void) {}
+uintptr_t OS_Port_UserDomainsStart(void) { return 0U; }
+uintptr_t OS_Port_UserDomainsEnd(void)   { return 0U; }
 void OS_MPU_Init(void) {}
 void os_host_trigger_pendsv(void) {}
 uint32_t os_host_get_time_us32(void) { return (uint32_t)(monotonic_ms() * 1000ULL); }

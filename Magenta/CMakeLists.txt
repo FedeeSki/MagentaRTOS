@@ -26,13 +26,16 @@ set(PICO_MBEDTLS_CONFIG_FILE "magenta_mbedtls_config.h")
 # 2. Initialize the SDK
 pico_sdk_init()
 
-set(TEST "L1" CACHE STRING "Test suite to build (L1, L2 or L3)")
-set_property(CACHE TEST PROPERTY STRINGS "L1" "L2" "L3")
+set(TEST "L1" CACHE STRING "Test suite to build (L1, L2, L3 or L4)")
+set_property(CACHE TEST PROPERTY STRINGS "L1" "L2" "L3" "L4")
+option(OS_DISABLE_FPU_SCRUB_FOR_TEST "Diagnostic negative control ONLY: disable FPU scrubbing in isr_pendsv" OFF)
 
 if("${TEST}" STREQUAL "L2")
     set(TEST_APP_SOURCE "tests/test_sync.c")
 elseif("${TEST}" STREQUAL "L3")
     set(TEST_APP_SOURCE "tests/test_net_ssh.c")
+elseif("${TEST}" STREQUAL "L4")
+    set(TEST_APP_SOURCE "tests/test_isolation.c")
 else()
     set(TEST_APP_SOURCE "tests/main.c")
 endif()
@@ -77,6 +80,10 @@ add_executable(Magenta
 set_source_files_properties(${MAGENTA_C_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-Wall;-Wextra;-Wshadow"
 )
+
+if(OS_DISABLE_FPU_SCRUB_FOR_TEST)
+    target_compile_definitions(Magenta PRIVATE OS_DISABLE_FPU_SCRUB_FOR_TEST=1)
+endif()
 
 # 3. Include Directories
 target_include_directories(Magenta PUBLIC
@@ -134,7 +141,11 @@ endif()
 pico_enable_stdio_usb(Magenta 1)
 pico_enable_stdio_uart(Magenta 0)
 
-# 6. Generate .uf2 / .bin / .hex outputs
+# 6. Official Pico SDK linker overrides (.magenta_user_domains SRAM + .magenta_kernel_secrets Flash)
+pico_add_linker_script_override_path(Magenta ${CMAKE_CURRENT_LIST_DIR}/linker
+    FILES section_extra_post_data.incl section_flash_end.incl)
+
+# 7. Generate .uf2 / .bin / .hex outputs
 pico_add_extra_outputs(Magenta)
 
 # 7. Post-build ELF static verification (CLZ in OS_Scheduler + User-Mode isolation check)

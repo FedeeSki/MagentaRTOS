@@ -23,12 +23,19 @@
 .extern currentTCB
 .extern OS_Scheduler
 .extern OS_MPU_Switch
+.extern g_fpu_last_owner
+.extern g_fpu_scrub_count
+.extern g_fpu_zeros
+.extern g_fpu_scrub_enabled
 
 .global isr_svcall
 .type isr_svcall, %function
 .extern OS_Syscall_Handler
 
 .extern OS_Fault_Handler
+.extern OS_Fault_TryContainUserFault
+.extern g_pendsv_skip_save
+.extern g_fault_dummy_frame
 
 /* Dedicated 512-byte emergency fault stack (8-byte aligned).
  * Preserves live MSP frames on Handler-Mode faults while guaranteeing a clean stack
@@ -42,10 +49,24 @@ os_fault_stack_top:
 .section .text
 
 /* -------------------------------------------------------------------------
- * Fault Trampolines: capture original MSP/PSP first, then pivot to dedicated
- * emergency fault stack with MSPLIM cleared so OS_Fault_Handler never faults
+ * Fault Trampolines:
+ *   - isr_hardfault: ALWAYS non-containable -> pivots straight to emergency stack
+ *   - isr_memmanage/busfault/usagefault/debugmonitor/securefault: try User Fault
+ *     Containment first; if contained (R0 != 0), clear PSP and tail-chain to PendSV;
+ *     otherwise restore exact R0/R1/R2 and pivot to emergency watchdog reboot!
  * ------------------------------------------------------------------------- */
-.macro FAULT_TRAMPOLINE name, fault_id
+.global isr_hardfault
+.type isr_hardfault, %function
+isr_hardfault:
+    TST     LR, #4
+    ITE     EQ
+    MRSEQ   R1, MSP
+    MRSNE   R1, PSP
+    MOV     R0, #1
+    MOV     R2, LR
+    B       fault_pivot_to_emergency_stack
+
+.macro CONTAINABLE_FAULT_TRAMPOLINE name, fault_id
 .global \name
 .type \name, %function
 \name:
@@ -55,13 +76,32 @@ os_fault_stack_top:
     MRSNE   R1, PSP
     MOV     R0, #\fault_id
     MOV     R2, LR
+    PUSH    {R0, R1, R2, LR}        /* 16 bytes: preserves 8-byte AAPCS alignment & exact args */
+    BL      OS_Fault_TryContainUserFault
+    CMP     R0, #0
+    BNE     fault_contained_exit
+    POP     {R0, R1, R2, LR}
     B       fault_pivot_to_emergency_stack
 .endm
 
-FAULT_TRAMPOLINE isr_hardfault,  1
-FAULT_TRAMPOLINE isr_memmanage,  2
-FAULT_TRAMPOLINE isr_busfault,   3
-FAULT_TRAMPOLINE isr_usagefault, 4
+CONTAINABLE_FAULT_TRAMPOLINE isr_memmanage,    2
+CONTAINABLE_FAULT_TRAMPOLINE isr_busfault,     3
+CONTAINABLE_FAULT_TRAMPOLINE isr_usagefault,   4
+CONTAINABLE_FAULT_TRAMPOLINE isr_debugmonitor, 6
+CONTAINABLE_FAULT_TRAMPOLINE isr_securefault,  7
+
+fault_contained_exit:
+    POP     {R0, R1, R2, LR}        /* Rebalance MSP */
+    MOVS    R0, #0
+    MSR     PSPLIM, R0
+    MOVS    R0, #2                  /* Privileged Thread + PSP so unstacking uses PRIVDEFENA (never User MPU) */
+    MSR     CONTROL, R0
+    LDR     R0, =g_fault_dummy_frame
+    ADDS    R0, R0, #32             /* Point PSP to valid 8-word basic frame at &g_fault_dummy_frame[8] */
+    MSR     PSP, R0
+    LDR     LR, =EXC_RETURN_THREAD_PSP_BASIC /* Force basic 32-byte non-FP return */
+    ISB
+    BX      LR                      /* Enters pending PendSV immediately; PendSV restores next task's CONTROL */
 
 fault_pivot_to_emergency_stack:
     MOVS    R3, #0
@@ -134,6 +174,11 @@ svcall_stack_corrupt:
     MOV     R1, R0
     MOV     R0, #OS_FAULT_STACK_CORR
     MOV     R2, LR
+    PUSH    {R0, R1, R2, LR}
+    BL      OS_Fault_TryContainUserFault
+    CMP     R0, #0
+    BNE     fault_contained_exit
+    POP     {R0, R1, R2, LR}
     B       fault_pivot_to_emergency_stack
 
 /* -------------------------------------------------------------------------
@@ -148,7 +193,16 @@ isr_pendsv:
     DSB
     ISB
 
-    /* 1. Save outgoing context if PSP != 0 */
+    /* 1. Save outgoing context unless initial boot (PSP == 0) or fault-contained exit */
+    LDR     R1, =g_pendsv_skip_save
+    LDR     R2, [R1]
+    CMP     R2, #0
+    BEQ     pendsv_check_psp
+    MOVS    R2, #0
+    STR     R2, [R1]
+    B       pendsv_skip_save
+
+pendsv_check_psp:
     MRS     R0, PSP
     CMP     R0, #0
     BEQ     pendsv_skip_save
@@ -156,11 +210,11 @@ isr_pendsv:
     LDR     R1, =currentTCB
     LDR     R1, [R1]
     CMP     R1, #0
-    BEQ     pendsv_stack_corrupt
+    BEQ     pendsv_save_stack_corrupt
 
     /* Bilateral guard before writing software frame via R0 */
     TST     R0, #3
-    BNE     pendsv_stack_corrupt
+    BNE     pendsv_save_stack_corrupt
 
     LDR     R2, [R1, #TCB_OFF_STACK_BASE]   /* R2 = stack_base */
     LDR     R12, [R1, #TCB_OFF_STACK_SIZE]  /* R12 = stack_size_bytes */
@@ -168,35 +222,41 @@ isr_pendsv:
 
     /* Upper bound: R0 <= stack_top && (stack_top - R0) >= hw_frame_size */
     CMP     R0, R12
-    BHI     pendsv_stack_corrupt
+    BHI     pendsv_save_stack_corrupt
     SUB     R12, R12, R0
     TST     LR, #0x10
     ITE     NE
     MOVNE   R1, #OS_HW_FRAME_BASIC
     MOVEQ   R1, #OS_HW_FRAME_FPU
     CMP     R12, R1
-    BLO     pendsv_stack_corrupt
+    BLO     pendsv_save_stack_corrupt
 
     /* Lower bound: R0 >= stack_base && (R0 - stack_base) >= sw_frame_size */
     CMP     R0, R2
-    BLO     pendsv_stack_corrupt
+    BLO     pendsv_save_stack_corrupt
     SUB     R12, R0, R2
     TST     LR, #0x10
     ITE     NE
     MOVNE   R1, #OS_SW_FRAME_BASIC
     MOVEQ   R1, #OS_CTX_SW_FRAME_MAX
     CMP     R12, R1
-    BLO     pendsv_stack_corrupt
+    BLO     pendsv_save_stack_corrupt
 
-    /* Bounds verified: save Lazy FPU (if active) + core callee-saved frame */
-    TST     LR, #0x10
-    IT      EQ
-    VSTMDBEQ R0!, {S16-S31}
-
-    STMDB   R0!, {R4-R11, R12, LR}
-
+    /* Bounds verified: reload outgoing currentTCB, save Lazy FPU (if active) + core frame */
     LDR     R1, =currentTCB
     LDR     R1, [R1]
+
+    TST     LR, #0x10
+    BNE     pendsv_save_core
+    VSTMDB  R0!, {S16-S31}
+    LDR     R2, =g_fpu_last_owner
+    STR     R1, [R2]
+    LDRB    R2, [R1, #TCB_OFF_FLAGS]
+    ORR     R2, R2, #2              /* OS_TASK_FLAG_FPU_ACTIVE */
+    STRB    R2, [R1, #TCB_OFF_FLAGS]
+
+pendsv_save_core:
+    STMDB   R0!, {R4-R11, R12, LR}
     STR     R0, [R1, #TCB_OFF_STACK_PTR]
 
 pendsv_skip_save:
@@ -204,11 +264,9 @@ pendsv_skip_save:
     PUSH    {R3, LR}
     BL      OS_Scheduler
 
-    /* 3. Reconfigure dynamic MPU stack region for incoming task */
-    LDR     R1, =currentTCB
-    LDR     R1, [R1]
-    LDR     R0, [R1, #TCB_OFF_STACK_BASE]
-    LDR     R1, [R1, #TCB_OFF_STACK_SIZE]
+    /* 3. Reconfigure dynamic MPU (REG 1 stack + REG 2..5 per-task domains) */
+    LDR     R0, =currentTCB
+    LDR     R0, [R0]
     BL      OS_MPU_Switch
 
     POP     {R3, LR}
@@ -226,13 +284,51 @@ pendsv_skip_save:
     BEQ     pendsv_lr_valid
     LDR     R2, =EXC_RETURN_THREAD_PSP_FPU
     CMP     LR, R2
-    BNE     pendsv_stack_corrupt
+    BNE     pendsv_restore_corrupt
 
 pendsv_lr_valid:
     TST     LR, #0x10
-    IT      EQ
-    VLDMIAEQ R0!, {S16-S31}
+    BNE     pendsv_check_fpu_scrub
 
+    /* Incoming task uses FPU: restore S16-S31 and update ownership */
+    VLDMIA  R0!, {S16-S31}
+    LDR     R2, =g_fpu_last_owner
+    STR     R1, [R2]
+    B       pendsv_set_psp
+
+pendsv_check_fpu_scrub:
+    /* Selective FPU register scrubbing: zero S0-S31 + FPSCR when switching from a
+     * different FPU owner (or dirty fault state) to an Unprivileged non-FPU task.
+     * Zero cost between non-FPU tasks (g_fpu_last_owner == NULL). */
+    LDRB    R2, [R1, #TCB_OFF_FLAGS]
+    TST     R2, #1                  /* Skip for Privileged non-FPU tasks (e.g. Idle) */
+    BNE     pendsv_set_psp
+
+    LDR     R12, =g_fpu_last_owner
+    LDR     R2, [R12]
+    CMP     R2, #0
+    BEQ     pendsv_set_psp
+    CMP     R2, R1
+    BEQ     pendsv_set_psp
+
+    LDR     R2, =g_fpu_scrub_enabled
+    LDR     R2, [R2]
+    CMP     R2, #0
+    BEQ     pendsv_set_psp
+
+    LDR     R2, =g_fpu_zeros
+    VLDMIA  R2, {S0-S15}
+    VLDMIA  R2, {S16-S31}
+    MOVS    R2, #0
+    VMSR    FPSCR, R2
+    STR     R2, [R12]               /* g_fpu_last_owner = NULL */
+
+    LDR     R12, =g_fpu_scrub_count
+    LDR     R2, [R12]
+    ADDS    R2, R2, #1
+    STR     R2, [R12]
+
+pendsv_set_psp:
     /* Update PSP first, then enforce PSPLIM = stack_base + OS_CTX_SW_FRAME_MAX (104) */
     MSR     PSP, R0
     LDR     R2, [R1, #TCB_OFF_STACK_BASE]
@@ -259,7 +355,28 @@ pendsv_done:
     ISB
     BX      LR
 
-pendsv_stack_corrupt:
+pendsv_save_stack_corrupt:
+    /* Outgoing task corrupted its own PSP: try User Fault Containment while preserving R3=prev_basepri */
+    MOV     R1, R0
+    MOV     R0, #OS_FAULT_STACK_CORR
+    MOV     R2, LR
+    PUSH    {R0, R1, R2, R3, R4, LR} /* 24 bytes (8-byte aligned), preserves R3 & exact fault args */
+    BL      OS_Fault_TryContainUserFault
+    CMP     R0, #0
+    BEQ     pendsv_save_corrupt_reboot
+    POP     {R0, R1, R2, R3, R4, LR}
+    MOVS    R0, #0
+    MSR     PSPLIM, R0
+    MSR     PSP, R0
+    ISB
+    B       pendsv_skip_save
+
+pendsv_save_corrupt_reboot:
+    POP     {R0, R1, R2, R3, R4, LR}
+    B       fault_pivot_to_emergency_stack
+
+pendsv_restore_corrupt:
+    /* Incoming task's kernel-saved context is corrupt -> ALWAYS fatal kernel reboot */
     MOV     R1, R0
     MOV     R0, #OS_FAULT_STACK_CORR
     MOV     R2, LR

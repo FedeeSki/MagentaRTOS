@@ -22,8 +22,11 @@ extern os_tcb_t *currentTCB;
 static uint32_t g_pendsv_count = 0U;
 static uint64_t g_fake_time_us = 0ULL;
 static uint8_t  g_fake_flash[1024];
+__attribute__((aligned(32))) static uint8_t g_fake_user_domains[8192];
 static os_fault_record_t g_fake_fault;
 static bool g_has_fake_fault = false;
+static os_fault_record_t g_fake_ring;
+static bool g_has_fake_ring = false;
 static uintptr_t g_last_stack_init_arg = 0U;
 
 void os_host_trigger_pendsv(void) { g_pendsv_count++; }
@@ -31,6 +34,9 @@ uint32_t os_host_get_time_us32(void) { return (uint32_t)g_fake_time_us; }
 uint64_t os_host_get_time_us64(void) { return g_fake_time_us; }
 uintptr_t OS_Port_FlashStart(void) { return (uintptr_t)g_fake_flash; }
 uintptr_t OS_Port_FlashEnd(void) { return (uintptr_t)(g_fake_flash + sizeof(g_fake_flash)); }
+uintptr_t OS_Port_UserDomainsStart(void) { return (uintptr_t)g_fake_user_domains; }
+uintptr_t OS_Port_UserDomainsEnd(void) { return (uintptr_t)(g_fake_user_domains + sizeof(g_fake_user_domains)); }
+uint32_t OS_Port_GetFpuScrubCount(void) { return 0U; }
 
 os_stack_t *OS_Port_StackInit(void (*task_func)(void), uintptr_t arg, os_stack_t *stack_top) {
     (void)task_func;
@@ -47,6 +53,12 @@ bool OS_Port_GetLastFault(os_fault_record_t *out_record) {
     *out_record = g_fake_fault;
     return true;
 }
+bool OS_Port_GetFaultRing(uint32_t index, os_fault_record_t *out_record) {
+    if (!g_has_fake_ring || index > 0U || out_record == NULL) return false;
+    *out_record = g_fake_ring;
+    return true;
+}
+void OS_Port_ResetContainGuard(void) {}
 
 static void dummy_task(void) {}
 static void dummy_task_arg(uintptr_t arg) { (void)arg; }
@@ -481,7 +493,8 @@ static void test_syscall_validator_and_dispatch(void) {
     assert(low_page != MAP_FAILED && ((uintptr_t)low_page + 4096U) <= 0xFFFFFFFFULL);
     os_stack_t *sSh = (os_stack_t *)low_page;
     __attribute__((aligned(8))) static os_tcb_t tSh;
-    assert(OS_TaskCreate(&tSh, "SshShell", dummy_task, sSh, 2048U, 5) == OS_OK);
+    assert(OS_TaskCreateWithFlags(&tSh, "SshShell", dummy_task, sSh, 2048U, 5,
+                                  OS_TASK_FLAG_SYS_ADMIN) == OS_OK);
 
     /* Channel 0 task MUST be denied SYSCALL_CONSOLE_SESSION with OS_ERR_PERM */
     currentTCB = &tSh; tSh.state = OS_TASK_STATE_RUNNING;
@@ -619,6 +632,364 @@ static void test_syscall_validator_and_dispatch(void) {
     printf("[PASS] test_syscall_validator_and_dispatch\n");
 }
 
+static void test_capabilities_and_gpio_acl(void) {
+    OS_Init();
+
+    void *low_page = mmap(NULL, 4096U, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    assert(low_page != MAP_FAILED && ((uintptr_t)low_page + 4096U) <= 0xFFFFFFFFULL);
+    os_stack_t *sU = (os_stack_t *)low_page;
+    __attribute__((aligned(32))) static os_stack_t sAdm[128], sPriv[128];
+    __attribute__((aligned(8)))  static os_tcb_t tU, tAdm, tPriv;
+
+    assert(OS_TaskCreate(&tU, "CapU", dummy_task, sU, 2048U, 10) == OS_OK);
+    assert(OS_TaskCreateWithFlags(&tAdm, "CapAdm", dummy_task, sAdm, sizeof(sAdm), 10,
+                                  OS_TASK_FLAG_SYS_ADMIN) == OS_OK);
+    assert(OS_TaskCreatePrivileged(&tPriv, "CapPrv", dummy_task, sPriv, sizeof(sPriv), 10) == OS_OK);
+
+    /* Derived capabilities */
+    assert(tU.caps == OS_CAP_DEFAULT_USER);
+    assert(tU.ipc_quota == OS_IPC_DEFAULT_USER_QUOTA);
+    assert(tU.allowed_gpio_mask == OS_GPIO_DEFAULT_USER_MASK);
+
+    assert(tAdm.caps == (OS_CAP_DEFAULT_USER | OS_CAP_SYS_ADMIN_SET));
+    assert((tAdm.caps & (OS_CAP_REBOOT | OS_CAP_IPC_ADMIN | OS_CAP_NET_INFO | OS_CAP_FAULT_VIEW)) ==
+           OS_CAP_SYS_ADMIN_SET);
+    assert(tPriv.caps == OS_CAP_ALL);
+    assert(tPriv.ipc_quota == OS_IPC_QUOTA_UNLIMITED);
+
+    /* Single source of truth: stripping OS_CAP_REBOOT from SYS_ADMIN denies SYSCALL_REBOOT! */
+    assert(OS_Kernel_SetTaskCaps(&tAdm, OS_CAP_DEFAULT_USER, (1UL << 14), 2U) == OS_OK);
+    assert(tAdm.caps == OS_CAP_DEFAULT_USER);
+    assert(tAdm.allowed_gpio_mask == (1UL << 14));
+    assert(tAdm.ipc_quota == 2U);
+
+    uint32_t frame[8] = {0};
+    currentTCB = &tAdm; tAdm.state = OS_TASK_STATE_RUNNING;
+    OS_Syscall_Handler(SYSCALL_REBOOT, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PERM);
+
+    /* GPIO per-task mask: pin 14 allowed, pin 15 denied, pin 32 denied safely */
+    frame[0] = 14U; frame[1] = 1U;
+    OS_Syscall_Handler(SYSCALL_GPIO_SET, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_OK);
+
+    frame[0] = 15U; frame[1] = 1U;
+    OS_Syscall_Handler(SYSCALL_GPIO_SET, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PERM);
+
+    frame[0] = 32U; frame[1] = 1U;
+    OS_Syscall_Handler(SYSCALL_GPIO_SET, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PERM);
+
+    /* Strip OS_CAP_GPIO, OS_CAP_NET_INFO, OS_CAP_FAULT_VIEW from tU -> syscalls denied */
+    assert(OS_Kernel_SetTaskCaps(&tU, OS_CAP_IPC_CREATE | OS_CAP_IPC_LOOKUP,
+                                 OS_GPIO_DEFAULT_USER_MASK, 3U) == OS_OK);
+    currentTCB = &tU; tU.state = OS_TASK_STATE_RUNNING;
+
+    frame[0] = 14U; frame[1] = 1U;
+    OS_Syscall_Handler(SYSCALL_GPIO_SET, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PERM);
+
+    os_net_info_t *u_net = (os_net_info_t *)(void *)&sU[256];
+    frame[0] = (uint32_t)(uintptr_t)u_net;
+    OS_Syscall_Handler(SYSCALL_GET_NET_INFO, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PERM);
+
+    os_fault_record_t *u_flt = (os_fault_record_t *)(void *)&sU[300];
+    frame[0] = (uint32_t)(uintptr_t)u_flt;
+    OS_Syscall_Handler(SYSCALL_GET_LAST_FAULT, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PERM);
+
+    os_task_caps_info_t *u_caps = (os_task_caps_info_t *)(void *)&sU[340];
+    frame[0] = 0U;
+    frame[1] = (uint32_t)(uintptr_t)u_caps;
+    OS_Syscall_Handler(SYSCALL_GET_TASK_CAPS, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_ERR_PERM);
+
+    /* Grant OS_CAP_FAULT_VIEW to tU -> SYSCALL_GET_TASK_CAPS succeeds and reports tAdm's caps */
+    assert(OS_Kernel_SetTaskCaps(&tU, OS_CAP_DEFAULT_USER | OS_CAP_FAULT_VIEW,
+                                 OS_GPIO_DEFAULT_USER_MASK, 3U) == OS_OK);
+    frame[0] = tAdm.task_id;
+    frame[1] = (uint32_t)(uintptr_t)u_caps;
+    OS_Syscall_Handler(SYSCALL_GET_TASK_CAPS, frame, 0xFFFFFFFDUL);
+    assert((os_status_t)frame[0] == OS_OK);
+    assert(u_caps->task_id == tAdm.task_id);
+    assert(u_caps->caps == OS_CAP_DEFAULT_USER);
+    assert(u_caps->allowed_gpio_mask == (1UL << 14));
+    assert(u_caps->ipc_quota == 2U);
+
+    /* Restart policy setter */
+    assert(OS_Kernel_SetTaskRestartPolicy(&tU, true, 2U) == OS_OK);
+    assert((tU.flags & OS_TASK_FLAG_RESTARTABLE) != 0U && tU.max_restarts == 2U);
+    assert(OS_Kernel_SetTaskRestartPolicy(&tU, false, 0U) == OS_OK);
+    assert((tU.flags & OS_TASK_FLAG_RESTARTABLE) == 0U && tU.max_restarts == 0U);
+    /* Idle cannot be modified */
+    assert(OS_Kernel_SetTaskCaps(OS_Kernel_GetIdleTCB(), 0U, 0U, 0U) == OS_ERR_PARAM);
+    assert(OS_Kernel_SetTaskRestartPolicy(OS_Kernel_GetIdleTCB(), true, 3U) == OS_ERR_PARAM);
+
+    /* Post-OS_Start() freeze: both pre-boot setters MUST return OS_ERR_PERM once started */
+    extern void OS_Kernel_HostSetStarted(bool started);
+    OS_Kernel_HostSetStarted(true);
+    assert(OS_Kernel_IsStarted());
+    assert(OS_Kernel_SetTaskCaps(&tU, OS_CAP_ALL, 0xFFFFFFFFUL, 0xFFU) == OS_ERR_PERM);
+    assert(OS_Kernel_SetTaskRestartPolicy(&tU, true, 3U) == OS_ERR_PERM);
+    OS_Kernel_HostSetStarted(false);
+
+    assert(munmap(low_page, 4096U) == 0);
+    printf("[PASS] test_capabilities_and_gpio_acl\n");
+}
+
+static void test_mpu_domains_and_mmio_allowlist(void) {
+    OS_Init();
+
+    __attribute__((aligned(32))) static os_stack_t sA[128], sB[128];
+    __attribute__((aligned(8)))  static os_tcb_t tA, tB, tUnreg;
+    __attribute__((aligned(32))) static uint8_t kernel_ram[128];
+
+    assert(OS_TaskCreate(&tA, "DomA", dummy_task, sA, sizeof(sA), 10) == OS_OK);
+    assert(OS_TaskCreate(&tB, "DomB", dummy_task, sB, sizeof(sB), 10) == OS_OK);
+
+    uintptr_t d_base = (uintptr_t)g_fake_user_domains;
+
+    /* Invalid params: NULL, Idle, unregistered, size=0, unaligned base/size, bad attr, wraparound */
+    assert(OS_MPU_AddTaskRegion(NULL, d_base, 64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PARAM);
+    assert(OS_MPU_AddTaskRegion(OS_Kernel_GetIdleTCB(), d_base, 64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PARAM);
+    assert(OS_MPU_AddTaskRegion(&tUnreg, d_base, 64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_NOT_FOUND);
+    assert(OS_MPU_AddTaskRegion(&tA, d_base, 0U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PARAM);
+    assert(OS_MPU_AddTaskRegion(&tA, d_base + 4U, 64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PARAM);
+    assert(OS_MPU_AddTaskRegion(&tA, d_base, 48U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PARAM);
+    assert(OS_MPU_AddTaskRegion(&tA, d_base, 64U, 99U, false) == OS_ERR_PARAM);
+    assert(OS_MPU_AddTaskRegion(&tA, ~(uintptr_t)0x1FU, 64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PARAM);
+
+    /* Reject kernel RAM, own/other task stacks, and oversized private RW (> 4096 B) */
+    assert(OS_MPU_AddTaskRegion(&tA, (uintptr_t)kernel_ram, 64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PERM);
+    assert(OS_MPU_AddTaskRegion(&tA, (uintptr_t)sA, 64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PERM);
+    assert(OS_MPU_AddTaskRegion(&tA, (uintptr_t)sB, 64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PERM);
+    assert(OS_MPU_AddTaskRegion(&tA, d_base, 4096U + 32U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PARAM);
+
+    /* Valid private RW (0..256), private RO (256..512), shared RW (512..768) on tA */
+    assert(OS_MPU_AddTaskRegion(&tA, d_base + 0U,   256U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
+    assert(OS_MPU_AddTaskRegion(&tA, d_base + 256U, 256U, OS_MPU_ATTR_USER_RO_DATA, false) == OS_OK);
+    assert(OS_MPU_AddTaskRegion(&tA, d_base + 512U, 256U, OS_MPU_ATTR_USER_RW_DATA, true)  == OS_OK);
+
+    /* Self-overlap MUST fail even with allow_shared=true */
+    assert(OS_MPU_AddTaskRegion(&tA, d_base + 512U, 64U, OS_MPU_ATTR_USER_RW_DATA, true) == OS_ERR_PERM);
+
+    /* Cross-task overlap: private domain rejected even if tB asks allow_shared=true;
+     * shared domain rejected if tB asks allow_shared=false, ACCEPTED if both allow_shared=true! */
+    assert(OS_MPU_AddTaskRegion(&tB, d_base + 0U,   64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PERM);
+    assert(OS_MPU_AddTaskRegion(&tB, d_base + 0U,   64U, OS_MPU_ATTR_USER_RW_DATA, true)  == OS_ERR_PERM);
+    assert(OS_MPU_AddTaskRegion(&tB, d_base + 512U, 256U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PERM);
+    assert(OS_MPU_AddTaskRegion(&tB, d_base + 512U, 256U, OS_MPU_ATTR_USER_RW_DATA, true)  == OS_OK);
+
+    /* MMIO allowlist: TIMER1 & UART0 allowed (<= 4 KB); crossing past 4 KB or critical regs rejected */
+    assert(OS_MPU_AddTaskRegion(&tA, 0x400B8000UL, 4096U, OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_OK);
+    /* tA now has 4 regions -> 5th MUST return OS_ERR_NO_MEM */
+    assert(OS_MPU_AddTaskRegion(&tA, d_base + 1024U, 64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_NO_MEM);
+
+    /* Critical peripherals strictly forbidden for User Mode */
+    assert(OS_MPU_AddTaskRegion(&tB, 0x400B0000UL, 4096U, OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_ERR_PERM); /* TIMER0 */
+    assert(OS_MPU_AddTaskRegion(&tB, 0x40020000UL, 4096U, OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_ERR_PERM); /* RESETS */
+    assert(OS_MPU_AddTaskRegion(&tB, 0x400D8000UL, 4096U, OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_ERR_PERM); /* WATCHDOG */
+    assert(OS_MPU_AddTaskRegion(&tB, 0x50000000UL, 4096U, OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_ERR_PERM); /* DMA */
+    assert(OS_MPU_AddTaskRegion(&tB, 0xD0000000UL, 4096U, OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_ERR_PERM); /* SIO */
+    assert(OS_MPU_AddTaskRegion(&tB, 0xE000E000UL, 4096U, OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_ERR_PERM); /* PPB */
+    assert(OS_MPU_AddTaskRegion(&tB, 0x40070000UL, 4096U + 32U, OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_ERR_PERM);
+    assert(OS_MPU_AddTaskRegion(&tB, 0x40070000UL, 256U, OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_OK); /* UART0 */
+
+    /* Post-OS_Start() freeze */
+    extern void OS_Kernel_HostSetStarted(bool started);
+    OS_Kernel_HostSetStarted(true);
+    assert(OS_MPU_AddTaskRegion(&tB, d_base + 1024U, 64U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_ERR_PERM);
+    OS_Kernel_HostSetStarted(false);
+
+    /* Syscall buffer validator & ValidateBlockingOut on MPU domains */
+    const uint32_t *fake_frame = (const uint32_t *)(void *)&sA[64];
+    /* Private USER_RW_DATA: read, write, AND deferred blocking-out all allowed */
+    assert(OS_Syscall_ValidateUserBuffer(&tA, d_base + 0U, 64U, false) == true);
+    assert(OS_Syscall_ValidateUserBuffer(&tA, d_base + 0U, 64U, true)  == true);
+    assert(OS_Syscall_ValidateBlockingOut(&tA, fake_frame, 0xFFFFFFFDUL, d_base + 0U, 64U) == true);
+    /* SHARED USER_RW_DATA: synchronous read/write allowed, deferred blocking-out REJECTED
+     * (prevents Handler-Mode MemManage when a peer maps the same domain as USER_RO_DATA) */
+    assert(OS_Syscall_ValidateUserBuffer(&tA, d_base + 512U, 64U, false) == true);
+    assert(OS_Syscall_ValidateUserBuffer(&tA, d_base + 512U, 64U, true)  == true);
+    assert(OS_Syscall_ValidateBlockingOut(&tA, fake_frame, 0xFFFFFFFDUL, d_base + 512U, 64U) == false);
+    /* Crossing domain boundary rejected */
+    assert(OS_Syscall_ValidateUserBuffer(&tA, d_base + 224U, 64U, true) == false);
+    /* USER_RO_DATA: read allowed, write & blocking-out REJECTED */
+    assert(OS_Syscall_ValidateUserBuffer(&tA, d_base + 256U, 64U, false) == true);
+    assert(OS_Syscall_ValidateUserBuffer(&tA, d_base + 256U, 64U, true)  == false);
+    assert(OS_Syscall_ValidateBlockingOut(&tA, fake_frame, 0xFFFFFFFDUL, d_base + 256U, 64U) == false);
+    /* USER_DEVICE_MMIO: BOTH read and write REJECTED in syscall validator */
+    assert(OS_Syscall_ValidateUserBuffer(&tA, 0x400B8000UL, 32U, false) == false);
+    assert(OS_Syscall_ValidateUserBuffer(&tA, 0x400B8000UL, 32U, true)  == false);
+
+    /* OS_Kernel_GetTaskCapsInfo reports exact mpu_region_count */
+    os_task_caps_info_t ci;
+    assert(OS_Kernel_GetTaskCapsInfo(tA.task_id, &ci) == OS_OK && ci.mpu_region_count == 4U);
+    assert(OS_Kernel_GetTaskCapsInfo(tB.task_id, &ci) == OS_OK && ci.mpu_region_count == 2U);
+
+    printf("[PASS] test_mpu_domains_and_mmio_allowlist\n");
+}
+
+static void test_fault_containment_recovery_and_ssh_abort(void) {
+    OS_Init();
+
+    void *low_page = mmap(NULL, 4096U, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    assert(low_page != MAP_FAILED && ((uintptr_t)low_page + 4096U) <= 0xFFFFFFFFULL);
+    os_stack_t *sSsh = (os_stack_t *)low_page;
+    __attribute__((aligned(32))) static os_stack_t sNoRst[128], sRst[128], sWin[128], sWait[128], sPriv[128];
+    __attribute__((aligned(8)))  static os_tcb_t tNoRst, tRst, tWin, tWait, tPriv, tSsh;
+
+    assert(OS_TaskCreate(&tNoRst, "NoRst", dummy_task, sNoRst, sizeof(sNoRst), 10) == OS_OK);
+    assert(OS_TaskCreateWithArg(&tRst, "Rst", dummy_task_arg, 0xABCD1234UL,
+                                sRst, sizeof(sRst), 10, 0U) == OS_OK);
+    assert(OS_TaskCreate(&tWin,   "Win",   dummy_task, sWin,   sizeof(sWin),   10) == OS_OK);
+    assert(OS_TaskCreate(&tWait,  "Wait",  dummy_task, sWait,  sizeof(sWait),  12) == OS_OK);
+    assert(OS_TaskCreatePrivileged(&tPriv, "Priv", dummy_task, sPriv, sizeof(sPriv), 15) == OS_OK);
+    assert(OS_TaskCreateWithFlags(&tSsh, "SshSh", dummy_task, sSsh, 2048U, 5,
+                                  OS_TASK_FLAG_SYS_ADMIN) == OS_OK);
+    OS_Kernel_SetTaskConsoleChannel(&tSsh, OS_CONSOLE_CH_SSH);
+
+    assert(OS_Kernel_SetTaskRestartPolicy(&tRst, true, 2U) == OS_OK);
+    assert(OS_Kernel_SetTaskRestartPolicy(&tWin, true, 2U) == OS_OK);
+    assert(OS_Kernel_SetTaskRestartPolicy(&tSsh, true, 3U) == OS_OK);
+
+    /* Attach private RW domain (0..128) & SHARED RW domain (128..256) to tRst */
+    uintptr_t d_base = (uintptr_t)g_fake_user_domains;
+    assert(OS_MPU_AddTaskRegion(&tRst, d_base + 0U,   128U, OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
+    assert(OS_MPU_AddTaskRegion(&tRst, d_base + 128U, 128U, OS_MPU_ATTR_USER_RW_DATA, true)  == OS_OK);
+
+    /* 1. Privileged & Idle must NEVER be handled by User Fault Containment */
+    assert(OS_Kernel_HandleUserFault(&tPriv) == false);
+    assert(OS_Kernel_HandleUserFault(OS_Kernel_GetIdleTCB()) == false);
+    assert(tPriv.state == OS_TASK_STATE_READY);
+
+    /* 2. Non-restartable task faults while holding mutex + owning a sem -> quarantined & OS_ERR_OWNER_DEAD */
+    os_handle_t sh_mtx = OS_Kernel_MutexCreateShared("flt_mtx");
+    currentTCB = &tNoRst; tNoRst.state = OS_TASK_STATE_RUNNING;
+    os_handle_t u_sem = OS_Internal_SemCreate("flt_sem", 0U, 1U);
+    assert(u_sem > 0 && tNoRst.ipc_owned_count == 1U);
+    assert(OS_Internal_MutexLock(sh_mtx, OS_NO_WAIT, NULL) == OS_OK);
+
+    currentTCB = &tWait; tWait.state = OS_TASK_STATE_RUNNING;
+    uint32_t retWait = 0U;
+    assert(OS_Internal_MutexLock(sh_mtx, OS_WAIT_FOREVER, &retWait) == OS_INTERNAL_BLOCKED);
+
+    currentTCB = &tNoRst; tNoRst.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Kernel_HandleUserFault(&tNoRst) == false);
+    assert(tNoRst.state == OS_TASK_STATE_TERMINATED && tNoRst.stackPtr == NULL);
+    assert(tNoRst.ipc_owned_count == 0U && tNoRst.fault_total == 1U);
+    assert(tWait.state == OS_TASK_STATE_READY && (os_status_t)retWait == OS_ERR_OWNER_DEAD);
+    currentTCB = &tWait; tWait.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexUnlock(sh_mtx) == OS_OK);
+    assert(OS_Internal_SemPost(u_sem) == OS_ERR_INVALID_HANDLE);
+
+    /* 3. RESTARTABLE task: private RW scrubbed, SHARED RW preserved, backoff 50ms -> 100ms -> quarantine */
+    memset((void *)(d_base + 0U),   0xDD, 128U);
+    memset((void *)(d_base + 128U), 0xEE, 128U);
+    g_last_stack_init_arg = 0U;
+    currentTCB = &tRst; tRst.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Kernel_HandleUserFault(&tRst) == true);
+    assert(tRst.state == OS_TASK_STATE_SLEEPING && tRst.in_sleep_list);
+    assert(tRst.crash_burst_count == 1U && tRst.fault_total == 1U);
+    assert(g_last_stack_init_arg == 0xABCD1234UL);
+    /* Private RW zeroed, SHARED RW preserved! */
+    for (size_t i = 0U; i < 128U; i++) {
+        assert(((uint8_t *)(d_base + 0U))[i] == 0x00U);
+        assert(((uint8_t *)(d_base + 128U))[i] == 0xEEU);
+    }
+    for (int i = 0; i < 49; i++) (void)OS_Time_Update();
+    assert(tRst.state == OS_TASK_STATE_SLEEPING);
+    (void)OS_Time_Update(); /* tick 50 */
+    assert(tRst.state == OS_TASK_STATE_READY);
+
+    /* Fault #2 within 10s -> burst=2, backoff=100ms */
+    assert(OS_Kernel_HandleUserFault(&tRst) == true);
+    assert(tRst.crash_burst_count == 2U && tRst.state == OS_TASK_STATE_SLEEPING);
+    for (int i = 0; i < 100; i++) (void)OS_Time_Update();
+    assert(tRst.state == OS_TASK_STATE_READY);
+
+    /* Fault #3 within 10s (3 > max_restarts=2) -> QUARANTINED! */
+    assert(OS_Kernel_HandleUserFault(&tRst) == false);
+    assert(tRst.state == OS_TASK_STATE_TERMINATED && tRst.crash_burst_count == 3U && tRst.fault_total == 3U);
+
+    /* 4. Sliding 10-second restart window reset */
+    assert(OS_Kernel_HandleUserFault(&tWin) == true);
+    assert(tWin.crash_burst_count == 1U);
+    for (uint32_t i = 0U; i < 10000U; i++) (void)OS_Time_Update();
+    assert(tWin.state == OS_TASK_STATE_READY);
+    assert(OS_Kernel_HandleUserFault(&tWin) == true);
+    assert(tWin.crash_burst_count == 1U && tWin.fault_total == 2U); /* burst reset! */
+
+    /* 5. SSH session abort on User Fault during EXEC (prevents re-execution before SshEndSession) */
+    uint32_t gen1 = OS_Console_SshStartSession(OS_SSH_MODE_EXEC, "villain timer");
+    assert(gen1 > 0U);
+    currentTCB = &tSsh; tSsh.state = OS_TASK_STATE_RUNNING;
+    uint32_t sframe[8] = {0};
+    os_ssh_session_ev_t *u_ev = (os_ssh_session_ev_t *)(void *)&sSsh[256];
+    sframe[0] = OS_CONSOLE_SESSION_OP_POLL;
+    sframe[1] = (uint32_t)(uintptr_t)u_ev;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_OK && u_ev->active == 1U && u_ev->gen == gen1);
+
+    /* Task_SshShell faults during exec! */
+    assert(OS_Kernel_HandleUserFault(&tSsh) == true);
+    int32_t exit_rc = 0;
+    assert(OS_Console_SshIsDone(gen1, &exit_rc) && exit_rc == 139);
+
+    /* Before magenta_sshd calls SshEndSession, restarted Task_SshShell polls -> MUST see active=0! */
+    sframe[0] = OS_CONSOLE_SESSION_OP_POLL;
+    sframe[1] = (uint32_t)(uintptr_t)u_ev;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_OK && u_ev->active == 0U);
+
+    /* New session gen2 starts cleanly */
+    OS_Console_SshEndSession();
+    uint32_t gen2 = OS_Console_SshStartSession(OS_SSH_MODE_EXEC, "uptime");
+    sframe[0] = OS_CONSOLE_SESSION_OP_POLL;
+    sframe[1] = (uint32_t)(uintptr_t)u_ev;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_OK && u_ev->active == 1U && u_ev->gen == gen2);
+    OS_Console_SshEndSession();
+
+    /* Quarantine Task_SshShell (max_restarts=3 -> 3 more rapid faults => burst=4 -> TERMINATED):
+     * OS_Console_SshStartSession MUST immediately return 0 so SSH clients fail fast instead of hanging! */
+    assert(OS_Kernel_HandleUserFault(&tSsh) == true);  /* burst=2 */
+    assert(OS_Kernel_HandleUserFault(&tSsh) == true);  /* burst=3 */
+    assert(OS_Kernel_HandleUserFault(&tSsh) == false); /* burst=4 -> QUARANTINED */
+    assert(tSsh.state == OS_TASK_STATE_TERMINATED);
+    assert(!OS_Kernel_IsConsoleChannelAlive(OS_CONSOLE_CH_SSH));
+    assert(OS_Console_SshStartSession(OS_SSH_MODE_SHELL, NULL) == 0U);
+    assert(OS_Console_SshStartSession(OS_SSH_MODE_EXEC, "uptime") == 0U);
+
+    /* 6. SYSCALL_GET_FAULT_RING enforces OS_CAP_FAULT_VIEW */
+    memset(&g_fake_ring, 0, sizeof(g_fake_ring));
+    g_fake_ring.fault_type = OS_FAULT_MEMMANAGE;
+    g_fake_ring.contained  = 1U;
+    g_fake_ring.contain_us = 17U;
+    g_has_fake_ring = true;
+
+    os_fault_record_t *u_rec = (os_fault_record_t *)(void *)&sSsh[320];
+    sframe[0] = 0U;
+    sframe[1] = (uint32_t)(uintptr_t)u_rec;
+    OS_Syscall_Handler(SYSCALL_GET_FAULT_RING, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_OK && u_rec->fault_type == OS_FAULT_MEMMANAGE && u_rec->contain_us == 17U);
+
+    currentTCB = &tWait; tWait.state = OS_TASK_STATE_RUNNING; /* lacks OS_CAP_FAULT_VIEW */
+    sframe[0] = 0U;
+    sframe[1] = (uint32_t)(uintptr_t)u_rec;
+    OS_Syscall_Handler(SYSCALL_GET_FAULT_RING, sframe, 0xFFFFFFFDUL);
+    assert((os_status_t)sframe[0] == OS_ERR_PERM);
+    g_has_fake_ring = false;
+
+    assert_ready_invariants();
+    assert(munmap(low_page, 4096U) == 0);
+    printf("[PASS] test_fault_containment_recovery_and_ssh_abort\n");
+}
+
 int main(void) {
     test_task_create_validation();
     test_scheduler_o1_rr_and_preemption();
@@ -626,6 +997,9 @@ int main(void) {
     test_priority_inheritance_and_task_exit();
     test_fmt_edge_cases();
     test_syscall_validator_and_dispatch();
+    test_capabilities_and_gpio_acl();
+    test_mpu_domains_and_mmio_allowlist();
+    test_fault_containment_recovery_and_ssh_abort();
     printf("ALL HOST TESTS PASSED!\n");
     return 0;
 }

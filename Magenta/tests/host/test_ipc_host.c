@@ -24,12 +24,16 @@ extern os_tcb_t *currentTCB;
 static uint32_t g_pendsv_count = 0U;
 static uint64_t g_fake_time_us = 0ULL;
 static uint8_t  g_fake_flash[1024];
+__attribute__((aligned(32))) static uint8_t g_fake_user_domains[256];
 
 void os_host_trigger_pendsv(void) { g_pendsv_count++; }
 uint32_t os_host_get_time_us32(void) { return (uint32_t)g_fake_time_us; }
 uint64_t os_host_get_time_us64(void) { return g_fake_time_us; }
 uintptr_t OS_Port_FlashStart(void) { return (uintptr_t)g_fake_flash; }
 uintptr_t OS_Port_FlashEnd(void) { return (uintptr_t)(g_fake_flash + sizeof(g_fake_flash)); }
+uintptr_t OS_Port_UserDomainsStart(void) { return (uintptr_t)g_fake_user_domains; }
+uintptr_t OS_Port_UserDomainsEnd(void) { return (uintptr_t)(g_fake_user_domains + sizeof(g_fake_user_domains)); }
+uint32_t OS_Port_GetFpuScrubCount(void) { return 0U; }
 
 os_stack_t *OS_Port_StackInit(void (*task_func)(void), uintptr_t arg, os_stack_t *stack_top) {
     (void)task_func;
@@ -42,6 +46,10 @@ void OS_Port_EnableFaultHandlers(void) {}
 void OS_Port_Reboot(void) {}
 void OS_Port_FaultRecordBootCheck(void) {}
 bool OS_Port_GetLastFault(os_fault_record_t *out_record) { (void)out_record; return false; }
+bool OS_Port_GetFaultRing(uint32_t index, os_fault_record_t *out_record) {
+    (void)index; (void)out_record; return false;
+}
+void OS_Port_ResetContainGuard(void) {}
 
 static void dummy(void) {}
 
@@ -100,13 +108,17 @@ static void test_handles_registry_and_permissions(void) {
     currentTCB = &t2; t2.state = OS_TASK_STATE_RUNNING;
     assert(OS_Internal_SemDestroy(u1_sem) == OS_ERR_PERM);
 
-    /* SYS_ADMIN can destroy kernel object; creator T1 can destroy u1_sem */
+    /* Unprivileged SYS_ADMIN cannot destroy boot-created kernel object, but CAN destroy other users' objects */
     currentTCB = &tAdm; tAdm.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemDestroy(ksem) == OS_ERR_PERM);
+    assert(OS_Internal_SemDestroy(u1_sem) == OS_OK);
+
+    /* Kernel / Privileged context CAN destroy boot-created kernel object */
+    currentTCB = NULL;
     assert(OS_Internal_SemDestroy(ksem) == OS_OK);
     assert(OS_Internal_IpcFind("ksem") == (os_handle_t)OS_ERR_NOT_FOUND);
 
     currentTCB = &t1; t1.state = OS_TASK_STATE_RUNNING;
-    assert(OS_Internal_SemDestroy(u1_sem) == OS_OK);
 
     /* Re-creating reuses slot with incremented generation -> old handle MUST fail (use-after-free) */
     os_handle_t u1_sem2 = OS_Internal_SemCreate("u1_sem", 0U, 2U);
@@ -870,6 +882,220 @@ static void test_wifi_reconnect_fsm_host(void) {
 }
 #endif
 
+static void test_phase4_acl_quotas_reserve_reclaim_and_owner_dead(void) {
+    OS_Init();
+    __attribute__((aligned(32))) static os_stack_t sA[128], sB[128], sC[128], sAdm[128], sPriv[128];
+    __attribute__((aligned(8)))  static os_tcb_t tA, tB, tC, tAdm, tPriv;
+
+    assert(OS_TaskCreate(&tA, "UserA", dummy, sA, sizeof(sA), 10) == OS_OK);
+    assert(OS_TaskCreate(&tB, "UserB", dummy, sB, sizeof(sB), 12) == OS_OK);
+    assert(OS_TaskCreate(&tC, "UserC", dummy, sC, sizeof(sC), 14) == OS_OK);
+    assert(OS_TaskCreateWithFlags(&tAdm, "UserAdm", dummy, sAdm, sizeof(sAdm), 11,
+                                  OS_TASK_FLAG_SYS_ADMIN) == OS_OK);
+    assert(OS_TaskCreatePrivileged(&tPriv, "Priv", dummy, sPriv, sizeof(sPriv), 15) == OS_OK);
+
+    /* 1. Per-task IPC quota + OS_CAP_IPC_CREATE / OS_CAP_IPC_LOOKUP enforcement */
+    assert(OS_Kernel_SetTaskCaps(&tA, OS_CAP_DEFAULT_USER, OS_GPIO_DEFAULT_USER_MASK, 2U) == OS_OK);
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    os_handle_t a1 = OS_Internal_SemCreate("a_s1", 0U, 2U);
+    os_handle_t a2 = OS_Internal_MutexCreate("a_m1");
+    assert(a1 > 0 && a2 > 0 && tA.ipc_owned_count == 2U);
+    assert(OS_Internal_EventCreate("a_e1") == (os_handle_t)OS_ERR_NO_MEM);
+    assert(OS_Internal_SemDestroy(a1) == OS_OK && tA.ipc_owned_count == 1U);
+    os_handle_t a3 = OS_Internal_EventCreate("a_e1");
+    assert(a3 > 0 && tA.ipc_owned_count == 2U);
+    assert(OS_Internal_MutexDestroy(a2) == OS_OK);
+    assert(OS_Internal_EventDestroy(a3) == OS_OK);
+    assert(tA.ipc_owned_count == 0U);
+
+    assert(OS_Kernel_SetTaskCaps(&tA, OS_CAP_FAULT_VIEW, 0U, 4U) == OS_OK);
+    assert(OS_Internal_SemCreate("no_cap", 0U, 1U) == (os_handle_t)OS_ERR_PERM);
+    assert(OS_Internal_IpcFind("no_cap") == (os_handle_t)OS_ERR_PERM);
+    assert(OS_Kernel_SetTaskCaps(&tA, OS_CAP_DEFAULT_USER, OS_GPIO_DEFAULT_USER_MASK, 16U) == OS_OK);
+
+    /* 2. Privileged pool reserve (OS_IPC_PRIV_RESERVE = 4 on OS_MAX_EVENTS = 8) */
+    os_handle_t user_evs[OS_MAX_EVENTS];
+    uint32_t user_cap = OS_MAX_EVENTS - OS_IPC_PRIV_RESERVE;
+    for (uint32_t i = 0U; i < user_cap; i++) {
+        user_evs[i] = OS_Internal_EventCreate(NULL);
+        assert(user_evs[i] > 0);
+    }
+    /* User hits reserve wall; Privileged task can still allocate the reserved slots! */
+    assert(OS_Internal_EventCreate(NULL) == (os_handle_t)OS_ERR_NO_MEM);
+    currentTCB = &tPriv; tPriv.state = OS_TASK_STATE_RUNNING;
+    os_handle_t priv_evs[OS_IPC_PRIV_RESERVE];
+    for (uint32_t i = 0U; i < OS_IPC_PRIV_RESERVE; i++) {
+        priv_evs[i] = OS_Internal_EventCreate(NULL);
+        assert(priv_evs[i] > 0);
+    }
+    assert(OS_Internal_EventCreate(NULL) == (os_handle_t)OS_ERR_NO_MEM);
+    for (uint32_t i = 0U; i < OS_IPC_PRIV_RESERVE; i++) {
+        assert(OS_Internal_EventDestroy(priv_evs[i]) == OS_OK);
+    }
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    for (uint32_t i = 0U; i < user_cap; i++) {
+        assert(OS_Internal_EventDestroy(user_evs[i]) == OS_OK);
+    }
+
+    /* 3. Reserved driver prefixes prevent User-Mode name squatting before Privileged init */
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexCreate("cyw43_mtx") == (os_handle_t)OS_ERR_PERM);
+    assert(OS_Internal_EventCreate("cyw43_ev")  == (os_handle_t)OS_ERR_PERM);
+    assert(OS_Internal_MutexCreate("ssh_crypto_mtx") == (os_handle_t)OS_ERR_PERM);
+    assert(OS_Internal_QueueCreate("lwip_mbox", 4U, 4U) == (os_handle_t)OS_ERR_PERM);
+    assert(OS_Internal_SemCreate("kern_lock", 0U, 1U) == (os_handle_t)OS_ERR_PERM);
+
+    /* OS_IPC_FLAG_KERNEL_ONLY: Privileged-created objects are untouchable by User (even Admin!),
+     * while FromISR with User currentTCB MUST succeed! */
+    currentTCB = &tPriv; tPriv.state = OS_TASK_STATE_RUNNING;
+    os_handle_t p_sem = OS_Internal_SemCreate("cyw43_sem", 1U, 4U);
+    os_handle_t p_mtx = OS_Internal_MutexCreate("cyw43_mtx");
+    os_handle_t p_q   = OS_Internal_QueueCreate("lwip_mbox", sizeof(uint32_t), 4U);
+    os_handle_t p_ev  = OS_Internal_EventCreate("cyw43_ev");
+    assert(p_sem > 0 && p_mtx > 0 && p_q > 0 && p_ev > 0);
+
+    /* Explicitly shared kernel object IS accessible by User */
+    os_handle_t sh_sem = OS_Kernel_SemCreateShared("shared_sem", 1U, 2U);
+    assert(sh_sem > 0);
+
+    currentTCB = &tAdm; tAdm.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_IpcFind("cyw43_sem") == (os_handle_t)OS_ERR_PERM);
+    assert(OS_Internal_IpcFind("cyw43_mtx") == (os_handle_t)OS_ERR_PERM);
+    assert(OS_Internal_IpcFind("lwip_mbox") == (os_handle_t)OS_ERR_PERM);
+    assert(OS_Internal_IpcFind("cyw43_ev")  == (os_handle_t)OS_ERR_PERM);
+    assert(OS_Internal_IpcFind("shared_sem") == sh_sem);
+
+    /* Even with the exact numeric handle, every operation returns OS_ERR_PERM */
+    uint32_t tmp_sz = 0U, tmp_cnt = 0U, tmp_spc = 0U, tmp_v = 42U;
+    assert(OS_Internal_SemWait(p_sem, OS_NO_WAIT, NULL) == OS_ERR_PERM);
+    assert(OS_Internal_SemPost(p_sem) == OS_ERR_PERM);
+    assert(OS_Internal_SemDestroy(p_sem) == OS_ERR_PERM);
+    assert(OS_Internal_MutexLock(p_mtx, OS_NO_WAIT, NULL) == OS_ERR_PERM);
+    assert(OS_Internal_MutexUnlock(p_mtx) == OS_ERR_PERM);
+    assert(OS_Internal_MutexDestroy(p_mtx) == OS_ERR_PERM);
+    assert(OS_Internal_QueueGetItemSize(p_q, &tmp_sz) == OS_ERR_PERM);
+    assert(OS_Internal_QueueGetStats(p_q, &tmp_cnt, &tmp_spc) == OS_ERR_PERM);
+    assert(OS_Internal_QueueSend(p_q, &tmp_v, OS_NO_WAIT, NULL) == OS_ERR_PERM);
+    assert(OS_Internal_QueueRecv(p_q, &tmp_v, OS_NO_WAIT, NULL) == OS_ERR_PERM);
+    assert(OS_Internal_QueueDestroy(p_q) == OS_ERR_PERM);
+    assert(OS_Internal_EventSet(p_ev, 0x1U) == OS_ERR_PERM);
+    assert(OS_Internal_EventClear(p_ev, 0x1U) == OS_ERR_PERM);
+    assert(OS_Internal_EventWait(p_ev, 0x1U, OS_EVENT_WAIT_ANY, NULL, OS_NO_WAIT, NULL) == OS_ERR_PERM);
+    assert(OS_Internal_EventDestroy(p_ev) == OS_ERR_PERM);
+
+    /* OS_Ipc_GetInfo masks KERNEL_ONLY handles to 0 for User/Admin, keeps non-zero for Privileged */
+    os_ipc_info_t info;
+    bool saw_masked = false, saw_shared = false;
+    for (uint32_t i = 0U; i < 32U; i++) {
+        if (OS_Ipc_GetInfo(i, &info) != OS_OK) break;
+        if (strcmp(info.name, "cyw43_mtx") == 0) {
+            assert(info.handle == 0);
+            saw_masked = true;
+        }
+        if (strcmp(info.name, "shared_sem") == 0) {
+            assert(info.handle == sh_sem);
+            saw_shared = true;
+        }
+    }
+    assert(saw_masked && saw_shared);
+
+    currentTCB = &tPriv; tPriv.state = OS_TASK_STATE_RUNNING;
+    bool saw_priv_real = false;
+    for (uint32_t i = 0U; i < 32U; i++) {
+        if (OS_Ipc_GetInfo(i, &info) != OS_OK) break;
+        if (strcmp(info.name, "cyw43_mtx") == 0) {
+            assert(info.handle == p_mtx);
+            saw_priv_real = true;
+        }
+    }
+    assert(saw_priv_real);
+
+    /* FromISR while currentTCB is an Unprivileged User task MUST succeed on KERNEL_ONLY objects! */
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    assert(OS_SemPostFromISR(p_sem) == OS_OK);
+    assert(OS_QueueSendFromISR(p_q, &tmp_v) == OS_OK);
+    assert(OS_EventSetFromISR(p_ev, 0x1U) == OS_OK);
+
+    /* Cleanup Privileged objects */
+    currentTCB = &tPriv; tPriv.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemDestroy(p_sem) == OS_OK);
+    assert(OS_Internal_MutexDestroy(p_mtx) == OS_OK);
+    assert(OS_Internal_QueueDestroy(p_q) == OS_OK);
+    assert(OS_Internal_EventDestroy(p_ev) == OS_OK);
+    assert(OS_Internal_SemDestroy(sh_sem) == OS_OK);
+
+    /* 4. Reclaim on OS_Internal_TaskExit + OS_IPC_FLAG_ORPHANED name reuse + auto-destroy */
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    os_handle_t r_sem  = OS_Internal_SemCreate("r_sem", 0U, 2U);
+    os_handle_t r_q    = OS_Internal_QueueCreate("r_q", sizeof(uint32_t), 2U);
+    os_handle_t r_ev   = OS_Internal_EventCreate("r_ev");
+    os_handle_t r_mfree = OS_Internal_MutexCreate("r_mfree");
+    os_handle_t r_mbusy = OS_Internal_MutexCreate("r_mbusy");
+    assert(r_sem > 0 && r_q > 0 && r_ev > 0 && r_mfree > 0 && r_mbusy > 0);
+
+    /* User B blocks on r_sem; User C holds r_mbusy */
+    currentTCB = &tB; tB.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemWait(r_sem, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
+    currentTCB = &tC; tC.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexLock(r_mbusy, OS_NO_WAIT, NULL) == OS_OK);
+
+    /* User A exits -> reclaims r_sem, r_q, r_ev, r_mfree; orphans r_mbusy and frees its name! */
+    currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_TaskExit() == OS_OK);
+    assert(tA.ipc_owned_count == 0U);
+    assert(tB.state == OS_TASK_STATE_READY && tB.wait_result == OS_ERR_DESTROYED);
+
+    currentTCB = &tC; tC.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_SemPost(r_sem) == OS_ERR_INVALID_HANDLE);
+    assert(OS_Internal_QueueSend(r_q, &tmp_v, OS_NO_WAIT, NULL) == OS_ERR_INVALID_HANDLE);
+    assert(OS_Internal_EventSet(r_ev, 1U) == OS_ERR_INVALID_HANDLE);
+    assert(OS_Internal_MutexLock(r_mfree, OS_NO_WAIT, NULL) == OS_ERR_INVALID_HANDLE);
+
+    /* Name "r_mbusy" is immediately reusable even while C still holds the orphaned mutex! */
+    os_handle_t new_named = OS_Internal_MutexCreate("r_mbusy");
+    assert(new_named > 0 && new_named != r_mbusy);
+    assert(OS_Internal_MutexDestroy(new_named) == OS_OK);
+
+    /* Once C unlocks orphaned r_mbusy, it auto-destroys immediately */
+    assert(OS_Internal_MutexUnlock(r_mbusy) == OS_OK);
+    assert(OS_Internal_MutexLock(r_mbusy, OS_NO_WAIT, NULL) == OS_ERR_INVALID_HANDLE);
+
+    /* 5. Robust Mutex OS_ERR_OWNER_DEAD: both WITH waiter and WITHOUT waiter */
+    os_handle_t m_with_waiter = OS_Kernel_MutexCreateShared("m_dead_w");
+    os_handle_t m_no_waiter   = OS_Kernel_MutexCreateShared("m_dead_nw");
+    assert(m_with_waiter > 0 && m_no_waiter > 0);
+
+    currentTCB = &tC; tC.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexLock(m_with_waiter, OS_NO_WAIT, NULL) == OS_OK);
+    assert(OS_Internal_MutexLock(m_no_waiter, OS_NO_WAIT, NULL) == OS_OK);
+
+    currentTCB = &tB; tB.state = OS_TASK_STATE_RUNNING;
+    uint32_t retB = 0U;
+    assert(OS_Internal_MutexLock(m_with_waiter, OS_WAIT_FOREVER, &retB) == OS_INTERNAL_BLOCKED);
+
+    /* Simulate fault of owner tC (from_fault = true) */
+    OS_Sync_ReleaseAllOwnedMutexes(&tC, true);
+
+    /* Case A (with waiter): tB wakes with OS_ERR_OWNER_DEAD AND owns m_with_waiter */
+    assert(tB.state == OS_TASK_STATE_READY);
+    assert((os_status_t)retB == OS_ERR_OWNER_DEAD);
+    currentTCB = &tB; tB.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_MutexUnlock(m_with_waiter) == OS_OK);
+    /* Subsequent lock returns normal OS_OK */
+    assert(OS_Internal_MutexLock(m_with_waiter, OS_NO_WAIT, NULL) == OS_OK);
+    assert(OS_Internal_MutexUnlock(m_with_waiter) == OS_OK);
+
+    /* Case B (without waiter): OS_IPC_FLAG_OWNER_DEAD persisted -> first MutexLock gets OS_ERR_OWNER_DEAD
+     * AND acquires ownership; second lock after unlock gets OS_OK! */
+    assert(OS_Internal_MutexLock(m_no_waiter, OS_NO_WAIT, NULL) == OS_ERR_OWNER_DEAD);
+    assert(OS_Internal_MutexUnlock(m_no_waiter) == OS_OK);
+    assert(OS_Internal_MutexLock(m_no_waiter, OS_NO_WAIT, NULL) == OS_OK);
+    assert(OS_Internal_MutexUnlock(m_no_waiter) == OS_OK);
+
+    assert_ready_invariants();
+    printf("[PASS] test_phase4_acl_quotas_reserve_reclaim_and_owner_dead\n");
+}
+
 int main(void) {
     test_handles_registry_and_permissions();
     test_sleep_list_middle_removal_and_ret_slot();
@@ -879,6 +1105,7 @@ int main(void) {
     test_event_flags_broadcast_clear_timeout_destroy();
     test_pendsv_preemption_semantics();
     test_syscall_ipc_dispatch_and_blocking_out();
+    test_phase4_acl_quotas_reserve_reclaim_and_owner_dead();
 #ifdef MAGENTA_TEST_SYS_ARCH
     test_lwip_sys_arch_host();
     test_wifi_reconnect_fsm_host();

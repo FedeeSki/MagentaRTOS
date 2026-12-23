@@ -47,6 +47,17 @@ typedef int32_t  os_handle_t;
 #endif
 #define OS_IPC_NAME_MAX            16U
 
+/* Per-task IPC quota & privileged pool reserve (Phase 4 anti-DoS) */
+#define OS_IPC_DEFAULT_USER_QUOTA  4U
+#define OS_IPC_QUOTA_UNLIMITED     0xFFU
+#define OS_IPC_PRIV_RESERVE        4U
+
+/* IPC internal object flags */
+#define OS_IPC_FLAG_NONE           0x00U
+#define OS_IPC_FLAG_KERNEL_ONLY    (1U << 0)
+#define OS_IPC_FLAG_ORPHANED       (1U << 1)
+#define OS_IPC_FLAG_OWNER_DEAD     (1U << 2)
+
 /* Opaque handle layout: [0 | type:3 (bits 28..30) | gen:20 (bits 8..27) | idx:8 (bits 0..7)] */
 #define OS_HANDLE_INVALID          ((os_handle_t)-1)
 #define OS_HANDLE_TYPE_SHIFT       28U
@@ -88,6 +99,62 @@ typedef int32_t  os_handle_t;
 #define OS_TASK_FLAG_FPU_ACTIVE    (1U << 1)
 #define OS_TASK_FLAG_STATIC        (1U << 2)
 #define OS_TASK_FLAG_SYS_ADMIN     (1U << 3)
+#define OS_TASK_FLAG_RESTARTABLE   (1U << 4)
+
+/* Task Capability Bitmask (uint32_t, single source of truth for syscall authorization) */
+#define OS_CAP_NONE                0x00000000UL
+#define OS_CAP_IPC_CREATE          (1UL << 0)
+#define OS_CAP_IPC_LOOKUP          (1UL << 1)
+#define OS_CAP_IPC_ADMIN           (1UL << 2)
+#define OS_CAP_GPIO                (1UL << 3)
+#define OS_CAP_NET_INFO            (1UL << 4)
+#define OS_CAP_REBOOT              (1UL << 5)
+#define OS_CAP_FAULT_VIEW          (1UL << 6)
+
+#define OS_CAP_DEFAULT_USER        (OS_CAP_IPC_CREATE | OS_CAP_IPC_LOOKUP | OS_CAP_GPIO)
+#define OS_CAP_SYS_ADMIN_SET       (OS_CAP_REBOOT | OS_CAP_NET_INFO | OS_CAP_FAULT_VIEW | OS_CAP_IPC_ADMIN)
+#define OS_CAP_ALL                 0xFFFFFFFFUL
+
+#define OS_GPIO_DEFAULT_USER_MASK  ((1UL << 14) | (1UL << 15))
+#define OS_TASK_DEFAULT_MAX_RESTARTS 3U
+#define OS_TASK_RESTART_WINDOW_MS    10000ULL
+
+/* Per-task MPU PMSAv8 domain configuration (hardware regions 2..5) */
+#define OS_MPU_MAX_TASK_REGIONS      4U
+#define OS_MPU_MAX_USER_DOMAIN_BYTES 4096U
+
+#define OS_MPU_ATTR_NONE             0U
+#define OS_MPU_ATTR_USER_RW_DATA     1U /* Priv: RW, User: RW, XN, MAIR Attr0 (Normal) */
+/* Priv: RO, User: RO, XN, MAIR Attr0 (Normal).
+ * Contract: programmed as MPU_RBAR_AP_PRO_URO (RO even for Privileged while this task's MPU
+ * map is active). Populate private RO domains before OS_Start() or share with a RW+SHARED
+ * producer; kernel code must never write a USER_RO_DATA domain while the reader is active. */
+#define OS_MPU_ATTR_USER_RO_DATA     2U
+#define OS_MPU_ATTR_USER_DEVICE_MMIO 3U /* Priv: RW, User: RW, XN, MAIR Attr1 (Device) */
+
+#define OS_MPU_REG_FLAG_VALID        (1U << 0)
+#define OS_MPU_REG_FLAG_SHARED       (1U << 1)
+
+typedef struct {
+    uintptr_t base;
+    uint32_t  size;
+    uint8_t   attr;
+    uint8_t   flags;
+    uint8_t   reserved[2];
+} os_mpu_region_t;
+
+#ifndef MAGENTA_HOST_TEST
+#define OS_USER_DOMAIN_ATTR __attribute__((section(".magenta_user_domains"), aligned(32)))
+#define OS_KERNEL_SECRET    __attribute__((section(".magenta_kernel_secrets"), aligned(32), used))
+#else
+#define OS_USER_DOMAIN_ATTR __attribute__((aligned(32)))
+#define OS_KERNEL_SECRET    __attribute__((aligned(32)))
+#endif
+
+#define OS_USER_DOMAIN_DEFINE(name, bytes) \
+    _Static_assert(((bytes) >= 32U) && (((bytes) % 32U) == 0U) && ((bytes) <= OS_MPU_MAX_USER_DOMAIN_BYTES), \
+                   "OS_USER_DOMAIN_DEFINE size must be a 32-byte multiple in [32, 4096]"); \
+    static uint8_t name[(bytes)] OS_USER_DOMAIN_ATTR
 
 /* Console channels (0 = USB CDC always present; 1 = SSH PTY when MAGENTA_NET_ENABLED) */
 #define OS_CONSOLE_CH_USB          0U
@@ -124,6 +191,11 @@ typedef enum {
 #define OS_FAULT_BUSFAULT          3U
 #define OS_FAULT_USAGEFAULT        4U
 #define OS_FAULT_STACK_CORRUPT     5U
+#define OS_FAULT_DEBUGMON          6U
+#define OS_FAULT_SECUREFAULT       7U
+
+/* Live Fault Ring capacity for contained User-Mode faults */
+#define OS_FAULT_RING_SIZE         8U
 
 /* Internal kernel-only status returned when a syscall has blocked the caller */
 #define OS_INTERNAL_BLOCKED        1
@@ -142,7 +214,13 @@ typedef enum {
     OS_ERR_DESTROYED = -10,
     OS_ERR_NO_MEM = -11,
     OS_ERR_EXISTS = -12,
-    OS_ERR_DEADLOCK = -13
+    OS_ERR_DEADLOCK = -13,
+    /*
+     * Returned by OS_MutexLock when the previous owner terminated due to a fault.
+     * IMPORTANT: The caller NOW OWNS the mutex (POSIX robust mutex semantics),
+     * must validate/recover shared state, and MUST call OS_MutexUnlock().
+     */
+    OS_ERR_OWNER_DEAD = -14
 } os_status_t;
 
 /* Forward declarations */
@@ -194,6 +272,24 @@ typedef struct os_tcb {
     uint32_t         wait_mask;        /* Event wait bitmask */
     uint32_t         wait_options;     /* Event wait options (OS_EVENT_WAIT_*) */
     os_status_t      wait_result;      /* Final status delivered by OS_Kernel_WakeTask */
+
+    /* --- Phase 4: Capabilities, IPC Quotas & Restart Policy --- */
+    uint32_t         caps;             /* Single source of truth for syscall permissions */
+    uint32_t         allowed_gpio_mask;/* Per-task GPIO pin allowlist (bits 0..31) */
+    uint8_t          ipc_quota;        /* Max concurrent IPC objects owned (0xFF = unlimited) */
+    uint8_t          ipc_owned_count;  /* Currently owned IPC objects */
+    uint8_t          max_restarts;     /* Max faults in restart window before quarantine */
+    uint8_t          crash_burst_count;/* Faults within current OS_TASK_RESTART_WINDOW_MS */
+    uint16_t         fault_total;      /* Cumulative lifetime fault count (diagnostics) */
+    uint16_t         reserved_p4;
+    os_tick_t        last_fault_tick;  /* Timestamp of last contained fault */
+    void            (*entry_func)(void); /* Saved entry point for RESTARTABLE recovery */
+    uintptr_t        entry_arg;        /* Saved R0 entry argument for RESTARTABLE recovery */
+
+    /* --- Phase 4: Per-Task MPU PMSAv8 Regions (hardware regions 2..5) --- */
+    os_mpu_region_t  mpu_regions[OS_MPU_MAX_TASK_REGIONS];
+    uint8_t          mpu_region_count;
+    uint8_t          reserved_mpu[3];
 } os_tcb_t;
 
 /* User-space DTO for SYSCALL_GET_TASK_INFO / SYSCALL_GET_SELF_INFO (no kernel pointers!) */
@@ -208,6 +304,21 @@ typedef struct {
     uint32_t      stack_hwm_bytes;     /* Peak stack usage measured from watermark */
     uint64_t      cpu_time_us;
 } os_task_info_t;
+
+/* User-space DTO for SYSCALL_GET_TASK_CAPS (shell `caps` command) */
+typedef struct {
+    uint32_t task_id;
+    char     name[OS_TASK_NAME_MAX];
+    uint32_t caps;
+    uint32_t allowed_gpio_mask;
+    uint8_t  flags;
+    uint8_t  ipc_owned_count;
+    uint8_t  ipc_quota;
+    uint8_t  mpu_region_count;
+    uint16_t fault_total;
+    uint8_t  crash_burst_count;
+    uint8_t  max_restarts;
+} os_task_caps_info_t;
 
 /* User-space DTO for SYSCALL_GET_MEM_INFO */
 typedef struct {
@@ -292,7 +403,10 @@ typedef struct {
     uint32_t task_id;
     char     task_name[OS_TASK_NAME_MAX];
     uint8_t  frame_valid;
-    uint8_t  reserved[3];
+    uint8_t  contained;                /* 1 = User Fault contained live (no reboot), 0 = Fatal reboot */
+    uint8_t  restarted;                /* 1 = RESTARTABLE task restarted, 0 = Terminated/Quarantined */
+    uint8_t  reserved;
+    uint32_t contain_us;               /* Measured containment latency in microseconds */
 } os_fault_record_t;
 
 #endif /* OS_TYPES_H */

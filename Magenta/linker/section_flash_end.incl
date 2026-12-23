@@ -1,0 +1,18 @@
+/* Partition Flash XIP into User-readable code/rodata [XIP_BASE, __magenta_user_flash_end__)
+ * and Privileged-only kernel secrets [.magenta_kernel_secrets] placed strictly AFTER
+ * __magenta_user_flash_end__ and BEFORE Pico SDK embedded_end_block & __flash_binary_end. */
+SECTIONS
+{
+    .flash_end : ALIGN(32) {
+        . = ALIGN(32);
+        PROVIDE(__magenta_user_flash_end__ = .);
+        __magenta_kernel_secrets_start__ = .;
+        FILL(0x00)
+        KEEP(*(.magenta_kernel_secrets))
+        KEEP(*(.magenta_kernel_secrets.*))
+        . = ALIGN(32);
+        __magenta_kernel_secrets_end__ = .;
+        KEEP(*(.embedded_end_block*))
+        PROVIDE(__flash_binary_end = .);
+    } > TEXT_STORE =0xaa
+}

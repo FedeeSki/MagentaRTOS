@@ -41,6 +41,8 @@ static const char *fault_name(uint32_t ft) {
         case OS_FAULT_BUSFAULT:      return "BusFault";
         case OS_FAULT_USAGEFAULT:    return "UsageFault";
         case OS_FAULT_STACK_CORRUPT: return "StackCorrupt";
+        case OS_FAULT_DEBUGMON:      return "DebugMon";
+        case OS_FAULT_SECUREFAULT:   return "SecureFault";
         default:                     return "None";
     }
 }
@@ -71,14 +73,15 @@ static void cmd_help(void) {
     OS_SafePrintf("MagentaRTOS Shell (User Mode / ARMv8-M)\r\n");
     OS_SafePrintf("  help     - Show this help\r\n");
     OS_SafePrintf("  ps       - List tasks, priority, CPU(us), stack HWM\r\n");
+    OS_SafePrintf("  caps     - List per-task capabilities, IPC quotas, MPU regions & faults\r\n");
     OS_SafePrintf("  ipc      - List active kernel IPC objects (sem/mutex/queue/event)\r\n");
     OS_SafePrintf("  net      - Show Wi-Fi CYW43, IPv4, IRQ FromISR & SSH status\r\n");
     OS_SafePrintf("  uptime   - Show 64-bit tick uptime & HW timer drift\r\n");
     OS_SafePrintf("  mem      - Show Flash/SRAM usage & console stats\r\n");
-    OS_SafePrintf("  faults   - Show last captured fault record\r\n");
-    OS_SafePrintf("  reboot   - Reboot Pico 2 (requires SYS_ADMIN)\r\n");
+    OS_SafePrintf("  faults   - Show live contained Fault Ring & pre-reboot fault record\r\n");
+    OS_SafePrintf("  reboot   - Reboot Pico 2 (requires OS_CAP_REBOOT)\r\n");
     OS_SafePrintf("  exit     - Close active SSH session (no-op on USB)\r\n");
-    OS_SafePrintf("  villain <timer|resets|gpio|stkof|stkedge|spbad|syscall|ipc_sp>\r\n");
+    OS_SafePrintf("  villain <timer|resets|gpio|stkof|stkedge|spbad|bkpt|syscall|ipc_sp>\r\n");
 }
 
 /* Distinct internal sentinel for `exit` command (never collides with non-zero error codes) */
@@ -292,28 +295,93 @@ static void cmd_mem(void) {
     OS_SafePrintf("TX dropped   : %lu bytes\r\n", (unsigned long)mem.console_tx_dropped);
 }
 
+static void cmd_caps(void) {
+    os_task_caps_info_t ci;
+    OS_SafePrintf("ID NAME         FLG  CAPS       GPIO_MSK   IPC   MPU FLT RST\r\n");
+    OS_SafePrintf("-- ------------ ---- ---------- ---------- ----- --- --- ---\r\n");
+
+    for (uint32_t i = 0U; i < 32U; i++) {
+        os_status_t st = OS_GetTaskCaps(i, &ci);
+        if (st == OS_ERR_PERM) {
+            OS_SafePrintf("caps: permission denied (requires OS_CAP_FAULT_VIEW)\r\n");
+            return;
+        }
+        if (st != OS_OK) {
+            break;
+        }
+        char flg[5];
+        flg[0] = (ci.flags & OS_TASK_FLAG_PRIVILEGED)  ? 'P' : 'U';
+        flg[1] = (ci.flags & OS_TASK_FLAG_SYS_ADMIN)   ? 'A' : '-';
+        flg[2] = (ci.flags & OS_TASK_FLAG_RESTARTABLE) ? 'R' : '-';
+        flg[3] = (ci.flags & OS_TASK_FLAG_FPU_ACTIVE)  ? 'F' : '-';
+        flg[4] = '\0';
+
+        if (ci.ipc_quota == OS_IPC_QUOTA_UNLIMITED) {
+            OS_SafePrintf("%2lu %-12s %s 0x%08lX 0x%08lX %2u/*   %u  %3u %u/%u\r\n",
+                          (unsigned long)ci.task_id, ci.name, flg,
+                          (unsigned long)ci.caps, (unsigned long)ci.allowed_gpio_mask,
+                          (unsigned)ci.ipc_owned_count, (unsigned)ci.mpu_region_count,
+                          (unsigned)ci.fault_total, (unsigned)ci.crash_burst_count,
+                          (unsigned)ci.max_restarts);
+        } else {
+            OS_SafePrintf("%2lu %-12s %s 0x%08lX 0x%08lX %2u/%-2u  %u  %3u %u/%u\r\n",
+                          (unsigned long)ci.task_id, ci.name, flg,
+                          (unsigned long)ci.caps, (unsigned long)ci.allowed_gpio_mask,
+                          (unsigned)ci.ipc_owned_count, (unsigned)ci.ipc_quota,
+                          (unsigned)ci.mpu_region_count, (unsigned)ci.fault_total,
+                          (unsigned)ci.crash_burst_count, (unsigned)ci.max_restarts);
+        }
+    }
+}
+
 static void cmd_faults(void) {
     os_fault_record_t rec;
-    os_status_t st = OS_GetLastFault(&rec);
-    if (st != OS_OK) {
-        OS_SafePrintf("No fault recorded since power-on.\r\n");
-        return;
+    uint32_t live_cnt = 0U;
+
+    for (uint32_t i = 0U; i < OS_FAULT_RING_SIZE; i++) {
+        os_status_t st = OS_GetFaultRing(i, &rec);
+        if (st == OS_ERR_PERM) {
+            OS_SafePrintf("faults: permission denied (requires OS_CAP_FAULT_VIEW)\r\n");
+            return;
+        }
+        if (st != OS_OK) {
+            break;
+        }
+        if (live_cnt == 0U) {
+            OS_SafePrintf("Live Contained Fault Ring (newest first):\r\n");
+        }
+        live_cnt++;
+        OS_SafePrintf("  [#%lu] %-12s Task=%-12s(id=%lu) CFSR=0x%08lX PC=0x%08lX %s (%lu us)\r\n",
+                      (unsigned long)i,
+                      fault_name(rec.fault_type),
+                      rec.task_name[0] ? rec.task_name : "?",
+                      (unsigned long)rec.task_id,
+                      (unsigned long)rec.cfsr,
+                      (unsigned long)rec.pc,
+                      rec.restarted ? "RESTARTED" : "QUARANTINED",
+                      (unsigned long)rec.contain_us);
     }
-    OS_SafePrintf("Last Fault: %s | Task: %s (id=%lu)\r\n",
-                  fault_name(rec.fault_type),
-                  rec.task_name[0] ? rec.task_name : "?",
-                  (unsigned long)rec.task_id);
-    OS_SafePrintf("  CFSR=0x%08lX HFSR=0x%08lX MMFAR=0x%08lX BFAR=0x%08lX\r\n",
-                  (unsigned long)rec.cfsr,
-                  (unsigned long)rec.hfsr,
-                  (unsigned long)rec.mmfar,
-                  (unsigned long)rec.bfar);
-    OS_SafePrintf("  EXC_RET=0x%08lX FRAME=0x%08lX valid=%u PC=0x%08lX LR=0x%08lX\r\n",
-                  (unsigned long)rec.exc_return,
-                  (unsigned long)rec.frame_ptr,
-                  (unsigned)rec.frame_valid,
-                  (unsigned long)rec.pc,
-                  (unsigned long)rec.lr);
+
+    os_status_t st = OS_GetLastFault(&rec);
+    if (st == OS_OK) {
+        OS_SafePrintf("Pre-Reboot Fatal Fault: %s | Task: %s (id=%lu)\r\n",
+                      fault_name(rec.fault_type),
+                      rec.task_name[0] ? rec.task_name : "?",
+                      (unsigned long)rec.task_id);
+        OS_SafePrintf("  CFSR=0x%08lX HFSR=0x%08lX MMFAR=0x%08lX BFAR=0x%08lX\r\n",
+                      (unsigned long)rec.cfsr,
+                      (unsigned long)rec.hfsr,
+                      (unsigned long)rec.mmfar,
+                      (unsigned long)rec.bfar);
+        OS_SafePrintf("  EXC_RET=0x%08lX FRAME=0x%08lX valid=%u PC=0x%08lX LR=0x%08lX\r\n",
+                      (unsigned long)rec.exc_return,
+                      (unsigned long)rec.frame_ptr,
+                      (unsigned)rec.frame_valid,
+                      (unsigned long)rec.pc,
+                      (unsigned long)rec.lr);
+    } else if (live_cnt == 0U) {
+        OS_SafePrintf("No fault recorded since power-on.\r\n");
+    }
 }
 
 #ifndef MAGENTA_HOST_TEST
@@ -447,7 +515,7 @@ static void cmd_villain(const char *arg, uintptr_t self_stack_base) {
         OS_SafePrintf("[VILLAIN] stkedge result: %s\r\n",
                       ok ? "PASS (all R4-R11 & S16-S31 preserved)" : "FAIL (register mismatch!)");
     } else if (sh_streq(arg, "spbad")) {
-        OS_SafePrintf("[VILLAIN] Setting SP=0x30000000 (unmapped) + SVC (expect clean watchdog reboot)...\r\n");
+        OS_SafePrintf("[VILLAIN] Setting SP=0x30000000 (unmapped) + SVC (expect User Fault Containment)...\r\n");
         OS_Delay(30U);
         __asm volatile (
             "ldr r0, =0x30000000\n\t"
@@ -455,6 +523,11 @@ static void cmd_villain(const char *arg, uintptr_t self_stack_base) {
             "svc #0\n\t"
             ::: "r0", "memory"
         );
+    } else if (sh_streq(arg, "bkpt")) {
+        OS_SafePrintf("[VILLAIN] Executing BKPT #0 (expect DebugMonitor User Fault Containment)...\r\n");
+        OS_Delay(30U);
+        __asm volatile ("bkpt #0" ::: "memory");
+        OS_SafePrintf("[FAIL] BKPT did NOT trigger DebugMonitor!\r\n");
     } else if (sh_streq(arg, "syscall")) {
         int32_t r1 = OS_ConsoleWrite(NULL, 16U, 0U);
         int32_t r2 = OS_ConsoleWrite((const char *)0xFFFFFFF0UL, 32U, 0U);
@@ -492,7 +565,7 @@ static void cmd_villain(const char *arg, uintptr_t self_stack_base) {
         OS_SafePrintf("[VILLAIN] ipc_sp checks: %s (q_recv=%d ev_wait=%d)\r\n",
                       ok ? "PASS" : "FAIL", (int)r_q, (int)r_ev);
     } else {
-        OS_SafePrintf("Usage: villain <timer|resets|gpio|stkof|stkedge|spbad|syscall|ipc_sp>\r\n");
+        OS_SafePrintf("Usage: villain <timer|resets|gpio|stkof|stkedge|spbad|bkpt|syscall|ipc_sp>\r\n");
     }
 }
 #else
@@ -511,6 +584,9 @@ static int32_t shell_execute(const char *line, uintptr_t self_stack_base) {
         return 0;
     } else if (sh_streq(line, "ps")) {
         cmd_ps();
+        return 0;
+    } else if (sh_streq(line, "caps")) {
+        cmd_caps();
         return 0;
     } else if (sh_streq(line, "ipc")) {
         cmd_ipc();
@@ -549,7 +625,7 @@ static int32_t shell_execute(const char *line, uintptr_t self_stack_base) {
 
 static void shell_print_banner(void) {
     OS_SafePrintf("\r\n========================================\r\n");
-    OS_SafePrintf("  MagentaRTOS v3.0-phase3 (RP2350 M33)\r\n");
+    OS_SafePrintf("  MagentaRTOS v4.0-phase4 (RP2350 M33)\r\n");
     OS_SafePrintf("  Type 'help' for available commands.\r\n");
     OS_SafePrintf("========================================\r\n");
 }

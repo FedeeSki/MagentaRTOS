@@ -1,6 +1,15 @@
 #include "ssh_server.h"
 #include <string.h>
 
+#ifdef MAGENTA_HOST_TEST
+static ssh_host_cov_t g_ssh_host_cov;
+#define SSH_COV_INC(field) do { g_ssh_host_cov.field++; } while (0)
+void ssh_host_cov_reset(void) { memset(&g_ssh_host_cov, 0, sizeof(g_ssh_host_cov)); }
+void ssh_host_cov_get(ssh_host_cov_t *out) { if (out != NULL) *out = g_ssh_host_cov; }
+#else
+#define SSH_COV_INC(field) do { (void)0; } while (0)
+#endif
+
 /* SSHv2 Message Numbers (RFC 4250 - 4254) */
 #define SSH_MSG_DISCONNECT                1U
 #define SSH_MSG_IGNORE                    2U
@@ -698,6 +707,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         res = SSH_SRV_ERR_IO;
         goto cleanup;
     }
+    SSH_COV_INC(banner_rx);
     res = recv_banner(io, work->v_c, &work->v_c_len, login_deadline);
     if (res != SSH_SRV_OK) {
         goto cleanup;
@@ -724,6 +734,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
         }
+        SSH_COV_INC(kexinit_rx);
         memcpy(work->i_c, pl, pl_len);
         work->i_c_len = pl_len;
         if (!parse_peer_kexinit(work->i_c, work->i_c_len, &drop_guessed)) {
@@ -751,6 +762,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
         }
+        SSH_COV_INC(kex_ecdh_rx);
         ssh_rd_t rd;
         rd_init(&rd, pl + 1U, pl_len - 1U);
         const uint8_t *qc_ptr = NULL;
@@ -859,6 +871,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         if (pl[0] == SSH_MSG_IGNORE || pl[0] == SSH_MSG_DEBUG) continue;
         if (pl[0] == SSH_MSG_DISCONNECT) { res = SSH_SRV_OK; goto cleanup; }
         if (pl[0] == SSH_MSG_KEXINIT) {
+            SSH_COV_INC(rekey_rx);
             ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "Rekey unsupported");
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
@@ -868,6 +881,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
         }
+        SSH_COV_INC(service_req_rx);
         ssh_rd_t rd;
         rd_init(&rd, pl + 1U, pl_len - 1U);
         const uint8_t *svc = NULL;
@@ -899,6 +913,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         if (pl[0] == SSH_MSG_IGNORE || pl[0] == SSH_MSG_DEBUG) continue;
         if (pl[0] == SSH_MSG_DISCONNECT) { res = SSH_SRV_OK; goto cleanup; }
         if (pl[0] == SSH_MSG_KEXINIT) {
+            SSH_COV_INC(rekey_rx);
             ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "Rekey unsupported");
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
@@ -908,6 +923,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
         }
+        SSH_COV_INC(userauth_rx);
 
         ssh_rd_t rd;
         rd_init(&rd, pl + 1U, pl_len - 1U);
@@ -1166,11 +1182,13 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
             goto cleanup;
         }
         if (msg == SSH_MSG_KEXINIT) {
+            SSH_COV_INC(rekey_rx);
             ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "Rekey unsupported");
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
         }
         if (msg == SSH_MSG_GLOBAL_REQUEST) {
+            SSH_COV_INC(global_req_rx);
             ssh_rd_t rd;
             rd_init(&rd, pl + 1U, pl_len - 1U);
             const uint8_t *rname = NULL;
@@ -1187,6 +1205,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         }
 
         if (msg == SSH_MSG_CHANNEL_OPEN) {
+            SSH_COV_INC(channel_open_rx);
             ssh_rd_t rd;
             rd_init(&rd, pl + 1U, pl_len - 1U);
             const uint8_t *ctype = NULL;
@@ -1230,6 +1249,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         }
 
         if (msg == SSH_MSG_CHANNEL_REQUEST && ch_open) {
+            SSH_COV_INC(channel_req_rx);
             ssh_rd_t rd;
             rd_init(&rd, pl + 1U, pl_len - 1U);
             uint32_t recip = 0U;
@@ -1283,6 +1303,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         }
 
         if (msg == SSH_MSG_CHANNEL_DATA && ch_open) {
+            SSH_COV_INC(channel_data_rx);
             ssh_rd_t rd;
             rd_init(&rd, pl + 1U, pl_len - 1U);
             uint32_t recip = 0U;
@@ -1295,6 +1316,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
             if (recip == 0U && !server_closed && data_len > 0U) {
                 /* RFC 4254 §5.2: data exceeding announced local window is a protocol error */
                 if (data_len > local_window) {
+                    SSH_COV_INC(window_exceeded_rx);
                     ssh_send_disconnect(io, work, SSH_DISCONNECT_PROTOCOL_ERROR, "Window exceeded");
                     res = SSH_SRV_ERR_PROTO;
                     goto cleanup;
@@ -1321,6 +1343,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         }
 
         if (msg == SSH_MSG_CHANNEL_WINDOW_ADJUST && ch_open) {
+            SSH_COV_INC(window_adjust_rx);
             ssh_rd_t rd;
             rd_init(&rd, pl + 1U, pl_len - 1U);
             uint32_t recip = 0U, add = 0U;

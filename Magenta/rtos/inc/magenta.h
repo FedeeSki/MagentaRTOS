@@ -14,5 +14,6 @@
 #include "os_sync.h"
 #include "os_fifo.h"
 #include "os_time.h"
+#include "os_mpu.h"
 
 #endif /* MAGENTA_H */

@@ -1,7 +1,7 @@
 # ADR-0004 — Networking Wi-Fi CYW43439, Port `lwIP NO_SYS=0` e Server SSHv2 (`magenta_sshd`)
 
 - **Data**: 2026-12-22
-- **Stato**: Accettata
+- **Stato**: Accettata (integrata con partizione `.magenta_kernel_secrets`, `OS_IPC_FLAG_KERNEL_ONLY` e abort SSH in [ADR-0005](ADR-0005-mpu-domains-capabilities-and-fault-containment.md))
 - **Autore**: Federico
 - **Dipendenze**: [ADR-0001](ADR-0001-microkernel-architecture.md), [ADR-0002](ADR-0002-o1-scheduler-32-priorities.md), [ADR-0003](ADR-0003-kernel-object-handles-and-ipc.md)
 

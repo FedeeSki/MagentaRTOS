@@ -195,4 +195,25 @@ ssh_client_result_t ssh_loopback_client_exec_window(const ssh_io_t *io,
                                                     int32_t *out_exit_status,
                                                     ssh_session_work_t *work);
 
+#ifdef MAGENTA_HOST_TEST
+/* Server-side parser coverage counters (host tests / fuzzer only; 0 bytes on RP2350) */
+typedef struct {
+    uint32_t banner_rx;
+    uint32_t kexinit_rx;
+    uint32_t kex_ecdh_rx;
+    uint32_t service_req_rx;
+    uint32_t userauth_rx;
+    uint32_t channel_open_rx;
+    uint32_t channel_req_rx;
+    uint32_t channel_data_rx;
+    uint32_t window_adjust_rx;
+    uint32_t global_req_rx;
+    uint32_t rekey_rx;
+    uint32_t window_exceeded_rx;
+} ssh_host_cov_t;
+
+void ssh_host_cov_reset(void);
+void ssh_host_cov_get(ssh_host_cov_t *out);
+#endif
+
 #endif /* MAGENTA_SSH_SERVER_H */

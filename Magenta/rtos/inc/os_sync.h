@@ -58,20 +58,27 @@ uint32_t os_wait_list_count(const os_tcb_t *list);
 /* Shared byte-safe copy helper (prevents unaligned LDRD/STRD on user buffers) */
 void os_ipc_byte_copy(void *dst, const void *src, size_t n);
 
-/* Shared name registry & permission helpers */
-bool OS_Ipc_NameValid(const char *name);
-void os_ipc_copy_name(char dst[OS_IPC_NAME_MAX], const char *src);
-bool os_ipc_name_eq(const char *a, const char *b);
-bool OS_Ipc_NameExistsLocked(const char *name);
-bool OS_Ipc_CallerCanDestroy(const os_tcb_t *caller, uint32_t creator_id);
+/* Shared name registry, capability, quota & permission helpers */
+bool        OS_Ipc_NameValid(const char *name);
+bool        OS_Ipc_NameAllowedForCaller(const char *name, const os_tcb_t *caller);
+void        os_ipc_copy_name(char dst[OS_IPC_NAME_MAX], const char *src);
+bool        os_ipc_name_eq(const char *a, const char *b);
+bool        OS_Ipc_NameExistsLocked(const char *name);
+bool        OS_Ipc_CallerCanAccess(const os_tcb_t *caller, uint8_t ipc_flags);
+bool        OS_Ipc_CallerCanDestroy(const os_tcb_t *caller, uint32_t creator_id, uint8_t ipc_flags);
+os_status_t OS_Ipc_CheckCreateQuotaLocked(const os_tcb_t *caller, uint32_t free_slots, uint32_t reserve);
+void        OS_Ipc_AccountCreateLocked(os_tcb_t *caller);
+void        OS_Ipc_AccountDestroyLocked(os_tcb_t *creator_tcb);
 
 /* --- Kernel IPC Lifecycle & Registry --- */
-void OS_Ipc_Init(void);
+void        OS_Ipc_Init(void);
 os_handle_t OS_Internal_IpcFind(const char *name);
 os_status_t OS_Ipc_GetInfo(uint32_t index, os_ipc_info_t *out_info);
+bool        OS_Ipc_ReclaimTaskObjectsLocked(os_tcb_t *tcb);
 
 /* --- Kernel-Internal Semaphore API (Privileged / Handler Mode) --- */
 os_handle_t OS_Internal_SemCreate(const char *name, uint32_t initial_count, uint32_t max_count);
+os_handle_t OS_Kernel_SemCreateShared(const char *name, uint32_t initial_count, uint32_t max_count);
 os_status_t OS_Internal_SemDestroy(os_handle_t handle);
 int32_t     OS_Internal_SemWait(os_handle_t handle, uint32_t timeout_ms, uint32_t *ret_slot);
 os_status_t OS_Internal_SemPost(os_handle_t handle);
@@ -79,13 +86,15 @@ os_status_t OS_SemPostFromISR(os_handle_t handle);
 
 /* --- Kernel-Internal Mutex API (Privileged / Handler Mode) --- */
 os_handle_t OS_Internal_MutexCreate(const char *name);
+os_handle_t OS_Kernel_MutexCreateShared(const char *name);
 os_status_t OS_Internal_MutexDestroy(os_handle_t handle);
 int32_t     OS_Internal_MutexLock(os_handle_t handle, uint32_t timeout_ms, uint32_t *ret_slot);
 os_status_t OS_Internal_MutexUnlock(os_handle_t handle);
-void        OS_Sync_ReleaseAllOwnedMutexes(os_tcb_t *tcb);
+void        OS_Sync_ReleaseAllOwnedMutexes(os_tcb_t *tcb, bool from_fault);
 
 /* --- Kernel-Internal Event Flags API (Privileged / Handler Mode) --- */
 os_handle_t OS_Internal_EventCreate(const char *name);
+os_handle_t OS_Kernel_EventCreateShared(const char *name);
 os_status_t OS_Internal_EventDestroy(os_handle_t handle);
 os_status_t OS_Internal_EventSet(os_handle_t handle, uint32_t bits);
 os_status_t OS_Internal_EventClear(os_handle_t handle, uint32_t bits);
