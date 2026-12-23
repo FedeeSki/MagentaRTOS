@@ -357,6 +357,12 @@ os_status_t OS_Ipc_GetInfo(uint32_t index, os_ipc_info_t *out_info) {
     OS_ENTER_CRITICAL();
 
     const os_tcb_t *caller = currentTCB;
+    if (caller != NULL &&
+        (caller->flags & OS_TASK_FLAG_PRIVILEGED) == 0U &&
+        (caller->caps & (OS_CAP_IPC_LOOKUP | OS_CAP_IPC_ADMIN)) == 0U) {
+        OS_EXIT_CRITICAL();
+        return OS_ERR_PERM;
+    }
     bool mask_kernel_handles = (caller != NULL &&
                                 (caller->flags & OS_TASK_FLAG_PRIVILEGED) == 0U);
     uint32_t cur = 0U;
@@ -1291,11 +1297,16 @@ int32_t OS_Internal_EventWait(os_handle_t handle, uint32_t wait_mask, uint32_t o
 }
 
 /* =========================================================================
- * Unified IPC Timeout Handler (called inside critical section by OS_Time_Update)
+ * Unified IPC Wait-List Detachment & Timeout Handler
  * ========================================================================= */
 
-void OS_Ipc_OnTaskTimeout(os_tcb_t *tcb) {
-    if (tcb == NULL) {
+/*
+ * Detach a blocked task from whichever IPC wait_list it currently belongs to
+ * (caller MUST hold kernel critical section). Does not alter wait_ret_slot so
+ * OS_Ipc_OnTaskTimeout can immediately invoke OS_Kernel_WakeTask afterward.
+ */
+void OS_Ipc_DetachBlockedTaskLocked(os_tcb_t *tcb) {
+    if (tcb == NULL || tcb->wait_obj_type == OS_WAIT_NONE) {
         return;
     }
 
@@ -1307,7 +1318,6 @@ void OS_Ipc_OnTaskTimeout(os_tcb_t *tcb) {
             if (widx < OS_MAX_SEMS && g_sems[widx].in_use) {
                 (void)os_wait_list_remove_specific(&g_sems[widx].wait_list, tcb);
             }
-            OS_Kernel_WakeTask(tcb, OS_ERR_TIMEOUT);
             break;
 
         case OS_WAIT_MUTEX: {
@@ -1317,8 +1327,6 @@ void OS_Ipc_OnTaskTimeout(os_tcb_t *tcb) {
                 (void)os_wait_list_remove_specific(&m->wait_list, tcb);
                 owner = m->owner;
             }
-            OS_Kernel_WakeTask(tcb, OS_ERR_TIMEOUT);
-            /* Recalculate owner's transitive PI chain now that a waiter left */
             if (owner != NULL) {
                 mutex_recalculate_chain_locked(owner);
             }
@@ -1328,18 +1336,193 @@ void OS_Ipc_OnTaskTimeout(os_tcb_t *tcb) {
         case OS_WAIT_QUEUE_SEND:
         case OS_WAIT_QUEUE_RECV:
             OS_Fifo_OnTaskTimeoutLocked(tcb);
-            OS_Kernel_WakeTask(tcb, OS_ERR_TIMEOUT);
             break;
 
         case OS_WAIT_EVENT:
             if (widx < OS_MAX_EVENTS && g_events[widx].in_use) {
                 (void)os_wait_list_remove_specific(&g_events[widx].wait_list, tcb);
             }
-            OS_Kernel_WakeTask(tcb, OS_ERR_TIMEOUT);
             break;
 
         default:
-            OS_Kernel_WakeTask(tcb, OS_ERR_TIMEOUT);
             break;
     }
 }
+
+void OS_Ipc_OnTaskTimeout(os_tcb_t *tcb) {
+    if (tcb == NULL) {
+        return;
+    }
+    OS_Ipc_DetachBlockedTaskLocked(tcb);
+    OS_Kernel_WakeTask(tcb, OS_ERR_TIMEOUT);
+}
+
+#ifdef MAGENTA_HOST_TEST
+#include <assert.h>
+
+extern void OS_Fifo_AssertInvariantsHost(void);
+
+static void assert_wait_list_invariants(const os_tcb_t *list, uint8_t expected_type, uint8_t expected_idx) {
+    uint32_t steps = 0U;
+    for (const os_tcb_t *it = list; it != NULL; it = it->wait_next) {
+        assert(it->state == OS_TASK_STATE_BLOCKED);
+        assert(it->wait_obj_type == expected_type);
+        assert(it->wait_obj_idx == expected_idx);
+        steps++;
+        assert(steps <= 64U);
+    }
+}
+
+uint32_t OS_Ipc_CountOrphanedMutexesHost(void) {
+    uint32_t n = 0U;
+    for (uint32_t i = 0U; i < OS_MAX_MUTEXES; i++) {
+        if (g_mutexes[i].in_use && (g_mutexes[i].ipc_flags & OS_IPC_FLAG_ORPHANED) != 0U) {
+            n++;
+        }
+    }
+    return n;
+}
+
+void OS_Ipc_AssertInvariantsHost(void) {
+    /* 1. Validate every active/inactive semaphore, mutex, event, and queue */
+    for (uint32_t i = 0U; i < OS_MAX_SEMS; i++) {
+        if (!g_sems[i].in_use) {
+            assert(g_sems[i].wait_list == NULL);
+        } else {
+            assert(g_sems[i].count <= g_sems[i].max_count);
+            assert_wait_list_invariants(g_sems[i].wait_list, OS_WAIT_SEM, (uint8_t)i);
+        }
+    }
+
+    for (uint32_t i = 0U; i < OS_MAX_MUTEXES; i++) {
+        if (!g_mutexes[i].in_use) {
+            assert(g_mutexes[i].wait_list == NULL);
+            assert(g_mutexes[i].owner == NULL);
+        } else {
+            assert_wait_list_invariants(g_mutexes[i].wait_list, OS_WAIT_MUTEX, (uint8_t)i);
+            if (g_mutexes[i].owner != NULL) {
+                assert(g_mutexes[i].owner->state != OS_TASK_STATE_TERMINATED);
+                assert(g_mutexes[i].lock_count >= 1U);
+                /* Owner's effective priority must be >= every waiter's priority */
+                for (const os_tcb_t *w = g_mutexes[i].wait_list; w != NULL; w = w->wait_next) {
+                    assert(w->blocked_mutex == &g_mutexes[i]);
+                    assert(g_mutexes[i].owner->priority >= w->priority);
+                }
+            } else {
+                assert(g_mutexes[i].lock_count == 0U);
+                assert(g_mutexes[i].wait_list == NULL);
+            }
+        }
+    }
+
+    for (uint32_t i = 0U; i < OS_MAX_EVENTS; i++) {
+        if (!g_events[i].in_use) {
+            assert(g_events[i].wait_list == NULL);
+        } else {
+            assert_wait_list_invariants(g_events[i].wait_list, OS_WAIT_EVENT, (uint8_t)i);
+        }
+    }
+
+    OS_Fifo_AssertInvariantsHost();
+
+    /* 2. Cross-check every task's wait_list membership (reverse direction!), owned_mutexes,
+     *    effective priority, and ipc_owned_count */
+    extern uint32_t OS_Fifo_CountTaskInWaitListHost(const os_tcb_t *tcb);
+    extern bool     OS_Fifo_TaskInTargetWaitListHost(const os_tcb_t *tcb);
+
+    for (const os_tcb_t *t = OS_Kernel_GetTaskListHead(); t != NULL; t = t->all_next) {
+        /* Count total occurrences of t across ALL IPC wait_lists */
+        uint32_t total_wait_hits = OS_Fifo_CountTaskInWaitListHost(t);
+        for (uint32_t i = 0U; i < OS_MAX_SEMS; i++) {
+            if (!g_sems[i].in_use) continue;
+            for (const os_tcb_t *w = g_sems[i].wait_list; w != NULL; w = w->wait_next) {
+                if (w == t) total_wait_hits++;
+            }
+        }
+        for (uint32_t i = 0U; i < OS_MAX_MUTEXES; i++) {
+            if (!g_mutexes[i].in_use) continue;
+            for (const os_tcb_t *w = g_mutexes[i].wait_list; w != NULL; w = w->wait_next) {
+                if (w == t) total_wait_hits++;
+            }
+        }
+        for (uint32_t i = 0U; i < OS_MAX_EVENTS; i++) {
+            if (!g_events[i].in_use) continue;
+            for (const os_tcb_t *w = g_events[i].wait_list; w != NULL; w = w->wait_next) {
+                if (w == t) total_wait_hits++;
+            }
+        }
+
+        if (t->state == OS_TASK_STATE_BLOCKED) {
+            assert(t->wait_obj_type != OS_WAIT_NONE);
+            assert(total_wait_hits == 1U);
+            /* Must be in the exact wait_list referenced by wait_obj_type / wait_obj_idx */
+            uint32_t target_hits = 0U;
+            if (t->wait_obj_type == OS_WAIT_SEM) {
+                assert(t->wait_obj_idx < OS_MAX_SEMS && g_sems[t->wait_obj_idx].in_use);
+                for (const os_tcb_t *w = g_sems[t->wait_obj_idx].wait_list; w != NULL; w = w->wait_next) {
+                    if (w == t) target_hits++;
+                }
+            } else if (t->wait_obj_type == OS_WAIT_MUTEX) {
+                assert(t->wait_obj_idx < OS_MAX_MUTEXES && g_mutexes[t->wait_obj_idx].in_use);
+                assert(t->blocked_mutex == &g_mutexes[t->wait_obj_idx]);
+                for (const os_tcb_t *w = g_mutexes[t->wait_obj_idx].wait_list; w != NULL; w = w->wait_next) {
+                    if (w == t) target_hits++;
+                }
+            } else if (t->wait_obj_type == OS_WAIT_EVENT) {
+                assert(t->wait_obj_idx < OS_MAX_EVENTS && g_events[t->wait_obj_idx].in_use);
+                for (const os_tcb_t *w = g_events[t->wait_obj_idx].wait_list; w != NULL; w = w->wait_next) {
+                    if (w == t) target_hits++;
+                }
+            } else if (t->wait_obj_type == OS_WAIT_QUEUE_SEND || t->wait_obj_type == OS_WAIT_QUEUE_RECV) {
+                assert(OS_Fifo_TaskInTargetWaitListHost(t));
+                target_hits = 1U;
+            }
+            assert(target_hits == 1U);
+        } else {
+            assert(total_wait_hits == 0U);
+            assert(t->wait_obj_type == OS_WAIT_NONE);
+            assert(t->blocked_mutex == NULL);
+        }
+
+        os_priority_t expected_prio = t->base_priority;
+        uint32_t m_cnt = 0U;
+        for (const os_mutex_t *m = t->owned_mutexes; m != NULL; m = m->next_owned) {
+            assert(m->in_use);
+            assert(m->owner == t);
+            for (const os_tcb_t *w = m->wait_list; w != NULL; w = w->wait_next) {
+                if (w->priority > expected_prio) {
+                    expected_prio = w->priority;
+                }
+            }
+            m_cnt++;
+            assert(m_cnt <= OS_MAX_MUTEXES);
+        }
+        if (t->state == OS_TASK_STATE_TERMINATED) {
+            assert(t->owned_mutexes == NULL);
+            assert(t->wait_obj_type == OS_WAIT_NONE);
+            assert(t->blocked_mutex == NULL);
+            assert(!t->in_sleep_list);
+            assert(t->ipc_owned_count == 0U);
+        } else {
+            assert(t->priority == expected_prio);
+        }
+
+        /* Count IPC objects created by t */
+        uint32_t actual_owned = 0U;
+        for (uint32_t i = 0U; i < OS_MAX_SEMS; i++) {
+            if (g_sems[i].in_use && g_sems[i].creator_tcb == t) actual_owned++;
+        }
+        for (uint32_t i = 0U; i < OS_MAX_MUTEXES; i++) {
+            if (g_mutexes[i].in_use && g_mutexes[i].creator_tcb == t) actual_owned++;
+        }
+        for (uint32_t i = 0U; i < OS_MAX_EVENTS; i++) {
+            if (g_events[i].in_use && g_events[i].creator_tcb == t) actual_owned++;
+        }
+        extern uint32_t OS_Fifo_CountCreatedByHost(const os_tcb_t *tcb);
+        actual_owned += OS_Fifo_CountCreatedByHost(t);
+        if ((t->flags & OS_TASK_FLAG_PRIVILEGED) == 0U) {
+            assert(t->ipc_owned_count == actual_owned);
+        }
+    }
+}
+#endif

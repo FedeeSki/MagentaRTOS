@@ -384,10 +384,12 @@ static int ssh_pkt_recv(const ssh_io_t *io, ssh_session_work_t *w,
 
     uint32_t pkt_len = ssh_get_u32(w->rx_pkt);
     if (pkt_len < (first_block - 4U) || pkt_len > SSH_MAX_PACKET_SIZE) {
+        if (w->enc_rx_active) { SSH_COV_INC(enc_bad_pkt_len_rx); }
         return (int)SSH_SRV_ERR_PROTO;
     }
     size_t plain_total = 4U + (size_t)pkt_len;
     if ((plain_total % first_block) != 0U) {
+        if (w->enc_rx_active) { SSH_COV_INC(enc_bad_pkt_len_rx); }
         return (int)SSH_SRV_ERR_PROTO;
     }
     if (w->bytes_rx + plain_total > SSH_MAX_SESSION_BYTES) {
@@ -401,8 +403,11 @@ static int ssh_pkt_recv(const ssh_io_t *io, ssh_session_work_t *w,
     if (rem_wire > 0U) {
         uint64_t pkt_dl = has_deadline ? deadline_ms : (io->get_time_ms(io->ctx) + 5000ULL);
         int32_t r2 = read_exact_deadline(io, w->rx_pkt + first_block, rem_wire, pkt_dl, true, 50U);
-        if (r2 == 0 || r2 == -2) return (int)SSH_SRV_ERR_TIMEOUT;
-        if (r2 < 0)              return (int)SSH_SRV_ERR_IO;
+        if (r2 == 0 || r2 == -2) {
+            if (w->enc_rx_active) { SSH_COV_INC(enc_timeout_rx); }
+            return (int)SSH_SRV_ERR_TIMEOUT;
+        }
+        if (r2 < 0) return (int)SSH_SRV_ERR_IO;
     }
 
     if (w->enc_rx_active) {
@@ -426,17 +431,20 @@ static int ssh_pkt_recv(const ssh_io_t *io, ssh_session_work_t *w,
         bool mac_ok = ssh_ct_memeq(expected_mac, w->rx_pkt + plain_total, SSH_SHA256_LEN);
         ssh_crypto_zeroize(expected_mac, sizeof(expected_mac));
         if (!mac_ok) {
+            SSH_COV_INC(enc_bad_mac_rx);
             return (int)SSH_SRV_ERR_CRYPTO;
         }
     }
 
     uint8_t pad_len = w->rx_pkt[4];
     if (pad_len < 4U || (uint32_t)pad_len >= pkt_len) {
+        if (w->enc_rx_active) { SSH_COV_INC(enc_bad_pad_rx); }
         return (int)SSH_SRV_ERR_PROTO;
     }
 
     size_t payload_len = (size_t)pkt_len - 1U - (size_t)pad_len;
     if (payload_len == 0U) {
+        if (w->enc_rx_active) { SSH_COV_INC(enc_bad_pad_rx); }
         return (int)SSH_SRV_ERR_PROTO;
     }
 
@@ -872,11 +880,13 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         if (pl[0] == SSH_MSG_DISCONNECT) { res = SSH_SRV_OK; goto cleanup; }
         if (pl[0] == SSH_MSG_KEXINIT) {
             SSH_COV_INC(rekey_rx);
+            SSH_COV_INC(preauth_rekey_rx);
             ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "Rekey unsupported");
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
         }
         if (pl[0] != SSH_MSG_SERVICE_REQUEST) {
+            SSH_COV_INC(preauth_bad_svc_rx);
             ssh_send_disconnect(io, work, SSH_DISCONNECT_PROTOCOL_ERROR, "Expected SERVICE_REQUEST");
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
@@ -914,11 +924,13 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         if (pl[0] == SSH_MSG_DISCONNECT) { res = SSH_SRV_OK; goto cleanup; }
         if (pl[0] == SSH_MSG_KEXINIT) {
             SSH_COV_INC(rekey_rx);
+            SSH_COV_INC(preauth_rekey_rx);
             ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "Rekey unsupported");
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
         }
         if (pl[0] != SSH_MSG_USERAUTH_REQUEST) {
+            SSH_COV_INC(preauth_bad_userauth_rx);
             ssh_send_disconnect(io, work, SSH_DISCONNECT_PROTOCOL_ERROR, "Expected USERAUTH_REQUEST");
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
@@ -1358,6 +1370,16 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         }
 
         if (msg == SSH_MSG_CHANNEL_EOF && ch_open) {
+            ssh_rd_t rd;
+            rd_init(&rd, pl + 1U, pl_len - 1U);
+            uint32_t recip = 0U;
+            if (!rd_u32(&rd, &recip)) {
+                res = SSH_SRV_ERR_PROTO;
+                goto cleanup;
+            }
+            if (recip != 0U) {
+                continue;
+            }
             /*
              * RFC 4254 §5.3: EOF means no more client->server data; do NOT prematurely
              * close the channel while rx_pend or shell input is still being processed!
@@ -1371,6 +1393,16 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         }
 
         if (msg == SSH_MSG_CHANNEL_CLOSE && ch_open) {
+            ssh_rd_t rd;
+            rd_init(&rd, pl + 1U, pl_len - 1U);
+            uint32_t recip = 0U;
+            if (!rd_u32(&rd, &recip)) {
+                res = SSH_SRV_ERR_PROTO;
+                goto cleanup;
+            }
+            if (recip != 0U) {
+                continue;
+            }
             if (!server_closed) {
                 uint8_t cls[5];
                 cls[0] = SSH_MSG_CHANNEL_CLOSE;

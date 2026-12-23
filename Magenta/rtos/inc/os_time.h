@@ -17,4 +17,8 @@ void OS_Time_SleepRemove(os_tcb_t *tcb);
 /* IPC timeout hook (implemented in os_sync.c) */
 void OS_Ipc_OnTaskTimeout(os_tcb_t *tcb);
 
+#ifdef MAGENTA_HOST_TEST
+void OS_Time_AssertSleepListInvariantsHost(void);
+#endif
+
 #endif /* OS_TIME_H */

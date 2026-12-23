@@ -103,6 +103,14 @@ USER_ROOT_PREFIXES = (
     "Task_SpBad_Func",
     "Task_Bkpt_Func",
     "Task_CoincStkof_Func",
+    "Task_NullRead_Func",
+    "Task_NullWrite_Func",
+    "Task_BigScrub_Func",
+    "Task_RingFlood_Func",
+    "Task_PiLow_Func",
+    "Task_PiMid_Func",
+    "Task_PiHigh_Func",
+    "Task_SysProbe_Func",
 )
 
 MANDATORY_ROOTS = {
@@ -169,6 +177,14 @@ MANDATORY_ROOTS = {
         "Task_SpBad_Func",
         "Task_Bkpt_Func",
         "Task_CoincStkof_Func",
+        "Task_NullRead_Func",
+        "Task_NullWrite_Func",
+        "Task_BigScrub_Func",
+        "Task_RingFlood_Func",
+        "Task_PiLow_Func",
+        "Task_PiMid_Func",
+        "Task_PiHigh_Func",
+        "Task_SysProbe_Func",
     ),
 }
 
@@ -187,6 +203,14 @@ L4_ALLOWED_USER_DOMAIN_REFS = {
     ("Task_Restartable_Func", "g_dom_rst_sh"),
     ("Task_SpInDom_Func",       "g_dom_sp"),
     ("Task_SpInDomPendsv_Func", "g_dom_sp_pendsv"),
+    ("Task_BigScrub_Func",      "g_dom_big0"),
+    ("Task_BigScrub_Func",      "g_dom_big1"),
+    ("Task_BigScrub_Func",      "g_dom_big2"),
+    ("Task_BigScrub_Func",      "g_dom_big3"),
+    ("Task_RingFlood_Func",     "g_dom_ring_idx"),
+    ("Task_SysProbe_Func",      "g_dom_sys_rw"),
+    ("Task_SysProbe_Func",      "g_dom_shared"),
+    ("Task_SysProbe_Func",      "g_dom_a"),         # Deliberate cross-domain syscall probe
 }
 
 FUNC_HDR_RE = re.compile(r"^([0-9a-fA-F]+)\s+<([^>]+)>:\s*$")

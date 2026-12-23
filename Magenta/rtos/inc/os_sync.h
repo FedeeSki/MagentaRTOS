@@ -75,6 +75,11 @@ void        OS_Ipc_Init(void);
 os_handle_t OS_Internal_IpcFind(const char *name);
 os_status_t OS_Ipc_GetInfo(uint32_t index, os_ipc_info_t *out_info);
 bool        OS_Ipc_ReclaimTaskObjectsLocked(os_tcb_t *tcb);
+void        OS_Ipc_DetachBlockedTaskLocked(os_tcb_t *tcb);
+#ifdef MAGENTA_HOST_TEST
+void        OS_Ipc_AssertInvariantsHost(void);
+uint32_t    OS_Ipc_CountOrphanedMutexesHost(void);
+#endif
 
 /* --- Kernel-Internal Semaphore API (Privileged / Handler Mode) --- */
 os_handle_t OS_Internal_SemCreate(const char *name, uint32_t initial_count, uint32_t max_count);

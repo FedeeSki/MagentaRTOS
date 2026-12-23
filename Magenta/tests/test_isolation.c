@@ -21,6 +21,7 @@
 #include "hardware/gpio.h"
 #include "hardware/regs/addressmap.h"
 #include "magenta.h"
+#include "os_fault_core.h"
 #include "os_shell.h"
 #include <stdio.h>
 #include <string.h>
@@ -37,12 +38,17 @@ static const char g_l4_kernel_secret[] OS_KERNEL_SECRET = "MAGENTA_L4_KERNEL_SEC
 #define L4_PHASE_ARMED   2U
 #define L4_PHASE_DONE    3U
 
+#define L4_FLAG_NEG_CTRL (1UL << 0)
+#define L4_FLAG_PASSED   (1UL << 1)
+
 typedef struct {
     uint32_t magic;
     uint32_t phase;
     uint32_t scenario;
     uint32_t boot_count;
     uint32_t fpu_scrub_delta;
+    uint32_t failed_mask;
+    uint32_t state_flags;
     uint32_t checksum;
 } l4_boot_state_t;
 
@@ -54,15 +60,20 @@ static uint32_t l4_state_checksum(const l4_boot_state_t *s) {
     h ^= s->scenario;        h *= 16777619UL;
     h ^= s->boot_count;      h *= 16777619UL;
     h ^= s->fpu_scrub_delta; h *= 16777619UL;
+    h ^= s->failed_mask;     h *= 16777619UL;
+    h ^= s->state_flags;     h *= 16777619UL;
     return h;
 }
 
-static void l4_state_save(uint32_t phase, uint32_t scenario, uint32_t boot_cnt, uint32_t scrub_delta) {
+static void l4_state_save(uint32_t phase, uint32_t scenario, uint32_t boot_cnt,
+                          uint32_t scrub_delta, uint32_t failed_mask, uint32_t state_flags) {
     g_l4_state.magic           = 0U;
     g_l4_state.phase           = phase;
     g_l4_state.scenario        = scenario;
     g_l4_state.boot_count      = boot_cnt;
     g_l4_state.fpu_scrub_delta = scrub_delta;
+    g_l4_state.failed_mask     = failed_mask;
+    g_l4_state.state_flags     = state_flags;
     g_l4_state.checksum        = l4_state_checksum(&g_l4_state);
     __asm volatile ("dmb" ::: "memory");
     g_l4_state.magic           = L4_STATE_MAGIC;
@@ -82,6 +93,14 @@ OS_USER_DOMAIN_DEFINE(g_dom_rst,       256);
 OS_USER_DOMAIN_DEFINE(g_dom_rst_sh,    256);
 OS_USER_DOMAIN_DEFINE(g_dom_sp,        256);
 OS_USER_DOMAIN_DEFINE(g_dom_sp_pendsv, 256);
+/* S9: 4x4 KB = 16 KB private RW domains (fills all 4 task MPU slots REG 2..5) */
+OS_USER_DOMAIN_DEFINE(g_dom_big0,     4096);
+OS_USER_DOMAIN_DEFINE(g_dom_big1,     4096);
+OS_USER_DOMAIN_DEFINE(g_dom_big2,     4096);
+OS_USER_DOMAIN_DEFINE(g_dom_big3,     4096);
+/* S10: SHARED index counter for 10 unique MMFAR faults; S11c: private RW for syscall probes */
+OS_USER_DOMAIN_DEFINE(g_dom_ring_idx,   32);
+OS_USER_DOMAIN_DEFINE(g_dom_sys_rw,    256);
 
 /* ================= Shared Event / Queue / Mutex Handles (Boot-Created) ================= */
 /* Event bits in "l4_ctrl" for sequential scenario orchestration */
@@ -103,6 +122,16 @@ OS_USER_DOMAIN_DEFINE(g_dom_sp_pendsv, 256);
 #define EV_RUN_S6_BKPT       (1UL << 15)
 #define EV_RUN_S6_COINC      (1UL << 16)
 #define EV_RUN_S7_PRIV_FLT   (1UL << 17)
+#define EV_RUN_S8_NULL_R     (1UL << 18)
+#define EV_RUN_S8_NULL_W     (1UL << 19)
+#define EV_RUN_S9_BIG        (1UL << 20)
+#define EV_S9_PATTERN_READY  (1UL << 21)
+#define EV_S9_ARM_TIMER      (1UL << 22)
+#define EV_RUN_S10_RING      (1UL << 23)
+#define EV_RUN_S11_PI_LOW    (1UL << 24)
+#define EV_RUN_S11_PI_MID    (1UL << 25)
+#define EV_RUN_S11_PI_HIGH   (1UL << 26)
+#define EV_RUN_S11_SYSPROBE  (1UL << 27)
 
 /* ================= Background RT Heartbeat & Shell ================= */
 OS_TASK_STACK_DEFINE(Task_Heart, 256);
@@ -510,6 +539,251 @@ void Task_CoincStkof_Func(uintptr_t self_stack_base) {
     );
 }
 
+/* ================= S8: NULL Dereference Read & Write (Inline ASM, no compiler UDF) ================= */
+OS_TASK_STACK_DEFINE(Task_NullRead, 256);
+OS_TASK_TCB_DEFINE(Task_NullRead);
+void Task_NullRead_Func(void) {
+    os_handle_t ctrl = OS_IpcFind("l4_ctrl");
+    uint32_t bits = 0U;
+    (void)OS_EventWait(ctrl, EV_RUN_S8_NULL_R, OS_EVENT_WAIT_ANY, &bits, OS_WAIT_FOREVER);
+
+    /* Opaque inline asm NULL read -> guaranteed MemManage DACCVIOL + MMARVALID (mmfar==0) */
+    __asm volatile (
+        "movs r0, #0\n\t"
+        "ldr  r1, [r0]\n\t"
+        ::: "r0", "r1", "memory"
+    );
+}
+
+OS_TASK_STACK_DEFINE(Task_NullWrite, 256);
+OS_TASK_TCB_DEFINE(Task_NullWrite);
+void Task_NullWrite_Func(void) {
+    os_handle_t ctrl = OS_IpcFind("l4_ctrl");
+    uint32_t bits = 0U;
+    (void)OS_EventWait(ctrl, EV_RUN_S8_NULL_W, OS_EVENT_WAIT_ANY, &bits, OS_WAIT_FOREVER);
+
+    /* Opaque inline asm NULL write -> guaranteed MemManage DACCVIOL + MMARVALID (mmfar==0) */
+    __asm volatile (
+        "movs r0, #0\n\t"
+        "ldr  r1, =0x12345678\n\t"
+        "str  r1, [r0]\n\t"
+        ::: "r0", "r1", "memory"
+    );
+}
+
+/* ================= S9: 16 KB Private Domain Scrub & End-to-End Latency (N=3 samples) ================= */
+static volatile uint32_t g_s9_fault_t0_us = 0U;
+
+OS_TASK_STACK_DEFINE(Task_S9Timer, 256);
+OS_TASK_TCB_DEFINE(Task_S9Timer);
+static void Task_S9Timer_Func(void) {
+    os_handle_t ctrl = OS_IpcFind("l4_ctrl");
+    uint32_t bits = 0U;
+    for (uint32_t i = 0U; i < 3U; i++) {
+        (void)OS_EventWait(ctrl, EV_S9_ARM_TIMER, OS_EVENT_WAIT_ANY | OS_EVENT_CLEAR_ON_EXIT,
+                           &bits, OS_WAIT_FOREVER);
+        /* Runs at prio 14 > Task_BigScrub (12): timestamps exact pre-fault HW timer right before fault */
+        g_s9_fault_t0_us = OS_Port_GetTimeUs32();
+    }
+    OS_TaskExit();
+}
+
+OS_TASK_STACK_DEFINE(Task_BigScrub, 256);
+OS_TASK_TCB_DEFINE(Task_BigScrub);
+void Task_BigScrub_Func(void) {
+    os_handle_t ctrl = OS_IpcFind("l4_ctrl");
+    os_handle_t resq = OS_IpcFind("l4_resq");
+    uint32_t bits = 0U;
+    uint8_t *doms[4] = { g_dom_big0, g_dom_big1, g_dom_big2, g_dom_big3 };
+
+    /* Post-restart path: EV_S9_PATTERN_READY is already set -> verify all 16 KB scrubbed to 0x00! */
+    uint32_t pat_bits = 0U;
+    if (OS_EventWait(ctrl, EV_S9_PATTERN_READY, OS_EVENT_WAIT_ANY | OS_EVENT_CLEAR_ON_EXIT,
+                     &pat_bits, OS_NO_WAIT) == OS_OK) {
+        bool all_zero = true;
+        for (int d = 0; d < 4; d++) {
+            for (uint32_t i = 0U; i < 4096U; i++) {
+                if (((volatile uint8_t *)doms[d])[i] != 0U) {
+                    all_zero = false;
+                    break;
+                }
+            }
+        }
+        uint32_t zcode = all_zero ? 0x902U : 0xDEAD902U;
+        (void)OS_QueueSend(resq, &zcode, OS_WAIT_FOREVER);
+        if (!all_zero) {
+            OS_TaskExit();
+        }
+    }
+
+    /* Wait for orchestrator to trigger sample (CLEAR_ON_EXIT prevents race with restart backoff) */
+    (void)OS_EventWait(ctrl, EV_RUN_S9_BIG, OS_EVENT_WAIT_ANY | OS_EVENT_CLEAR_ON_EXIT,
+                       &bits, OS_WAIT_FOREVER);
+
+    /* Fill all 4x4 KB = 16384 B with 0xA5 and read back to prove physical write */
+    bool pat_ok = true;
+    for (int d = 0; d < 4; d++) {
+        volatile uint8_t *p = (volatile uint8_t *)doms[d];
+        for (uint32_t i = 0U; i < 4096U; i++) {
+            p[i] = 0xA5U;
+        }
+        for (uint32_t i = 0U; i < 4096U; i++) {
+            if (p[i] != 0xA5U) {
+                pat_ok = false;
+                break;
+            }
+        }
+    }
+    uint32_t pcode = pat_ok ? 0x901U : 0xDEAD901U;
+    (void)OS_EventSet(ctrl, EV_S9_PATTERN_READY);
+    (void)OS_QueueSend(resq, &pcode, OS_WAIT_FOREVER);
+    /* Wake higher-prio Privileged Task_S9Timer (prio 14) to timestamp t0 right before fault */
+    (void)OS_EventSet(ctrl, EV_S9_ARM_TIMER);
+
+    /* Immediately trigger MemManage -> 16 KB scrub + PendSV resume to Task_L4Orch! */
+    __asm volatile (
+        "ldr r0, =0x400B0000\n\t"
+        "ldr r1, [r0]\n\t"
+        ::: "r0", "r1", "memory"
+    );
+}
+
+/* ================= S10: Fault Ring Wraparound with Unique MMFAR (N=10 > 8) ================= */
+OS_TASK_STACK_DEFINE(Task_RingFlood, 256);
+OS_TASK_TCB_DEFINE(Task_RingFlood);
+void Task_RingFlood_Func(void) {
+    os_handle_t ctrl = OS_IpcFind("l4_ctrl");
+    os_handle_t resq = OS_IpcFind("l4_resq");
+    uint32_t bits = 0U;
+    (void)OS_EventWait(ctrl, EV_RUN_S10_RING, OS_EVENT_WAIT_ANY, &bits, OS_WAIT_FOREVER);
+
+    volatile uint32_t *idx_ptr = (volatile uint32_t *)(void *)g_dom_ring_idx;
+    uint32_t k = idx_ptr[0];
+    if (k >= 10U) {
+        uint32_t done = 0xA00U;
+        (void)OS_QueueSend(resq, &done, OS_WAIT_FOREVER);
+        return; /* clean OS_TaskExit */
+    }
+    idx_ptr[0] = k + 1U;
+    /* Unique MMFAR signature per fault: TIMER0_BASE + 4 * k */
+    uint32_t target_addr = TIMER0_BASE + (4U * k);
+    __asm volatile (
+        "ldr r1, [%0]\n\t"
+        :: "r" (target_addr) : "r1", "memory"
+    );
+}
+
+/* ================= S11: Uncontended OWNER_DEAD + 3-Level Transitive PI + Syscall Probes ================= */
+OS_TASK_STACK_DEFINE(Task_PiLow, 256);
+OS_TASK_TCB_DEFINE(Task_PiLow);
+void Task_PiLow_Func(void) {
+    os_handle_t ctrl = OS_IpcFind("l4_ctrl");
+    os_handle_t resq = OS_IpcFind("l4_resq");
+    os_handle_t m1   = OS_IpcFind("l4_pi_m1");
+    os_handle_t mu   = OS_IpcFind("l4_uncont_mtx");
+    uint32_t bits = 0U;
+    (void)OS_EventWait(ctrl, EV_RUN_S11_PI_LOW, OS_EVENT_WAIT_ANY, &bits, OS_WAIT_FOREVER);
+
+    /* Lock both uncontended mutex (no waiter!) and m1 (3-level PI root), then wake Mid */
+    (void)OS_MutexLock(mu, OS_WAIT_FOREVER);
+    (void)OS_MutexLock(m1, OS_WAIT_FOREVER);
+    (void)OS_EventSet(ctrl, EV_RUN_S11_PI_MID);
+    OS_Delay(40U); /* Let Mid block on m1 and High block on m2 -> Low boosted 9 -> 13! */
+
+    os_task_info_t self;
+    bool boosted = (OS_GetSelfInfo(&self) == OS_OK && self.priority == 13U);
+    uint32_t code = boosted ? 0xB01U : 0xDEADB01U;
+    (void)OS_QueueSend(resq, &code, OS_WAIT_FOREVER);
+
+    /* Fault while holding both m1 and uncontended mu */
+    __asm volatile (
+        "ldr r0, =0x40020000\n\t"
+        "ldr r1, [r0]\n\t"
+        ::: "r0", "r1", "memory"
+    );
+}
+
+OS_TASK_STACK_DEFINE(Task_PiMid, 256);
+OS_TASK_TCB_DEFINE(Task_PiMid);
+void Task_PiMid_Func(void) {
+    os_handle_t ctrl = OS_IpcFind("l4_ctrl");
+    os_handle_t resq = OS_IpcFind("l4_resq");
+    os_handle_t m1   = OS_IpcFind("l4_pi_m1");
+    os_handle_t m2   = OS_IpcFind("l4_pi_m2");
+    uint32_t bits = 0U;
+    (void)OS_EventWait(ctrl, EV_RUN_S11_PI_MID, OS_EVENT_WAIT_ANY, &bits, OS_WAIT_FOREVER);
+
+    (void)OS_MutexLock(m2, OS_WAIT_FOREVER);
+    (void)OS_EventSet(ctrl, EV_RUN_S11_PI_HIGH);
+    /* Block on m1 -> wakes with OS_ERR_OWNER_DEAD when PiLow faults! */
+    os_status_t r1 = OS_MutexLock(m1, 500U);
+    os_task_info_t s_mid_held;
+    bool still_boosted = (OS_GetSelfInfo(&s_mid_held) == OS_OK && s_mid_held.priority == 13U);
+    os_status_t u1 = OS_MutexUnlock(m1);
+    os_status_t u2 = OS_MutexUnlock(m2);
+    os_task_info_t s_mid_after;
+    bool restored = (OS_GetSelfInfo(&s_mid_after) == OS_OK && s_mid_after.priority == 11U);
+
+    uint32_t code = (r1 == OS_ERR_OWNER_DEAD && still_boosted && u1 == OS_OK && u2 == OS_OK && restored)
+                        ? 0xB02U : 0xDEADB02U;
+    (void)OS_QueueSend(resq, &code, OS_WAIT_FOREVER);
+}
+
+OS_TASK_STACK_DEFINE(Task_PiHigh, 256);
+OS_TASK_TCB_DEFINE(Task_PiHigh);
+void Task_PiHigh_Func(void) {
+    os_handle_t ctrl = OS_IpcFind("l4_ctrl");
+    os_handle_t resq = OS_IpcFind("l4_resq");
+    os_handle_t m2   = OS_IpcFind("l4_pi_m2");
+    os_handle_t mu   = OS_IpcFind("l4_uncont_mtx");
+    uint32_t bits = 0U;
+    (void)OS_EventWait(ctrl, EV_RUN_S11_PI_HIGH, OS_EVENT_WAIT_ANY, &bits, OS_WAIT_FOREVER);
+
+    OS_Delay(15U); /* Ensure PiMid is blocked on m1 before blocking on m2 */
+    os_status_t r2 = OS_MutexLock(m2, 500U);
+    os_status_t u2 = OS_MutexUnlock(m2);
+    /* Now acquire previously uncontended mutex -> MUST receive persisted OS_ERR_OWNER_DEAD! */
+    os_status_t ru = OS_MutexLock(mu, OS_NO_WAIT);
+    os_status_t uu = OS_MutexUnlock(mu);
+
+    uint32_t code = (r2 == OS_OK && u2 == OS_OK && ru == OS_ERR_OWNER_DEAD && uu == OS_OK)
+                        ? 0xB03U : 0xDEADB03U;
+    (void)OS_QueueSend(resq, &code, OS_WAIT_FOREVER);
+}
+
+OS_TASK_STACK_DEFINE(Task_SysProbe, 256);
+OS_TASK_TCB_DEFINE(Task_SysProbe);
+void Task_SysProbe_Func(void) {
+    os_handle_t ctrl = OS_IpcFind("l4_ctrl");
+    os_handle_t resq = OS_IpcFind("l4_resq");
+    uint32_t bits = 0U;
+    (void)OS_EventWait(ctrl, EV_RUN_S11_SYSPROBE, OS_EVENT_WAIT_ANY, &bits, OS_WAIT_FOREVER);
+
+    /* Positive controls proving all 3 MPU regions (private RW, SHARED RO, UART1 MMIO) are mapped! */
+    g_dom_sys_rw[0] = '['; g_dom_sys_rw[1] = 'S'; g_dom_sys_rw[2] = 'P'; g_dom_sys_rw[3] = ']';
+    int32_t pos_rw = OS_ConsoleWrite((const char *)g_dom_sys_rw, 4U, 0U);
+    int32_t pos_ro = OS_ConsoleWrite((const char *)g_dom_shared, 4U, 0U);
+    volatile uint32_t uart1_fr = *(const volatile uint32_t *)(uintptr_t)(UART1_BASE + 0x18UL);
+    (void)uart1_fr;
+
+    /* 5 adversarial syscall pointer probes from User Mode (ALL must return OS_ERR_PARAM!) */
+    int32_t p_mmio   = OS_ConsoleWrite((const char *)(uintptr_t)UART1_BASE, 4U, 0U);
+    os_status_t p_ro = OS_QueueRecv(resq, (void *)g_dom_shared, OS_NO_WAIT);
+    int32_t p_other  = OS_ConsoleWrite((const char *)g_dom_a, 4U, 0U);
+    int32_t p_strad  = OS_ConsoleWrite((const char *)&g_dom_sys_rw[254], 4U, 0U);
+    int32_t p_wrap   = OS_ConsoleWrite((const char *)(uintptr_t)0xFFFFFFF0UL, 32U, 0U);
+
+    bool ok = (pos_rw  == 4) &&
+              (pos_ro  == 4) &&
+              (p_mmio  == (int32_t)OS_ERR_PARAM) &&
+              (p_ro    == OS_ERR_PARAM) &&
+              (p_other == (int32_t)OS_ERR_PARAM) &&
+              (p_strad == (int32_t)OS_ERR_PARAM) &&
+              (p_wrap  == (int32_t)OS_ERR_PARAM);
+    uint32_t code = ok ? 0xB04U : 0xDEADB04U;
+    (void)OS_QueueSend(resq, &code, OS_WAIT_FOREVER);
+}
+
 /* ================= S7: Privileged Fault Escalation (MUST Watchdog-Reboot!) ================= */
 OS_TASK_STACK_DEFINE(Task_PrivFlt, 256);
 OS_TASK_TCB_DEFINE(Task_PrivFlt);
@@ -524,6 +798,7 @@ static void Task_PrivFlt_Func(void) {
 
 /* ================= Coordinator Task (Privileged Runner for Boot #1) ================= */
 static volatile os_handle_t g_priv_mtx_handle = OS_HANDLE_INVALID;
+static volatile bool        g_l4_mpu_setup_ok = true;
 
 OS_TASK_STACK_DEFINE(Task_L4Orch, 512);
 OS_TASK_TCB_DEFINE(Task_L4Orch);
@@ -532,6 +807,7 @@ static void Task_L4Orch_Func(void) {
     os_handle_t resq = OS_IpcFind("l4_resq");
     uint32_t rx = 0U;
     bool all_ok = true;
+    uint32_t failed_mask = 0U;
 
     /* Create a KERNEL_ONLY mutex post-OS_Start() from Privileged context and pass handle via l4_hndq */
     g_priv_mtx_handle = OS_MutexCreate("kern_priv_mtx");
@@ -542,7 +818,7 @@ static void Task_L4Orch_Func(void) {
     OS_SafePrintf("\r\n================ [L4] LIVE RP2350 HARDENING SUITE (BOOT #1) ================\r\n");
 
     /* --- S1: MPU Multi-Region + MMIO Allowlist + Kernel Secrets --- */
-    l4_state_save(L4_PHASE_RUNNING, 1U, 1U, 0U);
+    l4_state_save(L4_PHASE_RUNNING, 1U, 1U, 0U, failed_mask, 0U);
     (void)OS_EventSet(ctrl, EV_RUN_S1_DOM_A);
     bool s1a = (OS_QueueRecv(resq, &rx, 1000U) == OS_OK && rx == 0x101U);
 
@@ -561,12 +837,13 @@ static void Task_L4Orch_Func(void) {
     bool s1d_quar = (Task_SecretProbe_tcb.state == OS_TASK_STATE_TERMINATED && Task_SecretProbe_tcb.fault_total == 1U);
 
     bool s1_ok = s1a && s1b && s1b_quar && s1c_quar && s1d_sys && s1d_quar;
+    if (!s1_ok) failed_mask |= (1UL << 1);
     all_ok = all_ok && s1_ok;
     OS_SafePrintf("[L4-S1] MPU REG2..5 + TIMER1 MMIO + Secrets : %s (domA=%d domB=%d ro=%d sec=%d)\r\n",
                   s1_ok ? "PASS" : "FAIL", s1a, s1b && s1b_quar, s1c_quar, s1d_sys && s1d_quar);
 
     /* --- S2: FPU Register Scrubbing + Fault LSPACT Disarm --- */
-    l4_state_save(L4_PHASE_RUNNING, 2U, 1U, 0U);
+    l4_state_save(L4_PHASE_RUNNING, 2U, 1U, 0U, failed_mask, 0U);
     uint32_t scrub_before = OS_Port_GetFpuScrubCount();
     (void)OS_EventSet(ctrl, EV_RUN_S2_FPU_WR);
     uint32_t fpu_res1 = 0xFFFFFFFFUL;
@@ -581,6 +858,7 @@ static void Task_L4Orch_Func(void) {
 
 #ifdef OS_DISABLE_FPU_SCRUB_FOR_TEST
     /* Diagnostic negative control: WITHOUT scrubbing, FpuProbe1 MUST observe non-zero leak! */
+    (void)s2b_rx;
     bool s2_ok = s2a_rx && (fpu_res1 != 0U) && (scrub_delta == 0U);
     OS_SafePrintf("[L4-S2] FPU NEGATIVE-CONTROL (scrub OFF)    : %s (leaked_or=0x%08lX scrubs=%lu)\r\n",
                   s2_ok ? "PASS (LEAK DETECTED)" : "FAIL",
@@ -591,22 +869,24 @@ static void Task_L4Orch_Func(void) {
                   s2_ok ? "PASS" : "FAIL",
                   (unsigned long)fpu_res1, (unsigned long)fpu_res2, (unsigned long)scrub_delta);
 #endif
+    if (!s2_ok) failed_mask |= (1UL << 2);
     all_ok = all_ok && s2_ok;
 
     /* --- S3: Capabilities, GPIO Mask, Quota, KERNEL_ONLY & Robust Mutex --- */
-    l4_state_save(L4_PHASE_RUNNING, 3U, 1U, scrub_delta);
+    l4_state_save(L4_PHASE_RUNNING, 3U, 1U, scrub_delta, failed_mask, 0U);
     (void)OS_EventSet(ctrl, EV_RUN_S3_CAP);
     bool s3a = (OS_QueueRecv(resq, &rx, 1000U) == OS_OK && rx == 0x301U);
 
     (void)OS_EventSet(ctrl, EV_RUN_S3_MCRASH);
     bool s3b = (OS_QueueRecv(resq, &rx, 1500U) == OS_OK && rx == 0x302U);
     bool s3_ok = s3a && s3b;
+    if (!s3_ok) failed_mask |= (1UL << 3);
     all_ok = all_ok && s3_ok;
     OS_SafePrintf("[L4-S3] Caps/Quota/KERNEL_ONLY/OWNER_DEAD   : %s (caps=%d robust_mtx=%d)\r\n",
                   s3_ok ? "PASS" : "FAIL", s3a, s3b);
 
     /* --- S4: RESTARTABLE Task Recovery (50ms -> 100ms -> Quarantine) --- */
-    l4_state_save(L4_PHASE_RUNNING, 4U, 1U, scrub_delta);
+    l4_state_save(L4_PHASE_RUNNING, 4U, 1U, scrub_delta, failed_mask, 0U);
     (void)OS_EventSet(ctrl, EV_RUN_S4_RST);
     uint32_t r1 = 0U, r2 = 0U, r3 = 0U;
     bool s4_1 = (OS_QueueRecv(resq, &r1, 500U) == OS_OK && r1 == 0x401U);
@@ -617,12 +897,13 @@ static void Task_L4Orch_Func(void) {
                     Task_Restartable_tcb.fault_total == 3U &&
                     Task_Restartable_tcb.crash_burst_count == 3U);
     bool s4_ok = s4_1 && s4_2 && s4_3 && s4_quar;
+    if (!s4_ok) failed_mask |= (1UL << 4);
     all_ok = all_ok && s4_ok;
     OS_SafePrintf("[L4-S4] RESTARTABLE (scrub+backoff+quar)    : %s (r1=0x%lX r2=0x%lX r3=0x%lX quar=%d)\r\n",
                   s4_ok ? "PASS" : "FAIL", (unsigned long)r1, (unsigned long)r2, (unsigned long)r3, s4_quar);
 
     /* --- S5: Stack Corruption Containment (SP-in-RW-domain SVC + PendSV & spbad) --- */
-    l4_state_save(L4_PHASE_RUNNING, 5U, 1U, scrub_delta);
+    l4_state_save(L4_PHASE_RUNNING, 5U, 1U, scrub_delta, failed_mask, 0U);
     (void)OS_EventSet(ctrl, EV_RUN_S5_SP_DOM);
     OS_Delay(40U);
     bool s5a = (Task_SpInDom_tcb.state == OS_TASK_STATE_TERMINATED && Task_SpInDom_tcb.fault_total == 1U);
@@ -644,23 +925,178 @@ static void Task_L4Orch_Func(void) {
     OS_Delay(40U);
     bool s5b = (Task_SpBad_tcb.state == OS_TASK_STATE_TERMINATED && Task_SpBad_tcb.fault_total == 1U);
     bool s5_ok = s5a && s5_pendsv && s5b;
+    if (!s5_ok) failed_mask |= (1UL << 5);
     all_ok = all_ok && s5_ok;
     OS_SafePrintf("[L4-S5] Stack Corrupt Containment           : %s (svc_dom=%d pendsv_dom=%d spbad_cnt1=%d)\r\n",
                   s5_ok ? "PASS" : "FAIL", s5a, s5_pendsv, s5b);
 
     /* --- S6: DebugMonitor BKPT #0 + Coincident SP-near-PSPLIM MemManage --- */
-    l4_state_save(L4_PHASE_RUNNING, 6U, 1U, scrub_delta);
+    l4_state_save(L4_PHASE_RUNNING, 6U, 1U, scrub_delta, failed_mask, 0U);
     (void)OS_EventSet(ctrl, EV_RUN_S6_BKPT);
     OS_Delay(40U);
     os_fault_record_t bk_rec;
     bool got_bk = OS_Port_GetFaultRing(0U, &bk_rec);
     bool s6a = (Task_Bkpt_tcb.state == OS_TASK_STATE_TERMINATED &&
                 got_bk && bk_rec.fault_type == OS_FAULT_DEBUGMON);
+    if (!s6a) failed_mask |= (1UL << 6);
     all_ok = all_ok && s6a;
     OS_SafePrintf("[L4-S6a] DebugMonitor BKPT #0 Containment   : %s (type=%lu contain_us=%lu)\r\n",
                   s6a ? "PASS" : "FAIL", (unsigned long)bk_rec.fault_type, (unsigned long)bk_rec.contain_us);
 
-    /* Measure timing drift & Fault Ring latency stats before S6b/S7 */
+    /* S6b: Coincident SP-near-PSPLIM + forbidden TIMER0 read (verifies STKOF+DACCVIOL containment) */
+    l4_state_save(L4_PHASE_RUNNING, 62U, 1U, scrub_delta, failed_mask, 0U);
+    (void)OS_EventSet(ctrl, EV_RUN_S6_COINC);
+    OS_Delay(50U);
+    os_fault_record_t coinc_rec;
+    bool got_coinc = OS_Port_GetFaultRing(0U, &coinc_rec);
+    bool s6b = (Task_CoincStkof_tcb.state == OS_TASK_STATE_TERMINATED &&
+                Task_CoincStkof_tcb.fault_total == 1U &&
+                got_coinc &&
+                strcmp(coinc_rec.task_name, "Task_CoincStkof") == 0 &&
+                ((coinc_rec.cfsr & 0x00100002UL) == 0x00100002UL));
+    if (!s6b) failed_mask |= (1UL << 7);
+    all_ok = all_ok && s6b;
+    OS_SafePrintf("[L4-S6b] Coincident SP-near-PSPLIM MemManage: %s (type=%lu cfsr=0x%08lX cnt=%u %lu us)\r\n",
+                  s6b ? "PASS" : "FAIL",
+                  (unsigned long)(got_coinc ? coinc_rec.fault_type : 0U),
+                  (unsigned long)(got_coinc ? coinc_rec.cfsr : 0U),
+                  (unsigned)Task_CoincStkof_tcb.fault_total,
+                  (unsigned long)(got_coinc ? coinc_rec.contain_us : 0U));
+
+    /* --- S8: NULL Dereference Read & Write (0x00000000 via inline ASM) --- */
+    l4_state_save(L4_PHASE_RUNNING, 8U, 1U, scrub_delta, failed_mask, 0U);
+    (void)OS_EventSet(ctrl, EV_RUN_S8_NULL_R);
+    OS_Delay(40U);
+    os_fault_record_t nr_rec;
+    bool got_nr = OS_Port_GetFaultRing(0U, &nr_rec);
+    bool s8_r = (Task_NullRead_tcb.state == OS_TASK_STATE_TERMINATED &&
+                 got_nr &&
+                 nr_rec.fault_type == OS_FAULT_MEMMANAGE &&
+                 ((nr_rec.cfsr & 0x82UL) == 0x82UL) &&
+                 nr_rec.mmfar == 0x00000000UL &&
+                 nr_rec.checksum == OS_Fault_RecordChecksum(&nr_rec));
+
+    (void)OS_EventSet(ctrl, EV_RUN_S8_NULL_W);
+    OS_Delay(40U);
+    os_fault_record_t nw_rec;
+    bool got_nw = OS_Port_GetFaultRing(0U, &nw_rec);
+    bool s8_w = (Task_NullWrite_tcb.state == OS_TASK_STATE_TERMINATED &&
+                 got_nw &&
+                 nw_rec.fault_type == OS_FAULT_MEMMANAGE &&
+                 ((nw_rec.cfsr & 0x82UL) == 0x82UL) &&
+                 nw_rec.mmfar == 0x00000000UL &&
+                 nw_rec.checksum == OS_Fault_RecordChecksum(&nw_rec));
+    bool s8_ok = s8_r && s8_w;
+    if (!s8_ok) failed_mask |= (1UL << 8);
+    all_ok = all_ok && s8_ok;
+    OS_SafePrintf("[L4-S8] NULL Deref R/W (0x00000000 ASM)     : %s (rd=%d/%luus wr=%d/%luus mmfar=0x%lX)\r\n",
+                  s8_ok ? "PASS" : "FAIL",
+                  s8_r, (unsigned long)(got_nr ? nr_rec.contain_us : 0U),
+                  s8_w, (unsigned long)(got_nw ? nw_rec.contain_us : 0U),
+                  (unsigned long)(got_nw ? nw_rec.mmfar : 0xDEADUL));
+
+    /* --- S9: 16 KB (4x4 KB) Private Domain Scrub & Dual Latency (N=3 samples) --- */
+    l4_state_save(L4_PHASE_RUNNING, 9U, 1U, scrub_delta, failed_mask, 0U);
+    uint32_t s9_c_min = 0xFFFFFFFFUL, s9_c_max = 0U;
+    uint32_t s9_e2e_min = 0xFFFFFFFFUL, s9_e2e_max = 0U;
+    bool s9_ok = true;
+    for (uint32_t samp = 0U; samp < 3U; samp++) {
+        (void)OS_EventSet(ctrl, EV_RUN_S9_BIG);
+        /* Task_BigScrub (prio 12 > 6) preempted immediately, filled 16 KB, armed Task_S9Timer (prio 14)
+         * and faulted; PendSV returned directly here after 16 KB scrub + fault containment! */
+        uint32_t t1_resume = OS_Port_GetTimeUs32();
+        uint32_t e2e_us = (uint32_t)(t1_resume - g_s9_fault_t0_us);
+
+        uint32_t code_p = 0U;
+        bool got_p = (OS_QueueRecv(resq, &code_p, 1000U) == OS_OK && code_p == 0x901U);
+
+        os_fault_record_t b_rec;
+        bool got_b = OS_Port_GetFaultRing(0U, &b_rec);
+        uint32_t c_us = got_b ? b_rec.contain_us : 0U;
+        if (c_us < s9_c_min) s9_c_min = c_us;
+        if (c_us > s9_c_max) s9_c_max = c_us;
+        if (e2e_us < s9_e2e_min) s9_e2e_min = e2e_us;
+        if (e2e_us > s9_e2e_max) s9_e2e_max = e2e_us;
+
+        /* Independent Privileged inspection: ALL 16384 bytes MUST be zero immediately after fault! */
+        bool priv_zero = true;
+        const uint8_t *doms[4] = { g_dom_big0, g_dom_big1, g_dom_big2, g_dom_big3 };
+        for (int d = 0; d < 4 && priv_zero; d++) {
+            for (uint32_t i = 0U; i < 4096U; i++) {
+                if (doms[d][i] != 0U) { priv_zero = false; break; }
+            }
+        }
+
+        uint32_t code_z = 0U;
+        bool got_z = (OS_QueueRecv(resq, &code_z, 1000U) == OS_OK && code_z == 0x902U);
+        if (!(got_p && got_b && priv_zero && got_z)) {
+            s9_ok = false;
+            break;
+        }
+    }
+    s9_ok = s9_ok && (Task_BigScrub_tcb.fault_total == 3U);
+    if (!s9_ok) failed_mask |= (1UL << 9);
+    all_ok = all_ok && s9_ok;
+    OS_SafePrintf("[L4-S9] 16KB Scrub (N=3, 4x4KB Priv RW)     : %s (cleanup=%lu..%lu us, e2e=%lu..%lu us, flt=%u)\r\n",
+                  s9_ok ? "PASS" : "FAIL",
+                  (unsigned long)s9_c_min, (unsigned long)s9_c_max,
+                  (unsigned long)s9_e2e_min, (unsigned long)s9_e2e_max,
+                  (unsigned)Task_BigScrub_tcb.fault_total);
+
+    /* --- S10: Fault Ring Wraparound with Unique MMFAR Signatures (N=10 > 8) --- */
+    l4_state_save(L4_PHASE_RUNNING, 10U, 1U, scrub_delta, failed_mask, 0U);
+    (void)OS_EventSet(ctrl, EV_RUN_S10_RING);
+    bool s10_done = (OS_QueueRecv(resq, &rx, 5000U) == OS_OK && rx == 0xA00U);
+    uint32_t exact_slots = 0U;
+    for (uint32_t i = 0U; i < OS_FAULT_RING_SIZE; i++) {
+        os_fault_record_t rr;
+        uint32_t exp_mmfar = TIMER0_BASE + (4U * (9U - i));
+        if (OS_Port_GetFaultRing(i, &rr) &&
+            rr.fault_type == OS_FAULT_MEMMANAGE &&
+            ((rr.cfsr & 0x82UL) == 0x82UL) &&
+            rr.mmfar == exp_mmfar &&
+            rr.checksum == OS_Fault_RecordChecksum(&rr)) {
+            exact_slots++;
+        }
+    }
+    os_fault_record_t oob_rec;
+    bool oob_got = OS_Port_GetFaultRing(OS_FAULT_RING_SIZE, &oob_rec);
+    bool s10_ring_ok = s10_done && (Task_RingFlood_tcb.fault_total == 10U) &&
+                       (exact_slots == OS_FAULT_RING_SIZE) && !oob_got;
+    if (!s10_ring_ok) failed_mask |= (1UL << 10);
+    all_ok = all_ok && s10_ring_ok;
+    OS_SafePrintf("[L4-S10] Fault Ring Wraparound (N=10 MMFAR) : %s (flts=%u slots=%lu/%u exact oob=%s)\r\n",
+                  s10_ring_ok ? "PASS" : "FAIL",
+                  (unsigned)Task_RingFlood_tcb.fault_total,
+                  (unsigned long)exact_slots, (unsigned)OS_FAULT_RING_SIZE,
+                  oob_got ? "true" : "false");
+
+    /* --- S11: Uncontended OWNER_DEAD + 3-Level Transitive PI Fault + Syscall Probes --- */
+    l4_state_save(L4_PHASE_RUNNING, 11U, 1U, scrub_delta, failed_mask, 0U);
+    (void)OS_EventSet(ctrl, EV_RUN_S11_PI_LOW);
+    uint32_t b1 = 0U, b2 = 0U, b3 = 0U, b4 = 0U;
+    bool got_b1 = (OS_QueueRecv(resq, &b1, 1000U) == OS_OK);
+    bool got_b2 = (OS_QueueRecv(resq, &b2, 1000U) == OS_OK);
+    bool got_b3 = (OS_QueueRecv(resq, &b3, 1000U) == OS_OK);
+    /* Order of B02/B03 may interleave depending on prio 13 vs 11 -> match as set {0xB01, 0xB02, 0xB03} */
+    uint32_t pi_mask = 0U;
+    uint32_t bs[3] = { b1, b2, b3 };
+    for (int i = 0; i < 3; i++) {
+        if (bs[i] == 0xB01U) pi_mask |= 1U;
+        if (bs[i] == 0xB02U) pi_mask |= 2U;
+        if (bs[i] == 0xB03U) pi_mask |= 4U;
+    }
+    bool s11_pi = got_b1 && got_b2 && got_b3 && (pi_mask == 7U);
+
+    (void)OS_EventSet(ctrl, EV_RUN_S11_SYSPROBE);
+    bool s11_sys = (OS_QueueRecv(resq, &b4, 1000U) == OS_OK && b4 == 0xB04U);
+    bool s11_ok = s11_pi && s11_sys && g_l4_mpu_setup_ok;
+    if (!s11_ok) failed_mask |= (1UL << 11);
+    all_ok = all_ok && s11_ok;
+    OS_SafePrintf("[L4-S11] 3-Lvl PI + Uncont OWNER_DEAD + Sys : %s (pi_mask=0x%lX sys_probes=%d mpu_cfg=%d)\r\n",
+                  s11_ok ? "PASS" : "FAIL", (unsigned long)pi_mask, s11_sys, (int)g_l4_mpu_setup_ok);
+
+    /* Final timing drift & Fault Ring summary after ALL S1..S11 contained faults */
     os_tick_t ticks = OS_GetTicks();
     os_mem_info_t mi;
     OS_Kernel_GetMemInfo(&mi);
@@ -675,46 +1111,31 @@ static void Task_L4Orch_Func(void) {
         if (r.contain_us < min_us) min_us = r.contain_us;
         if (r.contain_us > max_us) max_us = r.contain_us;
     }
+    bool drift_ok = (drift == 0);
+    if (!drift_ok) failed_mask |= (1UL << 12);
+    all_ok = all_ok && drift_ok;
     OS_SafePrintf("[L4-METRICS] ContainedRing=%lu latency=%lu..%lu us | ticks=%llu hw_ms=%llu drift=%d ms\r\n",
                   (unsigned long)ring_n, (unsigned long)min_us, (unsigned long)max_us,
                   (unsigned long long)ticks, (unsigned long long)hw_ms, (int)drift);
 
-    /* S6b: Coincident SP-near-PSPLIM + forbidden TIMER0 read (verifies STKOF+DACCVIOL containment) */
-    l4_state_save(L4_PHASE_RUNNING, 62U, 1U, scrub_delta);
-    (void)OS_EventSet(ctrl, EV_RUN_S6_COINC);
-    OS_Delay(50U);
-    os_fault_record_t coinc_rec;
-    bool got_coinc = OS_Port_GetFaultRing(0U, &coinc_rec);
-    bool s6b = (Task_CoincStkof_tcb.state == OS_TASK_STATE_TERMINATED &&
-                Task_CoincStkof_tcb.fault_total == 1U &&
-                got_coinc &&
-                strcmp(coinc_rec.task_name, "Task_CoincStkof") == 0 &&
-                ((coinc_rec.cfsr & 0x00100002UL) == 0x00100002UL));
-    all_ok = all_ok && s6b;
-    OS_SafePrintf("[L4-S6b] Coincident SP-near-PSPLIM MemManage: %s (type=%lu cfsr=0x%08lX cnt=%u %lu us)\r\n",
-                  s6b ? "PASS" : "FAIL",
-                  (unsigned long)(got_coinc ? coinc_rec.fault_type : 0U),
-                  (unsigned long)(got_coinc ? coinc_rec.cfsr : 0U),
-                  (unsigned)Task_CoincStkof_tcb.fault_total,
-                  (unsigned long)(got_coinc ? coinc_rec.contain_us : 0U));
-
 #ifdef OS_DISABLE_FPU_SCRUB_FOR_TEST
     OS_SafePrintf("[L4-NEG-SUMMARY] FPU Negative Control %s (skipping S7 reboot).\r\n",
                   all_ok ? "PASS" : "FAIL");
-    l4_state_save(L4_PHASE_DONE, 99U, 1U, scrub_delta);
+    l4_state_save(L4_PHASE_DONE, 99U, 1U, scrub_delta, failed_mask,
+                  L4_FLAG_NEG_CTRL | (all_ok ? L4_FLAG_PASSED : 0U));
     OS_TaskExit();
 #else
     /* --- S7: Arm anti-reboot-loop state and verify Privileged fault MUST watchdog-reboot --- */
-    OS_SafePrintf("[L4-BOOT1] Scenarios S1-S6: %s | Arming S7 Privileged fault reboot check...\r\n",
-                  all_ok ? "ALL PASS" : "FAILURE DETECTED");
+    OS_SafePrintf("[L4-BOOT1] Scenarios S1-S11: %s (failed_mask=0x%08lX) | Arming S7 Privileged fault reboot check...\r\n",
+                  all_ok ? "ALL PASS" : "FAILURE DETECTED", (unsigned long)failed_mask);
     OS_Delay(60U);
     if (all_ok) {
-        l4_state_save(L4_PHASE_ARMED, 7U, 1U, scrub_delta);
+        l4_state_save(L4_PHASE_ARMED, 7U, 1U, scrub_delta, 0U, L4_FLAG_PASSED);
         (void)OS_EventSet(ctrl, EV_RUN_S7_PRIV_FLT);
         OS_Delay(500U);
         OS_SafePrintf("[L4-S7] FAIL: Privileged fault did NOT trigger watchdog reboot!\r\n");
     } else {
-        l4_state_save(L4_PHASE_DONE, 99U, 1U, scrub_delta);
+        l4_state_save(L4_PHASE_DONE, 99U, 1U, scrub_delta, failed_mask, 0U);
     }
     OS_TaskExit();
 #endif
@@ -738,21 +1159,30 @@ int main(void) {
     uint32_t prev_scen  = state_ok ? g_l4_state.scenario : 0U;
 
     if (prev_phase == L4_PHASE_ARMED) {
-        /* Boot #2 after deliberate S7 Privileged fault: verify fatal record, clear state so a
-         * subsequent reflash starts cleanly at Boot #1, and enter interactive Magenta Shell! */
+        /* Boot #2 after deliberate S7 Privileged fault: verify fatal record (incl. frame_valid, PC, LR),
+         * clear persistent state so a subsequent reset starts cleanly at Boot #1, and enter Shell! */
         g_l4_state.magic = 0U;
         __asm volatile ("dsb" ::: "memory");
         os_fault_record_t rec;
         bool has_rec = OS_Port_GetLastFault(&rec);
+        uintptr_t fl_lo = OS_Port_FlashStart();
+        uintptr_t fl_hi = OS_Port_FlashEnd();
+        uintptr_t fn_addr = ((uintptr_t)&Task_PrivFlt_Func) & ~(uintptr_t)1U;
         bool s7_ok = has_rec &&
                      (rec.fault_type == OS_FAULT_USAGEFAULT) &&
                      (rec.contained == 0U) &&
-                     (strcmp(rec.task_name, "Task_PrivFlt") == 0);
-        printf("[L4-BOOT2] S7 Privileged Fault Reboot Verify : %s (type=%lu task=%s contained=%u)\n",
+                     (strcmp(rec.task_name, "Task_PrivFlt") == 0) &&
+                     (rec.frame_valid == 1U) &&
+                     (rec.pc >= fn_addr && rec.pc < (fn_addr + 128U)) &&
+                     (rec.lr >= fl_lo && rec.lr < fl_hi);
+        printf("[L4-BOOT2] S7 Privileged Fault Reboot Verify : %s (type=%lu task=%s contained=%u fv=%u PC=0x%08lX LR=0x%08lX)\n",
                s7_ok ? "PASS" : "FAIL",
                (unsigned long)(has_rec ? rec.fault_type : 0U),
                has_rec ? rec.task_name : "<none>",
-               (unsigned)(has_rec ? rec.contained : 9U));
+               (unsigned)(has_rec ? rec.contained : 9U),
+               (unsigned)(has_rec ? rec.frame_valid : 0U),
+               (unsigned long)(has_rec ? rec.pc : 0U),
+               (unsigned long)(has_rec ? rec.lr : 0U));
         printf("================ [L4] COMPLETE (0 REBOOT LOOP, ENTERING SHELL) ================\n");
     } else if (prev_phase == L4_PHASE_RUNNING) {
         /* Unexpected reboot during a User-Mode scenario -> report immediately, NEVER loop! */
@@ -766,6 +1196,20 @@ int main(void) {
                has_rec ? rec.task_name : "<none>",
                (unsigned long)(has_rec ? rec.cfsr : 0U),
                (unsigned long)(has_rec ? rec.hfsr : 0U));
+    } else if (prev_phase == L4_PHASE_DONE) {
+        /* Previous Boot #1 ended in FAILED or NEG-CONTROL -> report accurately & clear magic for next reset! */
+        uint32_t prev_fail  = g_l4_state.failed_mask;
+        uint32_t prev_flags = g_l4_state.state_flags;
+        g_l4_state.magic = 0U;
+        __asm volatile ("dsb" ::: "memory");
+        if ((prev_flags & L4_FLAG_NEG_CTRL) != 0U) {
+            printf("[L4-PREV-RUN] NEG-CONTROL %s (failed_mask=0x%08lX); state cleared for next reset.\n",
+                   (prev_flags & L4_FLAG_PASSED) ? "PASS" : "FAIL",
+                   (unsigned long)prev_fail);
+        } else {
+            printf("[L4-PREV-RUN] FAILED scenarios=0x%08lX; state cleared for next reset.\n",
+                   (unsigned long)prev_fail);
+        }
     }
 
     (void)OS_TASK_CREATE_STATIC(Task_Heart,  Task_Heart_Func,  256, 10);
@@ -786,15 +1230,17 @@ int main(void) {
         (void)OS_TASK_CREATE_STATIC_ARG(Task_SecretProbe, Task_SecretProbe_Func,
                                         (uintptr_t)g_l4_kernel_secret, 256, 12, 0U);
 
-        /* Configure REG 2..5 MPU domains before OS_Start() */
-        (void)OS_MPU_AddTaskRegion(&Task_DomA_tcb, (uintptr_t)g_dom_a,      sizeof(g_dom_a),      OS_MPU_ATTR_USER_RW_DATA, false);
-        (void)OS_MPU_AddTaskRegion(&Task_DomA_tcb, (uintptr_t)g_dom_shared, sizeof(g_dom_shared), OS_MPU_ATTR_USER_RW_DATA, true);
-        (void)OS_MPU_AddTaskRegion(&Task_DomA_tcb, (uintptr_t)TIMER1_BASE,  4096U,                OS_MPU_ATTR_USER_DEVICE_MMIO, false);
+        /* Configure REG 2..5 MPU domains before OS_Start() and verify EVERY call == OS_OK! */
+        bool mpu_ok = true;
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_DomA_tcb, (uintptr_t)g_dom_a,      sizeof(g_dom_a),      OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_DomA_tcb, (uintptr_t)g_dom_shared, sizeof(g_dom_shared), OS_MPU_ATTR_USER_RW_DATA, true)  == OS_OK);
+        /* S1 preserves a strictly PRIVATE (allow_shared=false) MMIO region on TIMER1 */
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_DomA_tcb, (uintptr_t)TIMER1_BASE,  4096U,                OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_OK);
 
-        (void)OS_MPU_AddTaskRegion(&Task_DomB_tcb, (uintptr_t)g_dom_b,      sizeof(g_dom_b),      OS_MPU_ATTR_USER_RW_DATA, false);
-        (void)OS_MPU_AddTaskRegion(&Task_DomB_tcb, (uintptr_t)g_dom_shared, sizeof(g_dom_shared), OS_MPU_ATTR_USER_RO_DATA, true);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_DomB_tcb, (uintptr_t)g_dom_b,      sizeof(g_dom_b),      OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_DomB_tcb, (uintptr_t)g_dom_shared, sizeof(g_dom_shared), OS_MPU_ATTR_USER_RO_DATA, true)  == OS_OK);
 
-        (void)OS_MPU_AddTaskRegion(&Task_DomRoWrite_tcb, (uintptr_t)g_dom_shared, sizeof(g_dom_shared), OS_MPU_ATTR_USER_RO_DATA, true);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_DomRoWrite_tcb, (uintptr_t)g_dom_shared, sizeof(g_dom_shared), OS_MPU_ATTR_USER_RO_DATA, true) == OS_OK);
 
         /* S2 FPU tasks */
         (void)OS_TASK_CREATE_STATIC(Task_FpuWriter,  Task_FpuWriter_Func,  256, 14);
@@ -811,23 +1257,54 @@ int main(void) {
         /* S4 Restartable task with private + shared domains */
         (void)OS_TASK_CREATE_STATIC(Task_Restartable, Task_Restartable_Func, 256, 12);
         (void)OS_Kernel_SetTaskRestartPolicy(&Task_Restartable_tcb, true, 2U);
-        (void)OS_MPU_AddTaskRegion(&Task_Restartable_tcb, (uintptr_t)g_dom_rst,    sizeof(g_dom_rst),    OS_MPU_ATTR_USER_RW_DATA, false);
-        (void)OS_MPU_AddTaskRegion(&Task_Restartable_tcb, (uintptr_t)g_dom_rst_sh, sizeof(g_dom_rst_sh), OS_MPU_ATTR_USER_RW_DATA, true);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_Restartable_tcb, (uintptr_t)g_dom_rst,    sizeof(g_dom_rst),    OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_Restartable_tcb, (uintptr_t)g_dom_rst_sh, sizeof(g_dom_rst_sh), OS_MPU_ATTR_USER_RW_DATA, true)  == OS_OK);
 
         /* S5 & S6 Fault containment edge tasks */
         (void)OS_TASK_CREATE_STATIC(Task_SpInDom, Task_SpInDom_Func, 256, 12);
-        (void)OS_MPU_AddTaskRegion(&Task_SpInDom_tcb, (uintptr_t)g_dom_sp, sizeof(g_dom_sp), OS_MPU_ATTR_USER_RW_DATA, false);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_SpInDom_tcb, (uintptr_t)g_dom_sp, sizeof(g_dom_sp), OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
         /* Priority 7 (below Task_Period=8 & Task_Heart=10, above Task_L4Orch=6) so SysTick
          * preempts Task_SpInDomPendsv via PendSV without any SVC -> exercises pendsv_save_stack_corrupt */
         (void)OS_TASK_CREATE_STATIC(Task_SpInDomPendsv, Task_SpInDomPendsv_Func, 256, 7);
-        (void)OS_MPU_AddTaskRegion(&Task_SpInDomPendsv_tcb, (uintptr_t)g_dom_sp_pendsv, sizeof(g_dom_sp_pendsv),
-                                   OS_MPU_ATTR_USER_RW_DATA, false);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_SpInDomPendsv_tcb, (uintptr_t)g_dom_sp_pendsv, sizeof(g_dom_sp_pendsv),
+                                                 OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
         (void)OS_TASK_CREATE_STATIC(Task_SpBad,   Task_SpBad_Func,   256, 12);
         (void)OS_TASK_CREATE_STATIC(Task_Bkpt,    Task_Bkpt_Func,    256, 12);
         (void)OS_TASK_CREATE_STATIC_ARG(Task_CoincStkof, Task_CoincStkof_Func,
                                         (uintptr_t)Task_CoincStkof_stack, 256, 12, 0U);
 
-        /* S7 Privileged fault escalation & Boot #1 Coordinator */
+        /* S7 Privileged fault escalation & S8-S11 red-team tasks */
+        (void)OS_Kernel_MutexCreateShared("l4_uncont_mtx");
+        (void)OS_Kernel_MutexCreateShared("l4_pi_m1");
+        (void)OS_Kernel_MutexCreateShared("l4_pi_m2");
+
+        (void)OS_TASK_CREATE_STATIC(Task_NullRead,  Task_NullRead_Func,  256, 12);
+        (void)OS_TASK_CREATE_STATIC(Task_NullWrite, Task_NullWrite_Func, 256, 12);
+
+        (void)OS_TASK_CREATE_STATIC_PRIVILEGED(Task_S9Timer, Task_S9Timer_Func, 256, 14);
+        (void)OS_TASK_CREATE_STATIC(Task_BigScrub, Task_BigScrub_Func, 256, 12);
+        (void)OS_Kernel_SetTaskRestartPolicy(&Task_BigScrub_tcb, true, 3U);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_BigScrub_tcb, (uintptr_t)g_dom_big0, sizeof(g_dom_big0), OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_BigScrub_tcb, (uintptr_t)g_dom_big1, sizeof(g_dom_big1), OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_BigScrub_tcb, (uintptr_t)g_dom_big2, sizeof(g_dom_big2), OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_BigScrub_tcb, (uintptr_t)g_dom_big3, sizeof(g_dom_big3), OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
+
+        (void)OS_TASK_CREATE_STATIC(Task_RingFlood, Task_RingFlood_Func, 256, 12);
+        (void)OS_Kernel_SetTaskRestartPolicy(&Task_RingFlood_tcb, true, 10U);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_RingFlood_tcb, (uintptr_t)g_dom_ring_idx, sizeof(g_dom_ring_idx),
+                                                 OS_MPU_ATTR_USER_RW_DATA, true) == OS_OK);
+
+        (void)OS_TASK_CREATE_STATIC(Task_PiLow,  Task_PiLow_Func,  256,  9);
+        (void)OS_TASK_CREATE_STATIC(Task_PiMid,  Task_PiMid_Func,  256, 11);
+        (void)OS_TASK_CREATE_STATIC(Task_PiHigh, Task_PiHigh_Func, 256, 13);
+
+        (void)OS_TASK_CREATE_STATIC(Task_SysProbe, Task_SysProbe_Func, 256, 12);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_SysProbe_tcb, (uintptr_t)g_dom_sys_rw, sizeof(g_dom_sys_rw), OS_MPU_ATTR_USER_RW_DATA, false) == OS_OK);
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_SysProbe_tcb, (uintptr_t)g_dom_shared, sizeof(g_dom_shared), OS_MPU_ATTR_USER_RO_DATA, true)  == OS_OK);
+        /* Dedicated private MMIO window on UART1 (distinct from S1's private TIMER1) */
+        mpu_ok = mpu_ok && (OS_MPU_AddTaskRegion(&Task_SysProbe_tcb, (uintptr_t)UART1_BASE,   4096U,                OS_MPU_ATTR_USER_DEVICE_MMIO, false) == OS_OK);
+        g_l4_mpu_setup_ok = mpu_ok;
+
         (void)OS_TASK_CREATE_STATIC_PRIVILEGED(Task_PrivFlt, Task_PrivFlt_Func, 256, 15);
         (void)OS_TASK_CREATE_STATIC_PRIVILEGED(Task_L4Orch,  Task_L4Orch_Func,  512, 6);
     }

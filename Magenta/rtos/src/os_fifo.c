@@ -460,3 +460,71 @@ os_status_t OS_QueueSendFromISR(os_handle_t handle, const void *item) {
     int32_t r = queue_send_common(handle, item, OS_NO_WAIT, NULL, NULL);
     return (os_status_t)r;
 }
+
+#ifdef MAGENTA_HOST_TEST
+#include <assert.h>
+
+uint32_t OS_Fifo_CountCreatedByHost(const os_tcb_t *tcb) {
+    uint32_t n = 0U;
+    for (uint32_t i = 0U; i < OS_MAX_QUEUES; i++) {
+        if (g_queues[i].in_use && g_queues[i].creator_tcb == tcb) {
+            n++;
+        }
+    }
+    return n;
+}
+
+uint32_t OS_Fifo_CountTaskInWaitListHost(const os_tcb_t *tcb) {
+    uint32_t hits = 0U;
+    for (uint32_t i = 0U; i < OS_MAX_QUEUES; i++) {
+        if (!g_queues[i].in_use) continue;
+        for (const os_tcb_t *it = g_queues[i].send_wait_list; it != NULL; it = it->wait_next) {
+            if (it == tcb) hits++;
+        }
+        for (const os_tcb_t *it = g_queues[i].recv_wait_list; it != NULL; it = it->wait_next) {
+            if (it == tcb) hits++;
+        }
+    }
+    return hits;
+}
+
+bool OS_Fifo_TaskInTargetWaitListHost(const os_tcb_t *tcb) {
+    uint8_t idx = tcb->wait_obj_idx;
+    if (idx >= OS_MAX_QUEUES || !g_queues[idx].in_use) return false;
+    const os_tcb_t *list = (tcb->wait_obj_type == OS_WAIT_QUEUE_SEND)
+                               ? g_queues[idx].send_wait_list
+                               : g_queues[idx].recv_wait_list;
+    uint32_t hits = 0U;
+    for (const os_tcb_t *it = list; it != NULL; it = it->wait_next) {
+        if (it == tcb) hits++;
+    }
+    return hits == 1U;
+}
+
+void OS_Fifo_AssertInvariantsHost(void) {
+    for (uint32_t i = 0U; i < OS_MAX_QUEUES; i++) {
+        if (!g_queues[i].in_use) {
+            assert(g_queues[i].send_wait_list == NULL);
+            assert(g_queues[i].recv_wait_list == NULL);
+            continue;
+        }
+        assert(g_queues[i].count <= g_queues[i].capacity);
+        uint32_t steps = 0U;
+        for (const os_tcb_t *it = g_queues[i].send_wait_list; it != NULL; it = it->wait_next) {
+            assert(it->state == OS_TASK_STATE_BLOCKED);
+            assert(it->wait_obj_type == OS_WAIT_QUEUE_SEND);
+            assert(it->wait_obj_idx == i);
+            steps++;
+            assert(steps <= 64U);
+        }
+        steps = 0U;
+        for (const os_tcb_t *it = g_queues[i].recv_wait_list; it != NULL; it = it->wait_next) {
+            assert(it->state == OS_TASK_STATE_BLOCKED);
+            assert(it->wait_obj_type == OS_WAIT_QUEUE_RECV);
+            assert(it->wait_obj_idx == i);
+            steps++;
+            assert(steps <= 64U);
+        }
+    }
+}
+#endif

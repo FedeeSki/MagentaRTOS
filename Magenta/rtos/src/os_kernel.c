@@ -3,6 +3,7 @@
 #include "os_time.h"
 #include "os_sync.h"
 #include "os_syscall.h"
+#include "os_fault_core.h"
 #include <stddef.h>
 #include <string.h>
 
@@ -446,6 +447,7 @@ void OS_Init(void) {
     OS_Time_Init();
     OS_Ipc_Init();
     OS_Syscall_Init();
+    OS_Fault_RingReset();
 
 #ifndef MAGENTA_HOST_TEST
     /* Hardware main-stack overflow protection via ARMv8-M MSPLIM */
@@ -530,6 +532,19 @@ os_status_t OS_Internal_TaskExit(void) {
         return OS_ERR_PERM;
     }
 
+    /* Detach defensively from any wait/sleep list, release mutexes & reclaim IPC */
+    OS_Ipc_DetachBlockedTaskLocked(currentTCB);
+    if (currentTCB->in_sleep_list) {
+        OS_Time_SleepRemove(currentTCB);
+    }
+    currentTCB->wait_obj_type = OS_WAIT_NONE;
+    currentTCB->wait_obj_idx  = 0U;
+    currentTCB->blocked_mutex = NULL;
+    currentTCB->wait_ret_slot = NULL;
+    currentTCB->wait_buf      = NULL;
+    currentTCB->wait_mask     = 0U;
+    currentTCB->wait_options  = 0U;
+
     /* Release owned mutexes (clean exit -> OS_OK) and reclaim task-created IPC objects */
     OS_Sync_ReleaseAllOwnedMutexes(currentTCB, false);
     (void)OS_Ipc_ReclaimTaskObjectsLocked(currentTCB);
@@ -555,7 +570,8 @@ bool OS_Kernel_HandleUserFault(os_tcb_t *tcb) {
     OS_CRITICAL_STATE();
     OS_ENTER_CRITICAL();
 
-    /* 1. Detach from scheduler ready queue & sleep list */
+    /* 1. Detach from any IPC wait_list (incl. mutex PI recalc), ready queue & sleep list */
+    OS_Ipc_DetachBlockedTaskLocked(tcb);
     OS_Kernel_ReadyRemove(tcb);
     if (tcb->in_sleep_list) {
         OS_Time_SleepRemove(tcb);

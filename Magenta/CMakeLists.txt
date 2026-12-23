@@ -48,6 +48,7 @@ set(MAGENTA_C_SOURCES
     # Layer 1: Microkernel Core O(1) & Porting
     rtos/src/os_kernel.c
     rtos/src/os_time.c
+    rtos/src/os_fault_core.c
     rtos/port/os_port.c
 
     # Layer 2: IPC & Sync

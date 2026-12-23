@@ -1,5 +1,6 @@
 #include "os_kernel.h"
 #include "os_port.h"
+#include "os_fault_core.h"
 #include "os_time.h"
 #include "os_syscall.h"
 
@@ -11,6 +12,15 @@
 #include "hardware/structs/m33.h"
 #include <stdio.h>
 #include <string.h>
+
+_Static_assert(OS_FAULT_CFSR_IMPRECISERR_BIT == M33_CFSR_BFSR_IMPRECISERR_BITS,
+               "OS_FAULT_CFSR_IMPRECISERR_BIT must match M33_CFSR_BFSR_IMPRECISERR_BITS");
+_Static_assert(OS_FAULT_CFSR_STKERR_BIT == M33_CFSR_BFSR_STKERR_BITS,
+               "OS_FAULT_CFSR_STKERR_BIT must match M33_CFSR_BFSR_STKERR_BITS");
+_Static_assert(OS_FAULT_CFSR_STKOF_BIT == M33_CFSR_UFSR_STKOF_BITS,
+               "OS_FAULT_CFSR_STKOF_BIT must match M33_CFSR_UFSR_STKOF_BITS");
+_Static_assert((OS_FAULT_CFSR_MSTKERR_BIT & M33_CFSR_MMFSR_BITS) == (1UL << (M33_CFSR_MMFSR_LSB + 4U)),
+               "OS_FAULT_CFSR_MSTKERR_BIT must match ARMv8-M MMFSR bit 4");
 
 /* Linker symbols verified from Pico SDK RP2350 linker script + Magenta linker overrides */
 extern uint8_t __magenta_user_flash_end__;
@@ -41,11 +51,6 @@ static os_fault_record_t __uninitialized_ram(g_boot_fault_record);
 static os_fault_record_t g_last_fault_copy;
 static bool g_has_last_fault = false;
 
-/* Live Fault Ring for contained User-Mode faults (newest indexed at 0 via OS_Port_GetFaultRing) */
-static os_fault_record_t g_fault_ring[OS_FAULT_RING_SIZE];
-static uint32_t          g_fault_ring_head  = 0U; /* Next write slot */
-static uint32_t          g_fault_ring_count = 0U; /* Valid entries <= OS_FAULT_RING_SIZE */
-
 /* Idempotent containment reentry guard (max 1 entry before OS_Scheduler resets to 0) */
 static volatile uint32_t g_contain_reentry_count = 0U;
 
@@ -67,17 +72,6 @@ static void fault_park_stub(void) {
 
 void OS_Port_ResetContainGuard(void) {
     g_contain_reentry_count = 0U;
-}
-
-static uint32_t fault_record_checksum(const os_fault_record_t *rec) {
-    const uint8_t *p = (const uint8_t *)rec;
-    uint32_t h = 2166136261UL; /* FNV-1a */
-    /* Skip magic (0..3) and checksum (4..7) */
-    for (size_t i = 8; i < sizeof(os_fault_record_t); i++) {
-        h ^= p[i];
-        h *= 16777619UL;
-    }
-    return h;
 }
 
 static const char *fault_type_str(uint32_t ft) {
@@ -104,18 +98,8 @@ static const char *fault_type_str(uint32_t ft) {
 uint32_t OS_Fault_TryContainUserFault(uint32_t fault_type, uint32_t frame_ptr, uint32_t exc_return) {
     uint32_t t0_us = OS_Port_GetTimeUs32();
 
-    /* Strict containment eligibility checks (fail-closed -> Kernel reboot) */
-    if (g_contain_reentry_count >= 1U) {
-        return 0U;
-    }
-    if (!OS_Kernel_IsStarted()) {
-        return 0U;
-    }
-    if (fault_type == OS_FAULT_HARDFAULT) {
-        return 0U;
-    }
-    /* Bits [3:2] of EXC_RETURN must be 0b11 (return to Thread Mode using PSP) */
-    if ((exc_return & 0x0CUL) != 0x0CUL) {
+    /* Strict staged containment eligibility checks (fail-closed -> Kernel reboot) */
+    if (!OS_Fault_PreGate(g_contain_reentry_count, OS_Kernel_IsStarted(), fault_type, exc_return)) {
         return 0U;
     }
 
@@ -127,30 +111,24 @@ uint32_t OS_Fault_TryContainUserFault(uint32_t fault_type, uint32_t frame_ptr, u
     uint32_t bfar  = scb_hw->bfar;
 
     /* Imprecise BusFault (IMPRECISERR) cannot be safely attributed -> escalate to reboot */
-    if ((cfsr & M33_CFSR_BFSR_IMPRECISERR_BITS) != 0U) {
+    if (!OS_Fault_CfsrContainable(cfsr)) {
         return 0U;
     }
 
     /* Validate currentTCB is a live, Unprivileged, non-Idle task inside SRAM */
     os_tcb_t *tcb = currentTCB;
-    uintptr_t tcb_addr = (uintptr_t)tcb;
-    uintptr_t sram_lo  = (uintptr_t)SRAM_BASE;
-    uintptr_t sram_hi  = (uintptr_t)SRAM_END;
-    if (tcb == NULL ||
-        (tcb_addr & 3U) != 0U ||
-        tcb_addr < sram_lo ||
-        tcb_addr > (sram_hi - sizeof(os_tcb_t))) {
+    if (!OS_Fault_TcbPtrValid((uintptr_t)tcb, (uintptr_t)SRAM_BASE,
+                              (uintptr_t)SRAM_END, sizeof(os_tcb_t))) {
         return 0U;
     }
-    if (tcb == OS_Kernel_GetIdleTCB() ||
-        (tcb->flags & OS_TASK_FLAG_PRIVILEGED) != 0U) {
+    if (!OS_Fault_TaskContainable(tcb == OS_Kernel_GetIdleTCB(), tcb->flags)) {
         return 0U;
     }
 
     /* Re-check CFSR after DSB before touching SHCSR (in case IMPRECISERR surfaced late) */
     __asm volatile ("dsb\n\tisb\n" ::: "memory");
     uint32_t cfsr_post = scb_hw->cfsr;
-    if ((cfsr_post & M33_CFSR_BFSR_IMPRECISERR_BITS) != 0U) {
+    if (!OS_Fault_CfsrContainable(cfsr_post)) {
         return 0U;
     }
     cfsr |= cfsr_post;
@@ -201,38 +179,23 @@ uint32_t OS_Fault_TryContainUserFault(uint32_t fault_type, uint32_t frame_ptr, u
     }
     rec.task_name[OS_TASK_NAME_MAX - 1U] = '\0';
 
-    const uint32_t bad_stack_bits = (1UL << 4)  /* MMFSR.MSTKERR */
-                                  | (1UL << 12) /* BFSR.STKERR   */
-                                  | (1UL << 20);/* UFSR.STKOF    */
-    if ((fault_type != OS_FAULT_STACK_CORRUPT) &&
-        ((cfsr & bad_stack_bits) == 0U) &&
-        ((frame_ptr & 3U) == 0U)) {
-        uintptr_t lo = (uintptr_t)tcb->stack_base;
-        uintptr_t hi = lo + (uintptr_t)tcb->stack_size_bytes;
-        if (hi > lo && frame_ptr >= lo && frame_ptr <= hi && ((hi - frame_ptr) >= 32U)) {
-            const volatile uint32_t *frame = (const volatile uint32_t *)(uintptr_t)frame_ptr;
-            rec.lr          = frame[5];
-            rec.pc          = frame[6];
-            rec.psr         = frame[7];
-            rec.frame_valid = 1U;
-        }
+    if (OS_Fault_FrameBoundsValid(fault_type, cfsr, (uintptr_t)frame_ptr,
+                                  (uintptr_t)tcb->stack_base, tcb->stack_size_bytes)) {
+        const volatile uint32_t *frame = (const volatile uint32_t *)(uintptr_t)frame_ptr;
+        rec.lr          = frame[5];
+        rec.pc          = frame[6];
+        rec.psr         = frame[7];
+        rec.frame_valid = 1U;
     }
 
     /* 3. Release mutexes (OS_ERR_OWNER_DEAD), reclaim IPC, abort SSH if needed, restart or quarantine */
     bool restarted = OS_Kernel_HandleUserFault(tcb);
     rec.restarted  = restarted ? 1U : 0U;
     rec.contain_us = (uint32_t)(OS_Port_GetTimeUs32() - t0_us);
-    rec.checksum   = fault_record_checksum(&rec);
+    rec.checksum   = OS_Fault_RecordChecksum(&rec);
 
     /* 4. Record in live circular Fault Ring */
-    OS_CRITICAL_STATE();
-    OS_ENTER_CRITICAL();
-    g_fault_ring[g_fault_ring_head] = rec;
-    g_fault_ring_head = (g_fault_ring_head + 1U) % OS_FAULT_RING_SIZE;
-    if (g_fault_ring_count < OS_FAULT_RING_SIZE) {
-        g_fault_ring_count++;
-    }
-    OS_EXIT_CRITICAL();
+    OS_Fault_RingPush(&rec);
 
     /* 5. Non-blocking diagnostic log */
     OS_LogPrintfNonBlocking(
@@ -263,20 +226,7 @@ uint32_t OS_Fault_TryContainUserFault(uint32_t fault_type, uint32_t frame_ptr, u
 }
 
 bool OS_Port_GetFaultRing(uint32_t index, os_fault_record_t *out_record) {
-    if (out_record == NULL) {
-        return false;
-    }
-    OS_CRITICAL_STATE();
-    OS_ENTER_CRITICAL();
-    if (index >= g_fault_ring_count) {
-        OS_EXIT_CRITICAL();
-        return false;
-    }
-    /* index 0 = most recent contained fault */
-    uint32_t slot = (g_fault_ring_head + OS_FAULT_RING_SIZE - 1U - index) % OS_FAULT_RING_SIZE;
-    *out_record = g_fault_ring[slot];
-    OS_EXIT_CRITICAL();
-    return true;
+    return OS_Fault_RingGet(index, out_record);
 }
 
 /*
@@ -322,13 +272,8 @@ void OS_Fault_Handler(uint32_t fault_type, uint32_t frame_ptr, uint32_t exc_retu
 
     /* Validate currentTCB pointer is within SRAM before dereferencing */
     os_tcb_t *tcb = currentTCB;
-    uintptr_t tcb_addr = (uintptr_t)tcb;
-    uintptr_t sram_lo = (uintptr_t)SRAM_BASE;
-    uintptr_t sram_hi = (uintptr_t)SRAM_END;
-    bool tcb_valid = (tcb != NULL) &&
-                     ((tcb_addr & 3U) == 0U) &&
-                     (tcb_addr >= sram_lo) &&
-                     (tcb_addr <= sram_hi - sizeof(os_tcb_t));
+    bool tcb_valid = OS_Fault_TcbPtrValid((uintptr_t)tcb, (uintptr_t)SRAM_BASE,
+                                          (uintptr_t)SRAM_END, sizeof(os_tcb_t));
 
     if (tcb_valid) {
         g_boot_fault_record.task_id = tcb->task_id;
@@ -341,39 +286,29 @@ void OS_Fault_Handler(uint32_t fault_type, uint32_t frame_ptr, uint32_t exc_retu
     }
 
     /* 3. Read stacked PC/LR/xPSR ONLY if stacking succeeded and frame_ptr is inside valid stack */
-    const uint32_t bad_stack_bits = (1UL << 4)  /* MMFSR.MSTKERR */
-                                  | (1UL << 12) /* BFSR.STKERR   */
-                                  | (1UL << 20);/* UFSR.STKOF    */
-
-    if ((fault_type != OS_FAULT_STACK_CORRUPT) &&
-        ((cfsr & bad_stack_bits) == 0U) &&
-        ((frame_ptr & 3U) == 0U)) {
-        uintptr_t lo = 0U;
-        uintptr_t hi = 0U;
-        if ((exc_return & 4U) != 0U) {
-            if (tcb_valid) {
-                lo = (uintptr_t)tcb->stack_base;
-                hi = lo + tcb->stack_size_bytes;
-            }
-        } else {
-            lo = (uintptr_t)&__StackBottom;
-            hi = (uintptr_t)&__StackTop;
+    uintptr_t lo = 0U;
+    uintptr_t hi = 0U;
+    if ((exc_return & 4U) != 0U) {
+        if (tcb_valid) {
+            lo = (uintptr_t)tcb->stack_base;
+            hi = lo + tcb->stack_size_bytes;
         }
+    } else {
+        lo = (uintptr_t)&__StackBottom;
+        hi = (uintptr_t)&__StackTop;
+    }
 
-        if ((hi > lo) &&
-            (frame_ptr >= lo) &&
-            (frame_ptr <= hi) &&
-            ((hi - frame_ptr) >= 32U)) {
-            const volatile uint32_t *frame = (const volatile uint32_t *)(uintptr_t)frame_ptr;
-            g_boot_fault_record.lr          = frame[5];
-            g_boot_fault_record.pc          = frame[6];
-            g_boot_fault_record.psr         = frame[7];
-            g_boot_fault_record.frame_valid = 1U;
-        }
+    if ((hi > lo) &&
+        OS_Fault_FrameBoundsValid(fault_type, cfsr, (uintptr_t)frame_ptr, lo, (uint32_t)(hi - lo))) {
+        const volatile uint32_t *frame = (const volatile uint32_t *)(uintptr_t)frame_ptr;
+        g_boot_fault_record.lr          = frame[5];
+        g_boot_fault_record.pc          = frame[6];
+        g_boot_fault_record.psr         = frame[7];
+        g_boot_fault_record.frame_valid = 1U;
     }
 
     /* 4. Finalize checksum & commit magic atomically */
-    g_boot_fault_record.checksum = fault_record_checksum(&g_boot_fault_record);
+    g_boot_fault_record.checksum = OS_Fault_RecordChecksum(&g_boot_fault_record);
     __asm volatile ("dmb" ::: "memory");
     g_boot_fault_record.magic = OS_FAULT_RECORD_MAGIC;
     __asm volatile ("dsb" ::: "memory");
@@ -388,7 +323,7 @@ void OS_Port_FaultRecordBootCheck(void) {
     memset(&g_last_fault_copy, 0, sizeof(g_last_fault_copy));
 
     if (g_boot_fault_record.magic == OS_FAULT_RECORD_MAGIC) {
-        uint32_t expected = fault_record_checksum(&g_boot_fault_record);
+        uint32_t expected = OS_Fault_RecordChecksum(&g_boot_fault_record);
         /* Always invalidate .uninitialized_data magic immediately so next normal reboot is clean */
         g_boot_fault_record.magic = 0U;
         __asm volatile ("dmb" ::: "memory");

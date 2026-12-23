@@ -210,6 +210,13 @@ typedef struct {
     uint32_t global_req_rx;
     uint32_t rekey_rx;
     uint32_t window_exceeded_rx;
+    uint32_t preauth_bad_svc_rx;
+    uint32_t preauth_rekey_rx;
+    uint32_t preauth_bad_userauth_rx;
+    uint32_t enc_bad_pkt_len_rx;
+    uint32_t enc_bad_mac_rx;
+    uint32_t enc_bad_pad_rx;
+    uint32_t enc_timeout_rx;
 } ssh_host_cov_t;
 
 void ssh_host_cov_reset(void);

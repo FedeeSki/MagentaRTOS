@@ -25,7 +25,7 @@ Ogni autorizzazione lato syscall dipende da un'unica bitmask nel TCB (`os_tcb_t:
 | Capability | Bit | Operazioni autorizzate |
 |---|---|---|
 | `OS_CAP_IPC_CREATE` | `0` | Creazione di semafori, mutex, code ed event flags |
-| `OS_CAP_IPC_LOOKUP` | `1` | Ricerca nel registro nomi (`OS_IpcFind`) |
+| `OS_CAP_IPC_LOOKUP` | `1` | Ricerca nel registro nomi (`OS_IpcFind`) ed enumerazione IPC (`OS_GetIpcInfo`, concessa anche con `OS_CAP_IPC_ADMIN`) |
 | `OS_CAP_IPC_ADMIN` | `2` | Distruzione di oggetti IPC creati da altri task User (mai oggetti kernel/boot) |
 | `OS_CAP_GPIO` | `3` | `OS_GpioSet` ristretto ai soli pin presenti in `tcb->allowed_gpio_mask` |
 | `OS_CAP_NET_INFO` | `4` | Telemetria rete/SSH (`OS_GetNetInfo`) |
@@ -39,13 +39,14 @@ Per impedire a un task applicativo difettoso o compromesso di bloccare lo stack 
 1. **Quota per-task**: ogni task User può possedere al massimo `OS_IPC_DEFAULT_USER_QUOTA = 4` oggetti IPC contemporanei (personalizzabile prima di `OS_Start()`), mentre i task Privileged hanno quota illimitata (`0xFF`).
 2. **Riserva Privileged per-pool**: gli ultimi `OS_IPC_PRIV_RESERVE = 4` slot di ciascun pool statico (`sem`/`mutex`/`queue`/`event`) sono riservati a creatori Privileged/boot.
 3. **Prefissi riservati**: i nomi che iniziano con `cyw43_`, `ssh_`, `lwip_` o `kern_` sono vietati ai creatori User (`OS_ERR_PERM`), impedendo il *name-squatting* prima dell'inizializzazione di rete.
-4. **ACL `OS_IPC_FLAG_KERNEL_ONLY`**: ogni oggetto creato da un task Privileged dopo `OS_Start()` (come `cyw43_mtx`, `cyw43_ev`, `ssh_crypto_mtx` e tutte le mailbox `lwIP`) viene marcato automaticamente `KERNEL_ONLY`. Qualsiasi operazione da User Mode — anche da un task con `OS_CAP_IPC_ADMIN` che conosca l'handle numerico esatto — fallisce con `OS_ERR_PERM`; inoltre `OS_Ipc_GetInfo()` maschera l'handle a `0x00000000` nella shell `ipc`.
+4. **ACL `OS_IPC_FLAG_KERNEL_ONLY`**: ogni oggetto creato da un task Privileged dopo `OS_Start()` (come `cyw43_mtx`, `cyw43_ev`, `ssh_crypto_mtx` e tutte le mailbox `lwIP`) viene marcato automaticamente `KERNEL_ONLY`. Qualsiasi operazione da User Mode — anche da un task con `OS_CAP_IPC_ADMIN` che conosca l'handle numerico esatto — fallisce con `OS_ERR_PERM`; inoltre `OS_Ipc_GetInfo()` richiede `OS_CAP_IPC_LOOKUP` o `OS_CAP_IPC_ADMIN` per chiamanti Unprivileged e maschera comunque a `0x00000000` tutti gli handle `KERNEL_ONLY`. Gli handle di oggetti User (non `KERNEL_ONLY`) restano descrittori generazionali anti-UAF piuttosto che capability crittografiche per-task: la rimozione di `OS_CAP_IPC_LOOKUP` limita la scoperta via nome/enumerazione, mentre `OS_IPC_FLAG_KERNEL_ONLY` costituisce il confine di accesso rigido verso le risorse del kernel.
 5. **Immunità delle ISR (`FromISR`)**: le varianti `OS_SemPostFromISR`, `OS_QueueSendFromISR` e `OS_EventSetFromISR` passano esplicitamente `caller = NULL` alle funzioni interne di [`os_sync.c`](../../Magenta/rtos/src/os_sync.c) e [`os_fifo.c`](../../Magenta/rtos/src/os_fifo.c), garantendo che un interrupt hardware (`IO_IRQ_BANK0` del CYW43439) che interrompa un task User non erediti mai le restrizioni ACL del task interrotto.
 
 ### Reclaim Automatico, Mutex Orfani e Robust Mutex (`OS_ERR_OWNER_DEAD`)
 
-Quando un task termina (`OS_TaskExit`) oppure subisce un fault contenuto (`OS_Kernel_HandleUserFault`), il kernel esegue due pulizie atomiche:
+Quando un task termina (`OS_TaskExit`) oppure subisce un fault contenuto (`OS_Kernel_HandleUserFault`), il kernel esegue tre pulizie atomiche:
 
+- **Scollegamento difensivo dalle liste di attesa (`OS_Ipc_DetachBlockedTaskLocked`)**: rimuove il TCB da tutte e 5 le `wait_list` IPC (`sem`, `mutex`, `queue_send`, `queue_recv`, `event`) ricalcolando la Priority Inheritance dei mutex eventualmente contesi (lo stesso helper è invocato anche in `OS_Ipc_OnTaskTimeout`), azzerando ogni possibilità di puntatori pendenti in `wait_list` o `sleep_list`.
 - **Rilascio di tutti i mutex posseduti (`OS_Sync_ReleaseAllOwnedMutexes`)**: in caso di fault (`from_fault = true`), il mutex passa al waiter di priorità più alta con stato **`OS_ERR_OWNER_DEAD (-14)`** (segnalando che la risorsa protetta potrebbe trovarsi in uno stato inconsistente ma che l'ownership è stata trasferita). Se non ci sono waiter al momento del crash, il flag `OS_IPC_FLAG_OWNER_DEAD` persiste sul mutex finché il primo chiamante successivo invoca `OS_MutexLock()`, acquisisce il mutex ricevendo `OS_ERR_OWNER_DEAD` e azzera il flag.
 - **Reclaim degli oggetti creati (`OS_Ipc_ReclaimTaskObjectsLocked`)**: semafori, code, event flags e mutex liberi creati dal task vengono distrutti subito (svegliando eventuali waiter con `OS_ERR_DESTROYED`). Se un mutex creato dal task morto è attualmente detenuto da un **terzo task**, viene marcato `OS_IPC_FLAG_ORPHANED`: il suo nome viene rimosso immediatamente dal registro (consentendo la creazione di un nuovo oggetto omonimo) e lo slot si autodistrugge all'ultimo `OS_MutexUnlock()`.
 
@@ -113,7 +114,7 @@ La verifica con controllo negativo sul silicio RP2350 (`-DOS_DISABLE_FPU_SCRUB_F
 
 ## 4.4 Fault Containment ARMv8-M e Task Recovery senza Reboot
 
-La separazione tra **fault applicativo** (contenibile) e **fault di kernel** (fatale, watchdog reboot anti-lockup) è il cuore della resilienza di Fase 4:
+La separazione tra **fault applicativo** (contenibile) e **fault di kernel** (fatale, watchdog reboot anti-lockup) è il cuore della resilienza di Fase 4. Tutta la logica decisionale pura (i 5 predicati progressivi `OS_Fault_PreGate`, `OS_Fault_CfsrContainable`, `OS_Fault_TcbPtrValid`, `OS_Fault_TaskContainable`, `OS_Fault_FrameBoundsValid`, la checksum FNV-1a `OS_Fault_RecordChecksum` e la gestione del Fault Ring circolare) è separata in [`os_fault_core.h`](../../Magenta/rtos/inc/os_fault_core.h) / [`os_fault_core.c`](../../Magenta/rtos/src/os_fault_core.c), così da essere testata white-box al `100%` di righe e branch su host mentre [`os_port.c`](../../Magenta/rtos/port/os_port.c) governa l'esatta sequenza di barriere (`DSB; ISB`) e registri MMIO Cortex-M33:
 
 ```mermaid
 flowchart TD
@@ -141,45 +142,68 @@ flowchart TD
 
 ---
 
-## 4.5 Verifica Sperimentale: Host (ASan+UBSan + Fuzzer SSHv2) e Silicio RP2350
+## 4.5 Verifica Sperimentale: Host (ASan+UBSan, Fuzzing, `gcov`) e Silicio RP2350
 
-### 1. Suite Host e Fuzzer SSHv2 a 2 Livelli (`./Magenta/scripts/run_host_tests.sh`)
+### 1. Suite Host, Fuzzer Stateful/SSHv2 e Gate di Copertura (`./Magenta/scripts/run_host_tests.sh`)
 
-Tutte e 6 le fasi host passano con `-Wall -Wextra -Werror -fsanitize=address,undefined`:
+Tutte e **8 le fasi** host compilano ed eseguono con `-Wall -Wextra -Werror -fsanitize=address,undefined` senza lasciare artefatti nel repository:
 
 | Fase | Contenuto verificato | Esito |
 |---:|---|---|
-| `1/6` | Gate `[NO-PRINTF-NET]` su `Magenta/net/` | PASS |
-| `2/6` | Gate `[ELF-CHECK-NEG-TEST]`: rileva segreto duplicato in `.rodata` (`SECRET-LEAK-IN-USER-FLASH`) senza stampare byte segreti | PASS |
-| `3/6` | `test_kernel_host`: 9 suite incl. capability, `allowed_gpio_mask`, setter congelati post-`OS_Start`, MPU `REG 2..5` & MMIO allowlist, `ValidateBlockingOut` su `SHARED` vs privato, fault recovery, backoff, finestra 10 s, SSH abort & quarantena | 9/9 PASS |
-| `4/6` | `test_ipc_host`: 11 suite incl. quote, riserva `OS_IPC_PRIV_RESERVE`, prefissi riservati, `KERNEL_ONLY` + `FromISR`, reclaim, mutex orfani, `OS_ERR_OWNER_DEAD`, `lwIP sys_arch` | 11/11 PASS |
-| `5/6` | `test_ssh_host`: crittografia, concorrenza single-SHA, protocollo negativo, contratto `os_shell.c`, 6 test E2E con `OpenSSH_10.2p1` reale | 5/5 PASS |
-| `6/6` | `test_ssh_fuzz_host` (`Seed=0x4D41473453534832`, 600 iterazioni): Livello 1 wire/KEX + Livello 2 cifrato/HMAC post-`NEWKEYS` | PASS (`0` crash, `0 B` leak) |
+| `1/8` | Gate `[NO-PRINTF-NET]` su `Magenta/net/` | PASS |
+| `2/8` | Gate `[ELF-CHECK-NEG-TEST]`: rileva segreto duplicato in `.rodata` (`SECRET-LEAK-IN-USER-FLASH`) senza stampare byte segreti | PASS |
+| `3/8` | `test_kernel_host`: 9 suite incl. capability, `allowed_gpio_mask`, setter congelati post-`OS_Start`, MPU `REG 2..5` & MMIO allowlist, `ValidateBlockingOut` su `SHARED` vs privato, fault recovery, backoff, finestra 10 s, SSH abort & quarantena | 9/9 PASS |
+| `4/8` | `test_ipc_host`: 11 suite incl. quote, riserva `OS_IPC_PRIV_RESERVE`, prefissi riservati, `KERNEL_ONLY` + `FromISR`, reclaim, mutex orfani, `OS_ERR_OWNER_DEAD`, `lwIP sys_arch` | 11/11 PASS |
+| `5/8` | `test_l3_adversarial_host`: white-box 100% su `os_fault_core.c` (tutti i gate, wraparound Fault Ring, FNV-1a); detach su tutte e 5 le `wait_list`; PI transitiva a 3 livelli + `OWNER_DEAD` non conteso via `HandleUserFault`; forging handle & gate `OS_Ipc_GetInfo`; esaurimento simultaneo dei 4 pool vs `OS_IPC_PRIV_RESERVE`; tutte le 9 basi MMIO allowlisted vs 12 periferiche critiche RP2350 + attacchi puntatore syscall; **fuzzer stateful del microkernel** (`852` episodi, `100,000` operazioni attive con verifica bidirezionale degli invarianti di `sleep_list`, `wait_list`, mutex e code dopo ogni operazione) | PASS (`0` errori) |
+| `6/8` | `test_ssh_host`: crittografia, concorrenza single-SHA, protocollo negativo, contratto `os_shell.c`, 6 test E2E con `OpenSSH_10.2p1` reale | 5/5 PASS |
+| `7/8` | `test_ssh_fuzz_host` (`Seed=0x4D41473453534832`, **881 iterazioni**, **19 stati server**): Livello 1 wire/KEX + Livello 2A–2G (violazioni di stato pre-auth `Expected SERVICE_REQUEST` e `KEXINIT` rekey, mutazioni cifrate post-`NEWKEYS` incl. 32 bit-flip su `pkt_len`, bad MAC, bit-flip ciphertext, bad padding, desync sequence number, timeout pacchetto troncato, 24 boundary di troncamento, protezione `CHANNEL_EOF`/`CHANNEL_CLOSE` con `recip != 0`, 5 test negativi auth-bypass e difese `max_auth_attempts`, `idle_timeout`, `RX buffer full`) | PASS (`0` crash, `0 B` leak) |
+| `8/8` | **Coverage Gate `gcov`** (isolato in directory temporanea con `-O0 -g --coverage -fprofile-update=atomic`, aggregando tutte e 5 le suite host su `.o` condivisi) | 6/6 PASS |
 
-Copertura minima verificata direttamente **lato server** in `ssh_server.c` (`#ifdef MAGENTA_HOST_TEST`):
-- **Livello 1 da solo** (prima di avviare il Livello 2): `banner >= 150`, `kexinit >= 100`, `kex_ecdh >= 50`.
-- **Totale 12 categorie parser** (tutte `>= 50`): `banner >= 50`, `kexinit >= 50`, `kex_ecdh >= 50`, `service_req >= 50`, `userauth >= 50`, `channel_open >= 50`, `channel_req >= 50`, `channel_data >= 50`, `window_adjust >= 50`, `global_req >= 50`, `rekey >= 50`, `window_exceeded >= 50`. Picco heap statico Mbed TLS: `3912 B / 32768 B`, residuo finale `0 B`.
+Risultati del **Coverage Gate `gcov`** sui moduli critici di sicurezza:
 
-### 2. Verifica Live su Silicio Raspberry Pi Pico 2 WH (`TEST=L4` + Regressione `L1`–`L3`)
+| Modulo | Copertura Righe | Soglia Righe | Copertura Branch | Soglia Branch |
+|---|---:|---:|---:|---:|
+| [`os_fault_core.c`](../../Magenta/rtos/src/os_fault_core.c) | **100.00%** | `100.0%` | **100.00%** | `100.0%` |
+| [`os_mpu.c`](../../Magenta/rtos/src/os_mpu.c) | **98.68%** | `96.0%` | **93.75%** | `93.0%` |
+| [`os_sync.c`](../../Magenta/rtos/src/os_sync.c) | **97.84%** | `94.0%` | **86.30%** | `84.0%` |
+| [`os_fifo.c`](../../Magenta/rtos/src/os_fifo.c) | **97.19%** | `92.0%` | **85.89%** | `80.0%` |
+| [`os_syscall.c`](../../Magenta/rtos/src/os_syscall.c) | **79.63%** | `76.0%` | **72.16%** | `68.0%` |
+| [`ssh_server.c`](../../Magenta/net/ssh/ssh_server.c) | **90.78%** | `88.0%` | **74.34%** | `72.0%` |
 
-Tutti e 4 i firmware ARM Cortex-M33 (`L1`, `L2`, `L3`, `L4`) compilano con **0 warning** e `[ELF-CHECK] PASS` (rispettivamente 45, 26, 51 e 68 funzioni User-Mode transitive verificate).
+Contatori lato server verificati nel fuzzer SSHv2 (`#ifdef MAGENTA_HOST_TEST`): tutte e 12 le categorie principali del parser `>= 50` (con `banner >= 150`, `kexinit >= 100`, `kex_ecdh >= 50` già al solo Livello 1), più tutti e 7 i contatori adversarial (`preauth_bad_svc_rx`, `preauth_rekey_rx`, `preauth_bad_userauth_rx`, `enc_bad_pkt_len_rx`, `enc_bad_mac_rx`, `enc_bad_pad_rx`, `enc_timeout_rx` tutti `> 0`). Picco heap statico Mbed TLS: `3912 B / 32768 B`, residuo finale `0 B`.
 
-Risultati misurati dal vivo su `TEST=L4` (`DEMCR = 0x00110000`, `SDME = 1`, `SHCSR = 0x000F0000`):
+### 2. Verifica Live su Silicio Raspberry Pi Pico 2 WH (`TEST=L4` S1–S11 + `TEST=L3` Quarantena & Soak)
+
+Tutti e 4 i firmware ARM Cortex-M33 (`L1`, `L2`, `L3`, `L4`) compilano con **0 warning** e `[ELF-CHECK] PASS` (rispettivamente `45`, `26`, `51` e `77` funzioni User-Mode transitive verificate).
+
+Risultati misurati dal vivo su **3 cicli completi Boot #1 + Boot #2** di `TEST=L4` (`DEMCR = 0x00110000`, `SDME = 1`, `SHCSR = 0x000F0000`):
 
 | Scenario `TEST=L4` | Comportamento osservato su RP2350 | Latenza contenimento | Esito |
 |---|---|---:|---|
-| **S1** — MPU `REG 2..5` + `TIMER1` MMIO + `.magenta_kernel_secrets` | `Task_DomA` accede a RW privato, RW condiviso e `TIMER1` (`0x400B8028`), `QueueRecv` su `SHARED` rifiutata (`OS_ERR_PARAM`); `Task_DomB` (cross-domain), `Task_DomRoWrite` (scrittura RO) e `Task_SecretProbe` (Flash segreti) contenuti via `MemManage` (`CFSR=0x00000082`) | `32–62 µs` | PASS |
-| **S2** — FPU Scrubbing (`S0–S31 + FPSCR`) | Switch normale + post-fault (`FPCCR.LSPACT` disarmato, `OS_FPU_OWNER_DIRTY`): residuo `0x0`, `scrubs = 3`. Controllo negativo (`-DOS_DISABLE_FPU_SCRUB_FOR_TEST=ON`): fuga reale `leaked_or = 0x41424344`, `scrubs = 0` | `35 µs` | PASS |
-| **S3** — Capability, GPIO mask, Quote, `KERNEL_ONLY`, Robust Mutex | `kern_priv_mtx` negato (`OS_ERR_PERM`) sia per nome sia per handle esatto; `GPIO14=OK`, `GPIO15=ERR_PERM`; quota `2` applicata; crash di `Task_MutexCrasher` consegna `OS_ERR_OWNER_DEAD` a `Task_MutexWaiter` e riuso immediato del nome orfano | `69 µs` | PASS |
-| **S4** — `RESTARTABLE` Recovery & Quarantena | 2 riavvii automatici (`50 ms`, `100 ms`) con azzeramento del dominio RW privato e conservazione del dominio `SHARED`, quarantena al 3° crash (`max_restarts = 2`) | `50–80 µs` | PASS |
-| **S5** — Stack Corrupt (`SVC`, `PendSV`, `spbad`) | `Task_SpInDom` (`svcall_stack_corrupt`, `41 µs`), `Task_SpInDomPendsv` senza SVC (`pendsv_save_stack_corrupt`, `28 µs`, tick e `BASEPRI` preservati), `Task_SpBad` (`MSTKERR`, `18 µs`, `fault_total = 1`) | `18–41 µs` | PASS |
-| **S6a / S6b** — `BKPT #0` & Coincidente `SP=PSPLIM+8` + `TIMER0` | `DebugMonitor` contenuto (`type=6`, `29 µs`); fault coincidente `MemManage + STKOF` (`CFSR=0x00100082`, `cnt=1`) contenuto senza reboot (`28 µs`) | `28–29 µs` | PASS |
-| **S7** — Escalation Kernel/Privileged (`Task_PrivFlt`) | Watchdog reboot controllato + verifica su Boot #2 del record in `.uninitialized_data` (`UsageFault`, `Task_PrivFlt`, `contained = 0`), ingresso pulito in shell senza reboot loop | — | PASS |
-| **Metriche live** | `ContainedRing = 8`, latenza `18–80 µs`, **`drift = 0 ms`** (`ticks = 730`, `hw_ms = 730`) | `18–80 µs` | PASS |
+| **S1** — MPU `REG 2..5` + `TIMER1` MMIO + `.magenta_kernel_secrets` | `Task_DomA` accede a RW privato, RW condiviso e `TIMER1` privato (`0x400B8028`), `QueueRecv` su `SHARED` rifiutata (`OS_ERR_PARAM`); `Task_DomB` (cross-domain), `Task_DomRoWrite` (scrittura RO) e `Task_SecretProbe` (Flash segreti) contenuti via `MemManage` (`CFSR=0x00000082`) | `39–72 µs` | PASS |
+| **S2** — FPU Scrubbing (`S0–S31 + FPSCR`) | Switch normale + post-fault (`FPCCR.LSPACT` disarmato, `OS_FPU_OWNER_DIRTY`): residuo `0x0`, `scrubs = 3`. Controllo negativo (`-DOS_DISABLE_FPU_SCRUB_FOR_TEST=ON`): fuga reale `leaked_or = 0x41424344`, `scrubs = 0` + verifica reset `[L4-PREV-RUN]` | `36 µs` | PASS |
+| **S3** — Capability, GPIO mask, Quote, `KERNEL_ONLY`, Robust Mutex | `kern_priv_mtx` negato (`OS_ERR_PERM`) sia per nome sia per handle esatto; `GPIO14=OK`, `GPIO15=ERR_PERM`; quota `2` applicata; crash di `Task_MutexCrasher` consegna `OS_ERR_OWNER_DEAD` a `Task_MutexWaiter` e riuso immediato del nome orfano | `63–69 µs` | PASS |
+| **S4** — `RESTARTABLE` Recovery & Quarantena | 2 riavvii automatici (`50 ms`, `100 ms`) con azzeramento del dominio RW privato e conservazione del dominio `SHARED`, quarantena al 3° crash (`max_restarts = 2`) | `45–73 µs` | PASS |
+| **S5** — Stack Corrupt (`SVC`, `PendSV`, `spbad`) | `Task_SpInDom` (`svcall_stack_corrupt`, `39–41 µs`), `Task_SpInDomPendsv` senza SVC (`pendsv_save_stack_corrupt`, `34–35 µs`, tick e `BASEPRI` preservati), `Task_SpBad` (`MSTKERR`, `23–26 µs`, `fault_total = 1`) | `23–41 µs` | PASS |
+| **S6a / S6b** — `BKPT #0` & Coincidente `SP=PSPLIM+8` + `TIMER0` | `DebugMonitor` contenuto (`type=6`, `32–33 µs`); fault coincidente `MemManage + STKOF` (`CFSR=0x00100082`, `cnt=1`) contenuto senza reboot (`35–37 µs`) | `32–37 µs` | PASS |
+| **S8** — Dereferenziazione `NULL` (`0x00000000`) R/W in ASM | `Task_NullRead` (`37–41 µs`) e `Task_NullWrite` (`35–38 µs`) contenuti con `MemManage + DACCVIOL + MMARVALID`, `mmfar = 0x0` | `35–41 µs` | PASS |
+| **S9** — Worst-case Scrubbing **`16 KB` (`4 × 4 KB` RW privati)** | `N = 3` cicli per boot (`9` campioni totali) su `Task_BigScrub` (`RESTARTABLE`) con misura hardware end-to-end da `Task_S9Timer`: cleanup+scrub **`115–132 µs`**, **end-to-end fault-to-resume `271–286 µs`**, pattern azzerato a `0` a ogni riavvio | `115–132 µs` (`271–286 µs` e2e) | PASS |
+| **S10** — Wraparound live Fault Ring (`N = 10` fault consecutivi) | `Task_RingFlood` genera `10` `MMFAR` univoci (`TIMER0_BASE + 4*k`): gli `8` slot del ring restituiscono esattamente gli ultimi `8/8` in ordine inverso (`oob = false`) | `46–65 µs` | PASS |
+| **S11** — PI Transitiva 3-livelli + `OWNER_DEAD` non conteso + Syscall Probes | Catena PI `9 → 11 → 13` con fault del proprietario (`Task_PiLow`, `60–63 µs`), `OS_ERR_OWNER_DEAD` persistito su mutex non conteso, controlli positivi + 5 sonde syscall adversarial da `Task_SysProbe` (MMIO privato `UART1`, `USER_RO_DATA`, dominio di un altro task, straddling bordo, wraparound) tutte respinte (`pi_mask=0x7`, `sys_probes=1`, `mpu_cfg=1`) | `60–63 µs` | PASS |
+| **S7** — Escalation Kernel/Privileged (`Task_PrivFlt`) + Boot #2 | Watchdog reboot controllato + verifica su Boot #2 del record in `.uninitialized_data` (`type=4`, `Task_PrivFlt`, `contained=0`, `fv=1`, `PC=0x100004D2` nel range di `Task_PrivFlt_Func`, `LR=0x1000A311` in Flash), stato `[L4-PREV-RUN]` pulito su hot-reset | — | PASS |
+| **Metriche live** | `ContainedRing = 8`, `failed_mask = 0x00000000`, **`drift = 0 ms`** (`ticks = 3956`, `hw_ms = 3956`) su 3/3 cicli | `23–73 µs` (256 B) / `115–132 µs` (16 KB) | PASS |
 
-Regressione live verificata su RP2350 anche per gli altri target:
-- **`TEST=L1`**: `[SELFTEST] NonAdmin: reboot=-4 gpio23=-4 ksem_del=-4 -> PASS`, comando `caps` operativo.
+> **Nota sugli scostamenti di latenza tra baseline ed estensione S1–S11**: confrontando le serie di 3 boot sulla baseline iniziale (scenari S1–S7, `18–77 µs`) con il binario esteso a 11 scenari (`23–73 µs` sui domini da 256 B), task come `Task_Bkpt` (`31–32` vs `32–33 µs`), `Task_SpInDom` (`38–41` vs `39–41 µs`), `Task_FpuCrasher` (`34–38` vs `36 µs`) e `Task_Restartabl` (`48–77` vs `45–73 µs`) restano allineati, mentre gli scostamenti significativi sono in aumento e tre scenari superano di `3–4 µs` il margine `+max(15%, +5 µs)`: `Task_SecretProb` (`35 → 43 µs`), `Task_SpInDomPen` (`26 → 35 µs`) e `Task_CoincStkof` (`29 → 37 µs`). Il fatto che tre scenari siano rientrati in baseline al solo variare del layout di `test_isolation.c` rende la sensibilità alle linee di cache XIP Flash una causa probabile, ma non isolata sperimentalmente: non è quindi escluso un piccolo costo fisso del refactoring di `os_fault_core.c`/`OS_Ipc_DetachBlockedTaskLocked`. Lo scostamento è comunque privo di impatto funzionale (`drift = 0 ms`).
+
+### 3. Verifica Live `TEST=L3` (Quarantena SSH OTA & Soak 180 s) e Regressione `L1`/`L2`
+
+- **`TEST=L1`**: boot pulito su RP2350 con `Task_NonAdmin` completato (`STATE = EXIT`), `drift = 0 ms` (`ticks = 3372`, `hw_ms = 3372`) e shell User Mode operativa.
 - **`TEST=L2`**: `ALL 6 USER-MODE IPC SCENARIOS PASSED (0 PRIVILEGED APP TASKS)`.
-- **`TEST=L3`**: `CYW43439` UP (`FromISR ok=179 err=0`), `crypto_hw=PASS`, `loopback_ssh=PASS (1284 ms)`, `ipc` maschera tutti gli 11 handle `KERNEL_ONLY` a `0x00000000`. Verifiche live di contenimento senza reboot:
-  - Da USB CDC: `villain timer` (`MemManage`, `89 µs`), `villain gpio` (`UsageFault NOCP CFSR=0x00080000`, `90 µs`), `villain stkof` (`UsageFault STKOF CFSR=0x00100000`, `64 µs`) — tutti contenuti con riavvio automatico di `Task_Shell`.
-  - Da sessione **SSH reale over-the-air (`OpenSSH_10.2p1`)**: `ssh ... "villain timer"` contiene il `MemManage` di `Task_SshShell` in **`109 µs`**, restituisce al client il codice di uscita **`139`**, riavvia `Task_SshShell` e serve immediatamente le connessioni successive (`ssh ... "faults"` -> `rc = 0`, `ssh ... "uptime"` -> `rc = 0`, `drift = 0 ms`, `sessions = 3`, `auth_ok = 3`, `tx_drop = 0`).
+- **`TEST=L3` — Quarantena SSH Over-The-Air (`OpenSSH_10.2p1`)**:
+  1. Singolo crash `ssh ... "villain timer"` -> contenuto con `rc = 139`, seguito da attesa `11.5 s` (`> 10 s`) che verifica il reset della finestra di burst.
+  2. `4` crash ravvicinati `villain timer` in `4.84 s` -> al 4° crash `Task_SshShell` entra in quarantena (`STATE = EXIT`).
+  3. **Fail-fast verificato**: la 5ª connessione `exec` (`0.99 s`, `exec request failed on channel 0`) e la 6ª connessione `shell` (`0.93 s`, `shell request failed on channel 0`) falliscono immediatamente senza appendere il client, mentre USB CDC, Wi-Fi e `Task_Heart` continuano con `drift = 0 ms` e `FromISR err = 0`.
+- **`TEST=L3` — Soak Live (180 s) & Recheck IPC**:
+  - `71` sessioni SSH autenticate consecutive (`uptime`, `ps`, `net`, `caps`, `faults`, `ipc`) alternate a `10` fault remoti contenuti (`villain timer` -> `rc = 139`) con riconnessione immediata (telemetria USB CDC `net`/`ps`/`uptime`/`ipc` a inizio e fine prova).
+  - Risultato al termine dei `180.1 s`: **`FromISR ok = 2946 err = 0`**, **`tx_drop = 0`**, **`drift = 0 ms`** e stack HWM piatti (`Task_SshShell 928/2048 B`, `Task_NetSsh 3128/8192 B`, `Task_Cyw43 620/4096 B`, `tcpip_thread 720/4096 B`).
+  - Recheck IPC dedicato su avvio `L3` pulito (`8` sessioni SSH + `1` fault remoto, uptime `20.8 s`): **`11 -> 11` oggetti IPC** (0 leak, tutti `KERNEL_ONLY` mascherati `0x00000000`, `FromISR err = 0`, `drift = 0 ms`).

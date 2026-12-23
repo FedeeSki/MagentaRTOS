@@ -184,3 +184,44 @@ bool OS_Time_Update(void) {
     OS_EXIT_CRITICAL();
     return need_switch;
 }
+
+#ifdef MAGENTA_HOST_TEST
+#include <assert.h>
+
+void OS_Time_AssertSleepListInvariantsHost(void) {
+    /* 1. Walk sleep_list_head verifying doubly-linked pointers, ascending wake_tick & bounds */
+    uint32_t list_cnt = 0U;
+    const os_tcb_t *prev = NULL;
+    for (const os_tcb_t *cur = sleep_list_head; cur != NULL; cur = cur->sleep_next) {
+        assert(cur->sleep_prev == prev);
+        assert(cur->in_sleep_list == 1U);
+        assert(cur->state == OS_TASK_STATE_SLEEPING || cur->state == OS_TASK_STATE_BLOCKED);
+        if (prev != NULL) {
+            /* Sorted non-decreasing wake_tick (wrap-safe signed 64-bit difference) */
+            assert((int64_t)(cur->wake_tick - prev->wake_tick) >= 0);
+        }
+        prev = cur;
+        list_cnt++;
+        assert(list_cnt <= 64U);
+    }
+
+    /* 2. Exact 1-to-1 bijection with every TCB's in_sleep_list flag */
+    uint32_t flag_cnt = 0U;
+    for (const os_tcb_t *t = OS_Kernel_GetTaskListHead(); t != NULL; t = t->all_next) {
+        uint32_t hits = 0U;
+        for (const os_tcb_t *cur = sleep_list_head; cur != NULL; cur = cur->sleep_next) {
+            if (cur == t) {
+                hits++;
+            }
+        }
+        if (t->in_sleep_list) {
+            assert(hits == 1U);
+            flag_cnt++;
+        } else {
+            assert(hits == 0U);
+            assert(t->sleep_prev == NULL && t->sleep_next == NULL);
+        }
+    }
+    assert(flag_cnt == list_cnt);
+}
+#endif
