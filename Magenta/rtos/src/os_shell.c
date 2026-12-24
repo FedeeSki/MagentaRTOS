@@ -1,5 +1,8 @@
 #include "os_shell.h"
 #include "magenta.h"
+#if defined(MAGENTA_FS_ENABLED)
+#include "mcc.h"
+#endif
 #ifndef MAGENTA_HOST_TEST
 #include "hardware/regs/addressmap.h"
 #endif
@@ -81,6 +84,11 @@ static void cmd_help(void) {
     OS_SafePrintf("  faults   - Show live contained Fault Ring & pre-reboot fault record\r\n");
     OS_SafePrintf("  reboot   - Reboot Pico 2 (requires OS_CAP_REBOOT)\r\n");
     OS_SafePrintf("  exit     - Close active SSH session (no-op on USB)\r\n");
+#if defined(MAGENTA_FS_ENABLED)
+    OS_SafePrintf("  pwd / cd / ls [-l] / mkdir / rmdir / touch / cat / rm / mv / cp\r\n");
+    OS_SafePrintf("  echo <txt> [>|>> file] / df / mkfs --force / clear / nano <file>\r\n");
+    OS_SafePrintf("  check <file.c> / run [-bg] <file.c> / jobs / kill  (Ctrl+C stops `run`)\r\n");
+#endif
     OS_SafePrintf("  villain <timer|resets|gpio|stkof|stkedge|spbad|bkpt|syscall|ipc_sp>\r\n");
 }
 
@@ -306,7 +314,12 @@ static void cmd_mem(void) {
     OS_SafePrintf("Flash binary : %lu bytes\r\n", (unsigned long)mem.flash_used_bytes);
     OS_SafePrintf("SRAM total   : %lu bytes (520 KB)\r\n", (unsigned long)mem.sram_total_bytes);
     OS_SafePrintf("SRAM static  : %lu bytes\r\n", (unsigned long)mem.sram_static_used_bytes);
+#if defined(MAGENTA_FS_ENABLED)
+    OS_SafePrintf("Kernel MSP   : %lu bytes (peak %lu)\r\n", (unsigned long)mem.kernel_stack_bytes,
+                  (unsigned long)mem.kernel_stack_hwm_bytes);
+#else
     OS_SafePrintf("Kernel MSP   : %lu bytes\r\n", (unsigned long)mem.kernel_stack_bytes);
+#endif
     OS_SafePrintf("Task stacks  : %lu bytes\r\n", (unsigned long)mem.tasks_stack_total_bytes);
     OS_SafePrintf("TX dropped   : %lu bytes\r\n", (unsigned long)mem.console_tx_dropped);
 }
@@ -592,6 +605,914 @@ static void cmd_villain(const char *arg, uintptr_t self_stack_base) {
 }
 #endif
 
+#if defined(MAGENTA_FS_ENABLED)
+/* =========================================================================
+ * Phase 5A: Pure User-Mode POSIX Shell Commands & Nano I/O Bridge
+ * ========================================================================= */
+static size_t sh_strlen(const char *s) {
+    size_t n = 0U;
+    while (s[n] != '\0') {
+        n++;
+    }
+    return n;
+}
+
+static void sh_strcpy_cap(char *dst, size_t cap, const char *src) {
+    if (cap == 0U) {
+        return;
+    }
+    size_t i = 0U;
+    while (i + 1U < cap && src[i] != '\0') {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static const char *sh_skip_ws(const char *s) {
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    return s;
+}
+
+/* Extract next whitespace-delimited token; returns pointer after token */
+static const char *sh_next_tok(const char *s, char *out, size_t cap) {
+    s = sh_skip_ws(s);
+    size_t i = 0U;
+    while (*s != '\0' && *s != ' ' && *s != '\t') {
+        if (i + 1U < cap) {
+            out[i++] = *s;
+        }
+        s++;
+    }
+    if (cap > 0U) {
+        out[i] = '\0';
+    }
+    return s;
+}
+
+/* Pure Flash-resident POSIX path resolver (handles relative, absolute, ., .., //) */
+bool OS_Shell_ResolvePath(const char *cwd, const char *arg, char *out, size_t out_sz) {
+    if (cwd == NULL || arg == NULL || out == NULL || out_sz < 2U) {
+        return false;
+    }
+    char combined[OS_FS_PATH_MAX * 2U];
+    size_t clen = 0U;
+    if (arg[0] == '/') {
+        size_t alen = sh_strlen(arg);
+        if (alen >= sizeof(combined)) {
+            return false;
+        }
+        for (size_t i = 0U; i <= alen; i++) {
+            combined[i] = arg[i];
+        }
+    } else {
+        size_t wlen = sh_strlen(cwd);
+        size_t alen = sh_strlen(arg);
+        if (wlen + alen + 2U >= sizeof(combined)) {
+            return false;
+        }
+        for (size_t i = 0U; i < wlen; i++) {
+            combined[clen++] = cwd[i];
+        }
+        if (clen == 0U || combined[clen - 1U] != '/') {
+            combined[clen++] = '/';
+        }
+        for (size_t i = 0U; i <= alen; i++) {
+            combined[clen++] = arg[i];
+        }
+    }
+
+    size_t comp_starts[32];
+    size_t depth = 0U;
+    size_t pos   = 0U;
+    out[pos++]   = '/';
+
+    const char *p = combined;
+    while (*p != '\0') {
+        while (*p == '/') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *seg = p;
+        size_t slen = 0U;
+        while (p[slen] != '\0' && p[slen] != '/') {
+            unsigned char c = (unsigned char)p[slen];
+            if (c < 0x20U || c == 0x7FU) {
+                return false;
+            }
+            slen++;
+            if (slen >= OS_FS_NAME_MAX) {
+                return false;
+            }
+        }
+        p += slen;
+
+        if (slen == 1U && seg[0] == '.') {
+            continue;
+        }
+        if (slen == 2U && seg[0] == '.' && seg[1] == '.') {
+            if (depth > 0U) {
+                depth--;
+                pos = comp_starts[depth];
+                if (pos == 0U) {
+                    out[pos++] = '/';
+                }
+            }
+            continue;
+        }
+        if (depth >= 32U) {
+            return false;
+        }
+        comp_starts[depth++] = (pos == 1U) ? 0U : pos;
+        if (pos > 1U) {
+            if (pos + 1U >= out_sz) {
+                return false;
+            }
+            out[pos++] = '/';
+        }
+        if (pos + slen >= out_sz) {
+            return false;
+        }
+        for (size_t i = 0U; i < slen; i++) {
+            out[pos++] = seg[i];
+        }
+    }
+    out[pos] = '\0';
+    return true;
+}
+
+static const char *fs_state_name(uint8_t st) {
+    switch (st) {
+        case OS_FS_STATE_MOUNTED:  return "MOUNTED";
+        case OS_FS_STATE_READONLY: return "READONLY";
+        case OS_FS_STATE_CORRUPT:  return "CORRUPT";
+        default:                   return "UNMOUNTED";
+    }
+}
+
+/* Non-static User-Mode nano I/O callbacks (verified transitively by check_elf_user_isolation.py) */
+int32_t os_shell_nano_getc(void *ctx) {
+    (void)ctx;
+    return OS_ConsoleGetChar();
+}
+
+void os_shell_nano_delay(void *ctx, uint32_t ms) {
+    (void)ctx;
+    OS_Delay(ms);
+}
+
+os_status_t os_shell_nano_write_all(void *ctx, const char *buf, size_t len) {
+    (void)ctx;
+    size_t off = 0U;
+    while (off < len) {
+        size_t rem = len - off;
+        uint32_t chunk = (rem > OS_CONSOLE_MAX_WRITE) ? OS_CONSOLE_MAX_WRITE : (uint32_t)rem;
+        uint32_t sent = 0U;
+        uint32_t stall_ms = 0U;
+        while (sent < chunk) {
+            int32_t w = OS_ConsoleWrite(&buf[off + sent], chunk - sent, 0U);
+            if (w == (int32_t)OS_ERR_DESTROYED) {
+                return OS_ERR_DESTROYED;
+            }
+            if (w == (int32_t)OS_ERR_RESOURCE_BUSY) {
+                /* SSH TX ring full: wait up to 6000 ms (> SSH server's 5000 ms net timeout)
+                 * resetting stall counter whenever progress resumes! */
+                if (stall_ms >= 6000U) {
+                    return OS_ERR_TIMEOUT;
+                }
+                OS_Delay(5U);
+                stall_ms += 5U;
+                continue;
+            }
+            if (w == 0) {
+                /* USB TX ring full with no host draining: bounded 500 ms stall */
+                if (stall_ms >= 500U) {
+                    return OS_ERR_TIMEOUT;
+                }
+                OS_Delay(5U);
+                stall_ms += 5U;
+                continue;
+            }
+            if (w < 0) {
+                return (os_status_t)w;
+            }
+            sent += (uint32_t)w;
+            stall_ms = 0U; /* Progress made: reset stall timer */
+        }
+        off += chunk;
+    }
+    return OS_OK;
+}
+
+void os_shell_nano_term_size(void *ctx, uint16_t *cols, uint16_t *rows) {
+    (void)ctx;
+    if (OS_ConsoleGetTermSize(cols, rows) != OS_OK) {
+        *cols = 80U;
+        *rows = 24U;
+    }
+}
+
+int32_t os_shell_nano_fs_open(void *ctx, const char *path, uint32_t flags) {
+    (void)ctx;
+    return OS_FsOpen(path, flags);
+}
+
+int32_t os_shell_nano_fs_read(void *ctx, int32_t fd, void *buf, uint32_t len) {
+    (void)ctx;
+    return OS_FsRead(fd, buf, len);
+}
+
+int32_t os_shell_nano_fs_write(void *ctx, int32_t fd, const void *buf, uint32_t len) {
+    (void)ctx;
+    return OS_FsWrite(fd, buf, len);
+}
+
+os_status_t os_shell_nano_fs_close(void *ctx, int32_t fd) {
+    (void)ctx;
+    return OS_FsClose(fd);
+}
+
+os_status_t os_shell_nano_fs_stat(void *ctx, const char *path, os_fs_stat_t *out) {
+    (void)ctx;
+    return OS_FsStat(path, out);
+}
+
+static int32_t cmd_fs_ls(os_shell_mem_t *mem, const char *args) {
+    bool long_fmt = false;
+    char tok[OS_FS_PATH_MAX];
+    const char *p = sh_skip_ws(args);
+    const char *target = ".";
+    if (*p != '\0') {
+        p = sh_next_tok(p, tok, sizeof(tok));
+        if (sh_streq(tok, "-l")) {
+            long_fmt = true;
+            p = sh_skip_ws(p);
+            if (*p != '\0') {
+                (void)sh_next_tok(p, tok, sizeof(tok));
+                target = tok;
+            }
+        } else {
+            target = tok;
+        }
+    }
+
+    if (!OS_Shell_ResolvePath(mem->state.f.cwd, target,
+                              mem->state.f.path_a, sizeof(mem->state.f.path_a))) {
+        OS_SafePrintf("ls: invalid path\r\n");
+        return 1;
+    }
+
+    os_fs_stat_t st;
+    os_status_t r = OS_FsStat(mem->state.f.path_a, &st);
+    if (r != OS_OK) {
+        OS_SafePrintf("ls: cannot access '%s' (err=%d)\r\n", mem->state.f.path_a, (int)r);
+        return 1;
+    }
+    if (st.type == OS_FS_TYPE_FILE) {
+        if (long_fmt) {
+            OS_SafePrintf("- %6lu %6lus %s\r\n",
+                          (unsigned long)st.size, (unsigned long)st.mtime_s, mem->state.f.path_a);
+        } else {
+            OS_SafePrintf("%s\r\n", mem->state.f.path_a);
+        }
+        return 0;
+    }
+
+    uint32_t idx = 0U;
+    os_fs_dirent_t de;
+    uint32_t count = 0U;
+    while (OS_FsReaddir(mem->state.f.path_a, idx, &de) == OS_OK) {
+        if (long_fmt) {
+            OS_SafePrintf("%c %6lu %6lus %s%s\r\n",
+                          (de.type == OS_FS_TYPE_DIR) ? 'd' : '-',
+                          (unsigned long)de.size,
+                          (unsigned long)de.mtime_s,
+                          de.name,
+                          (de.type == OS_FS_TYPE_DIR) ? "/" : "");
+        } else {
+            OS_SafePrintf("%s%s  ", de.name, (de.type == OS_FS_TYPE_DIR) ? "/" : "");
+        }
+        idx++;
+        count++;
+    }
+    if (!long_fmt && count > 0U) {
+        OS_SafePrintf("\r\n");
+    }
+    return 0;
+}
+
+static int32_t cmd_fs_cd(os_shell_mem_t *mem, const char *args) {
+    char tok[OS_FS_PATH_MAX];
+    const char *p = sh_skip_ws(args);
+    const char *target = "/home";
+    if (*p != '\0') {
+        (void)sh_next_tok(p, tok, sizeof(tok));
+        target = tok;
+    }
+    if (!OS_Shell_ResolvePath(mem->state.f.cwd, target,
+                              mem->state.f.path_a, sizeof(mem->state.f.path_a))) {
+        OS_SafePrintf("cd: invalid path\r\n");
+        return 1;
+    }
+    os_fs_stat_t st;
+    os_status_t r = OS_FsStat(mem->state.f.path_a, &st);
+    if (r != OS_OK) {
+        OS_SafePrintf("cd: '%s' not found (err=%d)\r\n", mem->state.f.path_a, (int)r);
+        return 1;
+    }
+    if (st.type != OS_FS_TYPE_DIR) {
+        OS_SafePrintf("cd: '%s' is not a directory\r\n", mem->state.f.path_a);
+        return 1;
+    }
+    sh_strcpy_cap(mem->state.f.cwd, sizeof(mem->state.f.cwd), mem->state.f.path_a);
+    return 0;
+}
+
+static int32_t cmd_fs_touch(os_shell_mem_t *mem, const char *args) {
+    char tok[OS_FS_PATH_MAX];
+    const char *p = sh_skip_ws(args);
+    if (*p == '\0') {
+        OS_SafePrintf("Usage: touch <file>\r\n");
+        return 1;
+    }
+    (void)sh_next_tok(p, tok, sizeof(tok));
+    if (!OS_Shell_ResolvePath(mem->state.f.cwd, tok,
+                              mem->state.f.path_a, sizeof(mem->state.f.path_a))) {
+        OS_SafePrintf("touch: invalid path\r\n");
+        return 1;
+    }
+    os_fs_stat_t st;
+    if (OS_FsStat(mem->state.f.path_a, &st) == OS_OK) {
+        if (st.type == OS_FS_TYPE_DIR) {
+            OS_SafePrintf("touch: '%s' is a directory\r\n", mem->state.f.path_a);
+            return 1;
+        }
+        return 0; /* Existing file preserved without truncation */
+    }
+    int32_t fd = OS_FsOpen(mem->state.f.path_a, OS_FS_O_WRONLY | OS_FS_O_CREAT | OS_FS_O_TRUNC);
+    if (fd < 0) {
+        OS_SafePrintf("touch: failed (err=%d)\r\n", (int)fd);
+        return 1;
+    }
+    os_status_t cst = OS_FsClose(fd);
+    if (cst != OS_OK) {
+        OS_SafePrintf("touch: commit failed (err=%d)\r\n", (int)cst);
+        return 1;
+    }
+    return 0;
+}
+
+static int32_t cmd_fs_cat(os_shell_mem_t *mem, const char *args) {
+    char tok[OS_FS_PATH_MAX];
+    const char *p = sh_skip_ws(args);
+    if (*p == '\0') {
+        OS_SafePrintf("Usage: cat <file>\r\n");
+        return 1;
+    }
+    (void)sh_next_tok(p, tok, sizeof(tok));
+    if (!OS_Shell_ResolvePath(mem->state.f.cwd, tok,
+                              mem->state.f.path_a, sizeof(mem->state.f.path_a))) {
+        OS_SafePrintf("cat: invalid path\r\n");
+        return 1;
+    }
+    int32_t fd = OS_FsOpen(mem->state.f.path_a, OS_FS_O_RDONLY);
+    if (fd < 0) {
+        OS_SafePrintf("cat: cannot open '%s' (err=%d)\r\n", mem->state.f.path_a, (int)fd);
+        return 1;
+    }
+    int32_t rc = 0;
+    for (;;) {
+        int32_t key = OS_ConsoleGetChar();
+        if (key == 0x03) {
+            OS_SafePrintf("^C\r\n");
+            break;
+        }
+        if (key == (int32_t)OS_ERR_DESTROYED) {
+            rc = SH_RC_EXIT;
+            break;
+        }
+        int32_t n = OS_FsRead(fd, mem->state.f.io_buf, sizeof(mem->state.f.io_buf));
+        if (n < 0) {
+            OS_SafePrintf("\r\ncat: read error (err=%d)\r\n", (int)n);
+            rc = 1;
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        /* Batch contiguous runs between '\n' characters to minimize SVC count */
+        int32_t pos = 0;
+        while (pos < n) {
+            int32_t seg = pos;
+            while (seg < n && mem->state.f.io_buf[seg] != (uint8_t)'\n') {
+                seg++;
+            }
+            if (seg > pos) {
+                os_status_t wst = os_shell_nano_write_all(NULL, (const char *)&mem->state.f.io_buf[pos],
+                                                          (size_t)(seg - pos));
+                if (wst != OS_OK) {
+                    rc = (wst == OS_ERR_DESTROYED) ? SH_RC_EXIT : 1;
+                    break;
+                }
+            }
+            if (seg < n && mem->state.f.io_buf[seg] == (uint8_t)'\n') {
+                os_status_t wst = os_shell_nano_write_all(NULL, "\r\n", 2U);
+                if (wst != OS_OK) {
+                    rc = (wst == OS_ERR_DESTROYED) ? SH_RC_EXIT : 1;
+                    break;
+                }
+                seg++;
+            }
+            pos = seg;
+        }
+        if (rc != 0) {
+            break;
+        }
+    }
+    (void)OS_FsClose(fd);
+    return rc;
+}
+
+static int32_t cmd_fs_cp(os_shell_mem_t *mem, const char *args) {
+    char t1[OS_FS_PATH_MAX], t2[OS_FS_PATH_MAX];
+    const char *p = sh_next_tok(args, t1, sizeof(t1));
+    (void)sh_next_tok(p, t2, sizeof(t2));
+    if (t1[0] == '\0' || t2[0] == '\0') {
+        OS_SafePrintf("Usage: cp <src> <dst>\r\n");
+        return 1;
+    }
+    if (!OS_Shell_ResolvePath(mem->state.f.cwd, t1, mem->state.f.path_a, sizeof(mem->state.f.path_a)) ||
+        !OS_Shell_ResolvePath(mem->state.f.cwd, t2, mem->state.f.path_b, sizeof(mem->state.f.path_b))) {
+        OS_SafePrintf("cp: invalid path\r\n");
+        return 1;
+    }
+    int32_t rfd = OS_FsOpen(mem->state.f.path_a, OS_FS_O_RDONLY);
+    if (rfd < 0) {
+        OS_SafePrintf("cp: open src failed (err=%d)\r\n", (int)rfd);
+        return 1;
+    }
+    int32_t wfd = OS_FsOpen(mem->state.f.path_b, OS_FS_O_WRONLY | OS_FS_O_CREAT | OS_FS_O_TRUNC);
+    if (wfd < 0) {
+        (void)OS_FsClose(rfd);
+        OS_SafePrintf("cp: open dst failed (err=%d)\r\n", (int)wfd);
+        return 1;
+    }
+    int32_t rc = 0;
+    for (;;) {
+        int32_t n = OS_FsRead(rfd, mem->state.f.io_buf, sizeof(mem->state.f.io_buf));
+        if (n < 0) {
+            OS_SafePrintf("cp: read failed (err=%d)\r\n", (int)n);
+            rc = 1;
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        int32_t w = OS_FsWrite(wfd, mem->state.f.io_buf, (uint32_t)n);
+        if (w != n) {
+            OS_SafePrintf("cp: write failed (err=%d)\r\n", (int)w);
+            rc = 1;
+            break;
+        }
+    }
+    (void)OS_FsClose(rfd);
+    if (rc != 0) {
+        /* Abort write transaction cleanly so any pre-existing dst file remains untouched! */
+        (void)OS_FsAbort(wfd);
+        return rc;
+    }
+    os_status_t cst = OS_FsClose(wfd);
+    if (cst != OS_OK) {
+        OS_SafePrintf("cp: close failed (err=%d)\r\n", (int)cst);
+        rc = 1;
+    }
+    return rc;
+}
+
+static int32_t cmd_fs_echo(os_shell_mem_t *mem, const char *args) {
+    const char *p = sh_skip_ws(args);
+    /* Scan for '>' or '>>' redirection outside quotes */
+    const char *redir = NULL;
+    bool append = false;
+    bool in_q = false;
+    for (const char *s = p; *s != '\0'; s++) {
+        if (*s == '"') {
+            in_q = !in_q;
+        } else if (!in_q && *s == '>') {
+            redir = s;
+            append = (s[1] == '>');
+            break;
+        }
+    }
+
+    size_t text_len = (redir != NULL) ? (size_t)(redir - p) : sh_strlen(p);
+    while (text_len > 0U && (p[text_len - 1U] == ' ' || p[text_len - 1U] == '\t')) {
+        text_len--;
+    }
+    /* Strip matching outer double quotes if present */
+    if (text_len >= 2U && p[0] == '"' && p[text_len - 1U] == '"') {
+        p++;
+        text_len -= 2U;
+    }
+
+    if (redir == NULL) {
+        if (text_len > 0U) {
+            (void)os_shell_nano_write_all(NULL, p, text_len);
+        }
+        OS_SafePrintf("\r\n");
+        return 0;
+    }
+
+    char dst_tok[OS_FS_PATH_MAX];
+    (void)sh_next_tok(redir + (append ? 2 : 1), dst_tok, sizeof(dst_tok));
+    if (dst_tok[0] == '\0' ||
+        !OS_Shell_ResolvePath(mem->state.f.cwd, dst_tok,
+                              mem->state.f.path_a, sizeof(mem->state.f.path_a))) {
+        OS_SafePrintf("echo: invalid redirection path\r\n");
+        return 1;
+    }
+
+    uint32_t oflags = OS_FS_O_WRONLY | OS_FS_O_CREAT | (append ? OS_FS_O_APPEND : OS_FS_O_TRUNC);
+    int32_t fd = OS_FsOpen(mem->state.f.path_a, oflags);
+    if (fd < 0) {
+        OS_SafePrintf("echo: open failed (err=%d)\r\n", (int)fd);
+        return 1;
+    }
+    /* Decode "\n" (newline) and "\\" (backslash), so \\n writes a C escape into a source file */
+    size_t out_n = 0U;
+    for (size_t i = 0U; i < text_len && out_n + 2U < sizeof(mem->state.f.io_buf); i++) {
+        if (p[i] == '\\' && (i + 1U) < text_len && p[i + 1U] == 'n') {
+            mem->state.f.io_buf[out_n++] = (uint8_t)'\n';
+            i++;
+        } else if (p[i] == '\\' && (i + 1U) < text_len && p[i + 1U] == '\\') {
+            mem->state.f.io_buf[out_n++] = (uint8_t)'\\';
+            i++;
+        } else {
+            mem->state.f.io_buf[out_n++] = (uint8_t)p[i];
+        }
+    }
+    mem->state.f.io_buf[out_n++] = (uint8_t)'\n';
+
+    int32_t wr = OS_FsWrite(fd, mem->state.f.io_buf, (uint32_t)out_n);
+    os_status_t cst = (wr == (int32_t)out_n) ? OS_FsClose(fd) : OS_FsAbort(fd);
+    if (wr != (int32_t)out_n || cst != OS_OK) {
+        OS_SafePrintf("echo: write failed (wr=%d, cl=%d)\r\n", (int)wr, (int)cst);
+        return 1;
+    }
+    return 0;
+}
+
+static int32_t cmd_fs_df(void) {
+    os_fs_info_t info;
+    os_status_t st = OS_FsInfo(&info);
+    if (st != OS_OK) {
+        OS_SafePrintf("df: unavailable (err=%d)\r\n", (int)st);
+        return 1;
+    }
+    OS_SafePrintf("MagentaFS : %s (seq=%lu, commits=%lu)\r\n",
+                  fs_state_name(info.mount_state),
+                  (unsigned long)info.seq, (unsigned long)info.commit_count);
+    OS_SafePrintf("  Space   : %lu / %lu B used (%lu B free)\r\n",
+                  (unsigned long)info.used_bytes,
+                  (unsigned long)info.total_bytes,
+                  (unsigned long)info.free_bytes);
+    OS_SafePrintf("  Inodes  : %lu / %lu | bad_blks=%lu | corrupt_data=%lu\r\n",
+                  (unsigned long)info.inodes_used, (unsigned long)info.inodes_total,
+                  (unsigned long)info.bad_blocks, (unsigned long)info.corrupt_data_blocks);
+    OS_SafePrintf("  Flash   : JEDEC=%02X%02X%02X erases=%lu erase_us=%lu..%lu svc_max=%lu us\r\n",
+                  (unsigned)info.jedec_id[0], (unsigned)info.jedec_id[1], (unsigned)info.jedec_id[2],
+                  (unsigned long)info.erase_ops,
+                  (unsigned long)info.erase_us_min, (unsigned long)info.erase_us_max,
+                  (unsigned long)info.svc_us_max);
+    if (info.mount_state == OS_FS_STATE_CORRUPT) {
+        OS_SafePrintf("  NOTE    : FS corrupt — run 'mkfs --force' to reformat.\r\n");
+    }
+    return 0;
+}
+
+static int32_t cmd_fs_nano(os_shell_mem_t *mem, const char *args) {
+    char tok[OS_FS_PATH_MAX];
+    const char *p = sh_skip_ws(args);
+    if (*p == '\0') {
+        OS_SafePrintf("Usage: nano <file>\r\n");
+        return 1;
+    }
+    (void)sh_next_tok(p, tok, sizeof(tok));
+    if (!OS_Shell_ResolvePath(mem->state.f.cwd, tok,
+                              mem->state.f.path_a, sizeof(mem->state.f.path_a))) {
+        OS_SafePrintf("nano: invalid path\r\n");
+        return 1;
+    }
+
+    os_nano_io_t nio;
+    nio.ctx           = NULL;
+    nio.getc          = os_shell_nano_getc;
+    nio.delay_ms      = os_shell_nano_delay;
+    nio.write_all     = os_shell_nano_write_all;
+    nio.get_term_size = os_shell_nano_term_size;
+    nio.fs_open       = os_shell_nano_fs_open;
+    nio.fs_read       = os_shell_nano_fs_read;
+    nio.fs_write      = os_shell_nano_fs_write;
+    nio.fs_close      = os_shell_nano_fs_close;
+    nio.fs_stat       = os_shell_nano_fs_stat;
+
+    os_status_t st = OS_Nano_Run(&mem->state.f.nano, &mem->text, &nio, mem->state.f.path_a);
+    if (st == OS_ERR_DESTROYED) {
+        return SH_RC_EXIT;
+    }
+    if (st != OS_OK) {
+        OS_SafePrintf("nano: cannot edit '%s' (err=%d)\r\n", mem->state.f.path_a, (int)st);
+        return 1;
+    }
+    return 0;
+}
+
+/* Report a finished UserApp job; returns the shell exit code */
+static int32_t sh_userapp_report(const os_userapp_status_t *st) {
+    const os_userapp_result_t *r = &st->result;
+    if (r->error == MCC_OK) {
+        return (int32_t)((uint32_t)r->exit_code & 0xFFU);
+    }
+    if (r->error == MCC_ERR_STOPPED) {
+        OS_SafePrintf("[stopped]\r\n");
+        return 130;
+    }
+    if (r->error == OS_USERAPP_EXIT_FAULT) {
+        OS_SafePrintf("%s: %s\r\n", st->path, r->err_msg);
+        return 139;
+    }
+    if (r->err_line == 0U) {
+        OS_SafePrintf("%s: %s\r\n", st->path, r->err_msg);
+    } else if (r->error >= MCC_ERR_DIV_ZERO) {
+        OS_SafePrintf("%s:%lu: runtime error: %s\r\n", st->path, (unsigned long)r->err_line, r->err_msg);
+    } else {
+        OS_SafePrintf("%s:%lu:%lu: error: %s\r\n", st->path, (unsigned long)r->err_line,
+                      (unsigned long)r->err_col, r->err_msg);
+    }
+    return (r->error >= MCC_ERR_DIV_ZERO) ? 2 : 1;
+}
+
+static int32_t cmd_userapp_start(os_shell_mem_t *mem, const char *args, uint8_t mode) {
+    const char *name = (mode == OS_USERAPP_MODE_CHECK) ? "check" : "run";
+    os_userapp_status_t *st = &mem->state.f.app;
+    char tok[OS_FS_PATH_MAX];
+    const char *rest = sh_next_tok(args, tok, sizeof(tok));
+    if (mode == OS_USERAPP_MODE_RUN_FG && sh_streq(tok, "-bg")) {
+        mode = OS_USERAPP_MODE_RUN_BG;
+        (void)sh_next_tok(rest, tok, sizeof(tok));
+    }
+    if (tok[0] == '\0' || !OS_Shell_ResolvePath(mem->state.f.cwd, tok, mem->state.f.app_job.path,
+                                               sizeof(mem->state.f.app_job.path))) {
+        OS_SafePrintf("Usage: %s <file.c>\r\n", (mode == OS_USERAPP_MODE_CHECK) ? "check" : "run [-bg]");
+        return 1;
+    }
+    mem->state.f.app_job.mode = mode;
+    int32_t id = OS_UserAppStart(&mem->state.f.app_job);
+    if (id == (int32_t)OS_ERR_DESTROYED) {
+        OS_SafePrintf("%s: UserApp is quarantined after repeated faults (reboot to restore)\r\n", name);
+        return 1;
+    }
+    if (id == (int32_t)OS_ERR_RESOURCE_BUSY) {
+        OS_SafePrintf("%s: another job is running (see 'jobs', 'kill')\r\n", name);
+        return 1;
+    }
+    if (id < 0) {
+        OS_SafePrintf("%s: cannot start (err=%d)\r\n", name, (int)id);
+        return 1;
+    }
+    if (mode == OS_USERAPP_MODE_RUN_BG) {
+        OS_SafePrintf("[%d] started in background\r\n", (int)id);
+        return 0;
+    }
+
+    for (;;) {
+        int32_t c = OS_ConsoleGetChar();
+        if (c == (int32_t)OS_ERR_DESTROYED) {
+            (void)OS_UserAppStop();
+            return SH_RC_EXIT;
+        }
+        if (c == 0x03) {
+            (void)OS_UserAppStop();
+        } else if (c >= 0) {
+            (void)OS_UserAppPushKey((uint8_t)c);
+        }
+        if (OS_UserAppStatus(st) != OS_OK) {
+            return 1;
+        }
+        if (st->run_count != (uint32_t)id) {
+            OS_SafePrintf("%s: result lost (another job started)\r\n", name);
+            return 1;
+        }
+        if (st->running == 0U) {
+            break;
+        }
+        if (c < 0) {
+            OS_Delay(10U);
+        }
+    }
+    if (mode == OS_USERAPP_MODE_CHECK && st->result.error == MCC_OK) {
+        OS_SafePrintf("%s: OK\r\n", st->path);
+    }
+    return sh_userapp_report(st);
+}
+
+static int32_t cmd_userapp_jobs(os_shell_mem_t *mem) {
+    os_userapp_status_t *st = &mem->state.f.app;
+    os_status_t rc = OS_UserAppStatus(st);
+    if (rc != OS_OK) {
+        OS_SafePrintf("jobs: unavailable (err=%d)\r\n", (int)rc);
+        return 1;
+    }
+    if (st->quarantined != 0U) {
+        OS_SafePrintf("UserApp: QUARANTINED\r\n");
+    }
+    if (st->run_count == 0U) {
+        OS_SafePrintf("No jobs.\r\n");
+        return 0;
+    }
+    OS_SafePrintf("[%lu] %s %s %s\r\n", (unsigned long)st->run_count,
+                  (st->running == 0U) ? "done" : (st->stop_req != 0U) ? "stopping" : "running",
+                  (st->mode == OS_USERAPP_MODE_RUN_BG) ? "bg" :
+                  (st->mode == OS_USERAPP_MODE_CHECK) ? "check" : "fg", st->path);
+    if (st->running == 0U) {
+        OS_SafePrintf("exit code: %d\r\n", (int)sh_userapp_report(st));
+    }
+    if (st->last_log[0] != '\0') {
+        OS_SafePrintf("--- last output ---\r\n");
+        (void)os_shell_nano_write_all(NULL, st->last_log, sh_strlen(st->last_log));
+        OS_SafePrintf("\r\n");
+    }
+    return 0;
+}
+
+static int32_t cmd_userapp_kill(void) {
+    os_status_t st = OS_UserAppStop();
+    if (st != OS_OK) {
+        OS_SafePrintf((st == OS_ERR_NOT_FOUND) ? "kill: no running job\r\n" : "kill: denied\r\n");
+        return 1;
+    }
+    OS_SafePrintf("Stop requested.\r\n");
+    return 0;
+}
+
+static int32_t shell_execute_fs(os_shell_mem_t *mem, const char *line, bool *handled) {
+    *handled = true;
+    if (sh_streq(line, "pwd")) {
+        OS_SafePrintf("%s\r\n", mem->state.f.cwd);
+        return 0;
+    } else if (sh_streq(line, "cd")) {
+        return cmd_fs_cd(mem, "");
+    } else if (sh_startswith(line, "cd ")) {
+        return cmd_fs_cd(mem, line + 3);
+    } else if (sh_streq(line, "ls")) {
+        return cmd_fs_ls(mem, "");
+    } else if (sh_startswith(line, "ls ")) {
+        return cmd_fs_ls(mem, line + 3);
+    } else if (sh_startswith(line, "mkdir ")) {
+        char tok[OS_FS_PATH_MAX];
+        (void)sh_next_tok(line + 6, tok, sizeof(tok));
+        if (tok[0] == '\0' || !OS_Shell_ResolvePath(mem->state.f.cwd, tok,
+                                                     mem->state.f.path_a, sizeof(mem->state.f.path_a))) {
+            OS_SafePrintf("mkdir: invalid path\r\n");
+            return 1;
+        }
+        os_status_t st = OS_FsMkdir(mem->state.f.path_a);
+        if (st != OS_OK) {
+            OS_SafePrintf("mkdir: failed (err=%d)\r\n", (int)st);
+            return 1;
+        }
+        return 0;
+    } else if (sh_startswith(line, "rmdir ")) {
+        char tok[OS_FS_PATH_MAX];
+        (void)sh_next_tok(line + 6, tok, sizeof(tok));
+        if (tok[0] == '\0' || !OS_Shell_ResolvePath(mem->state.f.cwd, tok,
+                                                     mem->state.f.path_a, sizeof(mem->state.f.path_a))) {
+            OS_SafePrintf("rmdir: invalid path\r\n");
+            return 1;
+        }
+        os_status_t st = OS_FsRmdir(mem->state.f.path_a);
+        if (st != OS_OK) {
+            OS_SafePrintf("rmdir: failed (err=%d)\r\n", (int)st);
+            return 1;
+        }
+        return 0;
+    } else if (sh_startswith(line, "touch ")) {
+        return cmd_fs_touch(mem, line + 6);
+    } else if (sh_startswith(line, "cat ")) {
+        return cmd_fs_cat(mem, line + 4);
+    } else if (sh_startswith(line, "rm ")) {
+        char tok[OS_FS_PATH_MAX];
+        (void)sh_next_tok(line + 3, tok, sizeof(tok));
+        if (tok[0] == '\0' || !OS_Shell_ResolvePath(mem->state.f.cwd, tok,
+                                                     mem->state.f.path_a, sizeof(mem->state.f.path_a))) {
+            OS_SafePrintf("rm: invalid path\r\n");
+            return 1;
+        }
+        os_status_t st = OS_FsUnlink(mem->state.f.path_a);
+        if (st != OS_OK) {
+            OS_SafePrintf("rm: failed (err=%d)\r\n", (int)st);
+            return 1;
+        }
+        return 0;
+    } else if (sh_startswith(line, "mv ")) {
+        char t1[OS_FS_PATH_MAX], t2[OS_FS_PATH_MAX];
+        const char *p = sh_next_tok(line + 3, t1, sizeof(t1));
+        (void)sh_next_tok(p, t2, sizeof(t2));
+        if (t1[0] == '\0' || t2[0] == '\0' ||
+            !OS_Shell_ResolvePath(mem->state.f.cwd, t1, mem->state.f.path_a, sizeof(mem->state.f.path_a)) ||
+            !OS_Shell_ResolvePath(mem->state.f.cwd, t2, mem->state.f.path_b, sizeof(mem->state.f.path_b))) {
+            OS_SafePrintf("Usage: mv <src> <dst>\r\n");
+            return 1;
+        }
+        os_status_t st = OS_FsRename(mem->state.f.path_a, mem->state.f.path_b);
+        if (st != OS_OK) {
+            OS_SafePrintf("mv: failed (err=%d)\r\n", (int)st);
+            return 1;
+        }
+        return 0;
+    } else if (sh_startswith(line, "cp ")) {
+        return cmd_fs_cp(mem, line + 3);
+    } else if (sh_streq(line, "echo")) {
+        OS_SafePrintf("\r\n");
+        return 0;
+    } else if (sh_startswith(line, "echo ")) {
+        return cmd_fs_echo(mem, line + 5);
+    } else if (sh_streq(line, "df")) {
+        return cmd_fs_df();
+    } else if (sh_streq(line, "mkfs --force")) {
+        OS_SafePrintf("Formatting MagentaFS...\r\n");
+        os_status_t st = OS_FsMkfs();
+        if (st != OS_OK) {
+            OS_SafePrintf("mkfs: failed (err=%d)\r\n", (int)st);
+            return 1;
+        }
+        sh_strcpy_cap(mem->state.f.cwd, sizeof(mem->state.f.cwd), "/home");
+        OS_SafePrintf("MagentaFS formatted OK.\r\n");
+        return 0;
+    } else if (sh_streq(line, "mkfs")) {
+        OS_SafePrintf("Usage: mkfs --force\r\n");
+        return 1;
+    } else if (sh_streq(line, "clear")) {
+        (void)os_shell_nano_write_all(NULL, "\x1b[2J\x1b[H", 7U);
+        return 0;
+    } else if (sh_startswith(line, "nano ")) {
+        return cmd_fs_nano(mem, line + 5);
+    } else if (sh_streq(line, "nano")) {
+        OS_SafePrintf("Usage: nano <file>\r\n");
+        return 1;
+    } else if (sh_streq(line, "check") || sh_startswith(line, "check ")) {
+        return cmd_userapp_start(mem, line + 5, OS_USERAPP_MODE_CHECK);
+    } else if (sh_streq(line, "run") || sh_startswith(line, "run ")) {
+        return cmd_userapp_start(mem, line + 3, OS_USERAPP_MODE_RUN_FG);
+    } else if (sh_streq(line, "jobs")) {
+        return cmd_userapp_jobs(mem);
+    } else if (sh_streq(line, "kill")) {
+        return cmd_userapp_kill();
+    }
+    *handled = false;
+    return 0;
+}
+
+static void sh_history_push(os_shell_mem_t *mem, const char *line) {
+    if (line[0] == '\0') {
+        return;
+    }
+    uint8_t slot = mem->state.f.hist_write_idx % OS_SHELL_HIST_MAX;
+    sh_strcpy_cap(mem->state.f.history[slot], OS_SHELL_HIST_LINE, line);
+    mem->state.f.hist_write_idx = (uint8_t)((slot + 1U) % OS_SHELL_HIST_MAX);
+    if (mem->state.f.hist_count < OS_SHELL_HIST_MAX) {
+        mem->state.f.hist_count++;
+    }
+}
+
+static void sh_print_prompt(const os_shell_mem_t *mem) {
+    OS_SafePrintf("magenta:%s> ", mem->state.f.cwd);
+}
+
+static void sh_replace_line(os_shell_mem_t *mem, size_t *len_io, const char *new_line) {
+    while (*len_io > 0U) {
+        OS_SafePrintf("\b \b");
+        (*len_io)--;
+    }
+    size_t nl = sh_strlen(new_line);
+    if (nl + 1U >= sizeof(mem->state.f.line)) {
+        nl = sizeof(mem->state.f.line) - 1U;
+    }
+    for (size_t i = 0U; i < nl; i++) {
+        mem->state.f.line[i] = new_line[i];
+    }
+    mem->state.f.line[nl] = '\0';
+    *len_io = nl;
+    if (nl > 0U) {
+        (void)os_shell_nano_write_all(NULL, mem->state.f.line, nl);
+    }
+}
+#endif /* MAGENTA_FS_ENABLED */
+
 static int32_t shell_execute(const char *line, uintptr_t self_stack_base) {
     if (line[0] == '\0') {
         return 0;
@@ -765,3 +1686,150 @@ void OS_Shell_RunChannel(uintptr_t self_stack_base, uint8_t channel) {
 void OS_Shell_Run(uintptr_t self_stack_base) {
     OS_Shell_RunChannel(self_stack_base, OS_CONSOLE_CH_USB);
 }
+
+#if defined(MAGENTA_FS_ENABLED)
+static int32_t shell_execute_with_mem(os_shell_mem_t *mem, const char *line, uintptr_t self_stack_base) {
+    bool handled = false;
+    int32_t rc = shell_execute_fs(mem, line, &handled);
+    if (handled) {
+        return rc;
+    }
+    return shell_execute(line, self_stack_base);
+}
+
+static void shell_init_workspace(os_shell_mem_t *mem) {
+    mem->state.f.hist_count     = 0U;
+    mem->state.f.hist_write_idx = 0U;
+    mem->state.f.line[0]        = '\0';
+    sh_strcpy_cap(mem->state.f.cwd, sizeof(mem->state.f.cwd), "/home");
+}
+
+static int32_t shell_interactive_loop(os_shell_mem_t *mem, uintptr_t self_stack_base,
+                                      bool is_ssh, uint32_t ssh_gen) {
+    size_t len = 0U;
+    int32_t hist_pos = -1; /* -1 = fresh input */
+    mem->state.f.line[0] = '\0';
+
+    shell_print_banner();
+    sh_print_prompt(mem);
+
+    for (;;) {
+        int32_t c = OS_ConsoleGetChar();
+        if (is_ssh && c == (int32_t)OS_ERR_DESTROYED) {
+            return 0;
+        }
+        if (c < 0) {
+            OS_Delay(10U);
+            continue;
+        }
+
+        if (c == '\r' || c == '\n') {
+            OS_SafePrintf("\r\n");
+            mem->state.f.line[len] = '\0';
+            sh_history_push(mem, mem->state.f.line);
+            hist_pos = -1;
+            int32_t rc = shell_execute_with_mem(mem, mem->state.f.line, self_stack_base);
+            len = 0U;
+            if (is_ssh && rc == SH_RC_EXIT) {
+                (void)OS_ConsoleSessionDone(ssh_gen, 0);
+                return 0;
+            }
+            sh_print_prompt(mem);
+        } else if (c == 0x03) { /* Ctrl+C */
+            OS_SafePrintf("^C\r\n");
+            len = 0U;
+            hist_pos = -1;
+            mem->state.f.line[0] = '\0';
+            sh_print_prompt(mem);
+        } else if (is_ssh && c == 0x04) { /* Ctrl+D / EOF */
+            int32_t exit_rc = 0;
+            if (len > 0U) {
+                OS_SafePrintf("\r\n");
+                mem->state.f.line[len] = '\0';
+                int32_t rc = shell_execute_with_mem(mem, mem->state.f.line, self_stack_base);
+                exit_rc = (rc == SH_RC_EXIT) ? 0 : rc;
+            } else {
+                OS_SafePrintf("logout\r\n");
+            }
+            (void)OS_ConsoleSessionDone(ssh_gen, exit_rc);
+            return 0;
+        } else if (c == 0x1B) { /* ESC [ A / B history navigation */
+            int32_t c1 = -1;
+            for (int p = 0; p < 10 && c1 == -1; p++) {
+                c1 = OS_ConsoleGetChar();
+                if (c1 == -1) OS_Delay(2U);
+            }
+            if (c1 == '[') {
+                int32_t c2 = -1;
+                for (int p = 0; p < 10 && c2 == -1; p++) {
+                    c2 = OS_ConsoleGetChar();
+                    if (c2 == -1) OS_Delay(2U);
+                }
+                if (c2 == 'A' && mem->state.f.hist_count > 0U) {
+                    if (hist_pos + 1 < (int32_t)mem->state.f.hist_count) {
+                        hist_pos++;
+                    }
+                    uint8_t idx = (uint8_t)((mem->state.f.hist_write_idx + OS_SHELL_HIST_MAX - 1U -
+                                             (uint32_t)hist_pos) % OS_SHELL_HIST_MAX);
+                    sh_replace_line(mem, &len, mem->state.f.history[idx]);
+                } else if (c2 == 'B') {
+                    if (hist_pos > 0) {
+                        hist_pos--;
+                        uint8_t idx = (uint8_t)((mem->state.f.hist_write_idx + OS_SHELL_HIST_MAX - 1U -
+                                                 (uint32_t)hist_pos) % OS_SHELL_HIST_MAX);
+                        sh_replace_line(mem, &len, mem->state.f.history[idx]);
+                    } else if (hist_pos == 0) {
+                        hist_pos = -1;
+                        sh_replace_line(mem, &len, "");
+                    }
+                }
+            }
+        } else if (c == '\b' || c == 0x7F) {
+            if (len > 0U) {
+                len--;
+                OS_SafePrintf("\b \b");
+            }
+        } else if (c >= 0x20 && c <= 0x7E) {
+            if (len + 1U < sizeof(mem->state.f.line)) {
+                mem->state.f.line[len++] = (char)c;
+                char echo[2] = { (char)c, '\0' };
+                (void)OS_ConsoleWrite(echo, 1U, 0U);
+            }
+        }
+    }
+}
+
+void OS_Shell_RunChannelWithMem(uintptr_t self_stack_base, uint8_t channel, os_shell_mem_t *mem) {
+    if (mem == NULL) {
+        OS_Shell_RunChannel(self_stack_base, channel);
+        return;
+    }
+
+    shell_init_workspace(mem);
+
+    if (channel == OS_CONSOLE_CH_USB) {
+        (void)shell_interactive_loop(mem, self_stack_base, false, 0U);
+        return;
+    }
+
+    uint32_t last_gen = 0U;
+    for (;;) {
+        os_ssh_session_ev_t ev;
+        if (OS_ConsoleSessionPoll(&ev) != OS_OK || !ev.active || ev.gen == last_gen) {
+            OS_Delay(10U);
+            continue;
+        }
+        last_gen = ev.gen;
+        sh_strcpy_cap(mem->state.f.cwd, sizeof(mem->state.f.cwd), "/home");
+
+        if (ev.mode == OS_SSH_MODE_EXEC) {
+            int32_t rc = shell_execute_with_mem(mem, ev.exec_cmd, self_stack_base);
+            (void)OS_ConsoleSessionDone(ev.gen, (rc == SH_RC_EXIT) ? 0 : rc);
+            continue;
+        }
+        if (ev.mode == OS_SSH_MODE_SHELL) {
+            (void)shell_interactive_loop(mem, self_stack_base, true, ev.gen);
+        }
+    }
+}
+#endif /* MAGENTA_FS_ENABLED */

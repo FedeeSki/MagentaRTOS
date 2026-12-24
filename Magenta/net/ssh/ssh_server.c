@@ -770,6 +770,11 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
     ssh_server_result_t res = SSH_SRV_OK;
     uint32_t session_gen = 0U;
 
+    /* Never inherit the window size of a previous connection that sent pty-req but no shell */
+    if (io->set_term_size != NULL) {
+        io->set_term_size(io->ctx, 80U, 24U);
+    }
+
     /* 1. Banner exchange */
     if (!send_banner(io, SSH_SERVER_BANNER)) {
         res = SSH_SRV_ERR_IO;
@@ -1394,8 +1399,28 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
 
             bool ok = false;
             if (recip == 0U) {
-                if (str_eq_lit(rtype, rtype_len, "pty-req") ||
-                    str_eq_lit(rtype, rtype_len, "window-change")) {
+                if (str_eq_lit(rtype, rtype_len, "pty-req")) {
+                    const uint8_t *term_s = NULL;
+                    size_t term_len = 0U;
+                    uint32_t t_cols = 0U, t_rows = 0U;
+                    if (io->set_term_size != NULL &&
+                        rd_str(&rd, &term_s, &term_len) &&
+                        rd_u32(&rd, &t_cols) && rd_u32(&rd, &t_rows) &&
+                        t_cols > 0U && t_rows > 0U) {
+                        uint16_t cc = (t_cols < 40U) ? 40U : ((t_cols > 200U) ? 200U : (uint16_t)t_cols);
+                        uint16_t rr = (t_rows < 10U) ? 10U : ((t_rows > 60U) ? 60U : (uint16_t)t_rows);
+                        io->set_term_size(io->ctx, cc, rr);
+                    }
+                    ok = true;
+                } else if (str_eq_lit(rtype, rtype_len, "window-change")) {
+                    uint32_t t_cols = 0U, t_rows = 0U;
+                    if (io->set_term_size != NULL &&
+                        rd_u32(&rd, &t_cols) && rd_u32(&rd, &t_rows) &&
+                        t_cols > 0U && t_rows > 0U) {
+                        uint16_t cc = (t_cols < 40U) ? 40U : ((t_cols > 200U) ? 200U : (uint16_t)t_cols);
+                        uint16_t rr = (t_rows < 10U) ? 10U : ((t_rows > 60U) ? 60U : (uint16_t)t_rows);
+                        io->set_term_size(io->ctx, cc, rr);
+                    }
                     ok = true;
                 } else if (str_eq_lit(rtype, rtype_len, "shell")) {
                     if (!shell_started && io->session_start != NULL) {

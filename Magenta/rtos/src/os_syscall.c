@@ -5,6 +5,9 @@
 #include "os_fifo.h"
 #include "os_port.h"
 #include "os_fmt.h"
+#if defined(MAGENTA_FS_ENABLED)
+#include "magenta_fs.h"
+#endif
 #include <stdarg.h>
 #include <stddef.h>
 #include <string.h>
@@ -55,6 +58,57 @@ static char     g_ssh_exec_cmd[OS_SSH_EXEC_CMD_MAX];
 static bool     g_ssh_done_flag      = false;
 static int32_t  g_ssh_done_status    = 0;
 static uint32_t g_ssh_done_gen       = 0U;
+#if defined(MAGENTA_FS_ENABLED)
+static uint16_t g_ssh_term_cols      = 80U;
+static uint16_t g_ssh_term_rows      = 24U;
+#endif
+#endif
+
+#if defined(MAGENTA_FS_ENABLED)
+/* Static kernel staging buffers for VFS syscalls (zero MSP stack allocation) */
+static uint8_t g_fs_svc_buf[OS_FS_MAX_RW_CHUNK];
+static char    g_fs_svc_path1[OS_FS_PATH_MAX];
+static char    g_fs_svc_path2[OS_FS_PATH_MAX];
+
+/* Single UserApp job slot. The task keeps console_channel = OS_CONSOLE_CH_USERAPP forever: where its
+ * output goes is decided here, so its faults can never touch the SSH session of the launcher. */
+typedef struct {
+    os_userapp_status_t st;
+    const os_tcb_t     *tcb;           /* Registered UserApp task (NULL = feature unavailable) */
+    const os_tcb_t     *owner;         /* Task that issued START */
+    uint32_t            out_ssh_gen;   /* SSH session generation that owns foreground output */
+    uint8_t             out_channel;   /* OS_CONSOLE_CH_USB / OS_CONSOLE_CH_SSH */
+    bool                job_taken;     /* POLL_JOB already delivered the job */
+    uint8_t             key_head;
+    uint8_t             key_tail;
+    uint8_t             keys[16];
+} os_userapp_ctl_t;
+static os_userapp_ctl_t g_userapp;
+
+static bool os_copy_user_path(const os_tcb_t *tcb, uintptr_t user_ptr, char *dst, size_t max_len) {
+    if (user_ptr == 0U || dst == NULL || max_len < 2U) {
+        return false;
+    }
+    for (size_t i = 0U; i < max_len; i++) {
+        if (!OS_Syscall_ValidateUserBuffer(tcb, user_ptr + i, 1U, false)) {
+            return false;
+        }
+        char c = *(const volatile char *)(user_ptr + i);
+        dst[i] = c;
+        if (c == '\0') {
+            return (i > 0U);
+        }
+    }
+    return false; /* Missing NUL within max_len: reject without truncation */
+}
+
+static void os_fs_svc_finish_flash(uint64_t t0_us, bool flash_written) {
+    if (flash_written) {
+        uint32_t dur_us = (uint32_t)(OS_Port_GetTimeUs64() - t0_us);
+        flash_hal_record_svc_us(dur_us);
+        OS_Time_SyncToHwMs();
+    }
+}
 #endif
 
 /* Byte-wise copy prevents compiler from emitting unaligned LDRD/STRD/STM on user pointers */
@@ -88,6 +142,13 @@ void OS_Syscall_Init(void) {
     g_ssh_done_flag      = false;
     g_ssh_done_status    = 0;
     g_ssh_done_gen       = 0U;
+#if defined(MAGENTA_FS_ENABLED)
+    g_ssh_term_cols      = 80U;
+    g_ssh_term_rows      = 24U;
+#endif
+#endif
+#if defined(MAGENTA_FS_ENABLED)
+    memset(&g_userapp, 0, sizeof(g_userapp));
 #endif
     OS_EXIT_CRITICAL();
 }
@@ -284,6 +345,15 @@ static int32_t console_tx_enqueue(const uint8_t *src, uint32_t len, uint32_t fla
 int32_t OS_Syscall_HostConsoleTxEnqueue(const uint8_t *src, uint32_t len, uint32_t flags) {
     return console_tx_enqueue(src, len, flags);
 }
+
+uint32_t OS_Syscall_HostConsoleTxPop(uint8_t *dst, uint32_t max_len) {
+    uint32_t n = 0U;
+    while (n < max_len && g_tx_tail != g_tx_head) {
+        dst[n++] = g_tx_buf[g_tx_tail];
+        g_tx_tail = (g_tx_tail + 1U) & OS_CONSOLE_TX_MASK;
+    }
+    return n;
+}
 #endif
 
 static int32_t console_rx_pop(void) {
@@ -416,6 +486,10 @@ void OS_Console_SshEndSession(void) {
     OS_ENTER_CRITICAL();
     g_ssh_session_active = false;
     g_ssh_session_mode   = OS_SSH_MODE_NONE;
+#if defined(MAGENTA_FS_ENABLED)
+    g_ssh_term_cols      = 80U;
+    g_ssh_term_rows      = 24U;
+#endif
     g_ssh_session_gen++;
     if (g_ssh_session_gen == 0U) {
         g_ssh_session_gen = 1U;
@@ -540,6 +614,16 @@ uint32_t OS_Console_GetSshTxDropped(void) {
     return g_ssh_tx_dropped;
 }
 
+#if defined(MAGENTA_FS_ENABLED)
+void OS_Console_SshSetTermSize(uint16_t cols, uint16_t rows) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    g_ssh_term_cols = (cols < 40U) ? 40U : ((cols > 200U) ? 200U : cols);
+    g_ssh_term_rows = (rows < 10U) ? 10U : ((rows > 60U) ? 60U : rows);
+    OS_EXIT_CRITICAL();
+}
+#endif
+
 #ifdef MAGENTA_HOST_TEST
 int32_t OS_Syscall_HostSshWrite(const uint8_t *src, uint32_t len, uint32_t flags) {
     return ssh_tx_enqueue(src, len, flags);
@@ -558,6 +642,224 @@ os_status_t OS_Syscall_HostSshSessionDone(uint32_t gen, int32_t exit_code) {
 }
 #endif
 #endif
+
+#if defined(MAGENTA_FS_ENABLED)
+/* =========================================================================
+ * UserApp job control (SYSCALL_USERAPP_CTL)
+ * ========================================================================= */
+os_status_t OS_UserApp_RegisterTask(os_tcb_t *tcb) {
+    const uint32_t allowed = OS_CAP_DEFAULT_USER | OS_CAP_FS_READ | OS_CAP_FS_WRITE;
+    if (tcb == NULL || tcb->console_channel != OS_CONSOLE_CH_USERAPP) {
+        return OS_ERR_PARAM;
+    }
+    if (OS_Kernel_IsStarted() || g_userapp.tcb != NULL ||
+        (tcb->flags & (OS_TASK_FLAG_PRIVILEGED | OS_TASK_FLAG_SYS_ADMIN)) != 0U ||
+        (tcb->caps & ~allowed) != 0U) {
+        return OS_ERR_PERM;
+    }
+    g_userapp.tcb = tcb;
+    return OS_OK;
+}
+
+void OS_UserApp_OnTaskFaultOrExit(const os_tcb_t *tcb) {
+    if (tcb == NULL || g_userapp.st.running == 0U) {
+        return;
+    }
+    if (tcb == g_userapp.tcb) {
+        static const char k_msg[] = "terminated by a contained fault";
+        memset(&g_userapp.st.result, 0, sizeof(g_userapp.st.result));
+        g_userapp.st.result.exit_code = OS_USERAPP_EXIT_FAULT;
+        g_userapp.st.result.error     = OS_USERAPP_EXIT_FAULT;
+        memcpy(g_userapp.st.result.err_msg, k_msg, sizeof(k_msg));
+        g_userapp.st.running = 0U;
+    } else if (tcb == g_userapp.owner && g_userapp.st.mode != OS_USERAPP_MODE_RUN_BG) {
+        g_userapp.st.stop_req = 1U; /* Foreground job lost its shell */
+    }
+}
+
+/* True while the SSH session that launched the foreground job is still the active one */
+static bool userapp_ssh_session_valid(void) {
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+    return g_ssh_session_active && g_ssh_session_gen == g_userapp.out_ssh_gen &&
+           g_ssh_acked_gen == g_userapp.out_ssh_gen;
+#else
+    return false;
+#endif
+}
+
+static int32_t userapp_console_write(const uint8_t *src, uint32_t len, uint32_t flags) {
+    if (currentTCB != g_userapp.tcb) {
+        return (int32_t)OS_ERR_PERM;
+    }
+    if (g_userapp.st.running == 0U || !g_userapp.job_taken) {
+        return (int32_t)OS_ERR_DESTROYED;
+    }
+    if (g_userapp.st.mode == OS_USERAPP_MODE_RUN_BG) {
+        /* Background: keep the tail for `jobs`, never block, never write into an SSH session */
+        char *log = g_userapp.st.last_log;
+        uint32_t used = 0U;
+        while (used < OS_USERAPP_LOG_MAX - 1U && log[used] != '\0') {
+            used++;
+        }
+        for (uint32_t i = 0U; i < len; i++) {
+            if (used == OS_USERAPP_LOG_MAX - 1U) {
+                memmove(log, log + 1, used - 1U);
+                used--;
+            }
+            log[used++] = (src[i] == 0U) ? ' ' : (char)src[i];
+        }
+        log[used] = '\0';
+        if (g_userapp.out_channel == OS_CONSOLE_CH_USB) {
+            (void)console_tx_enqueue(src, len, OS_CONSOLE_WRITE_FINAL);
+        }
+        return (int32_t)len;
+    }
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+    if (g_userapp.out_channel == OS_CONSOLE_CH_SSH) {
+        return userapp_ssh_session_valid() ? ssh_tx_enqueue(src, len, flags)
+                                           : (int32_t)OS_ERR_DESTROYED;
+    }
+#endif
+    return console_tx_enqueue(src, len, flags);
+}
+
+static int32_t userapp_start(uintptr_t user_job) {
+    if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_job, sizeof(os_userapp_job_t), false)) {
+        return (int32_t)OS_ERR_PARAM;
+    }
+    if (g_userapp.tcb == NULL || g_userapp.tcb->state == OS_TASK_STATE_TERMINATED) {
+        return (int32_t)OS_ERR_DESTROYED; /* Quarantined: fail fast instead of hanging the shell */
+    }
+    if (g_userapp.st.running != 0U) {
+        return (int32_t)OS_ERR_RESOURCE_BUSY;
+    }
+    uint8_t mode = 0U;
+    os_byte_copy(&mode, (const void *)(user_job + offsetof(os_userapp_job_t, mode)), 1U);
+    if (mode != OS_USERAPP_MODE_CHECK && mode != OS_USERAPP_MODE_RUN_FG &&
+        mode != OS_USERAPP_MODE_RUN_BG) {
+        return (int32_t)OS_ERR_PARAM;
+    }
+    if (!os_copy_user_path(currentTCB, user_job + offsetof(os_userapp_job_t, path),
+                           g_fs_svc_path1, sizeof(g_fs_svc_path1))) {
+        return (int32_t)OS_ERR_PARAM;
+    }
+
+    uint32_t id = (g_userapp.st.run_count + 1U) & 0x7FFFFFFFU;
+    memset(&g_userapp.st, 0, sizeof(g_userapp.st));
+    memcpy(g_userapp.st.path, g_fs_svc_path1, sizeof(g_userapp.st.path));
+    g_userapp.st.mode      = mode;
+    g_userapp.st.run_count = (id == 0U) ? 1U : id;
+    g_userapp.owner        = currentTCB;
+    g_userapp.out_channel  = OS_CONSOLE_CH_USB;
+    g_userapp.out_ssh_gen  = 0U;
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+    if (currentTCB->console_channel == OS_CONSOLE_CH_SSH) {
+        g_userapp.out_channel = OS_CONSOLE_CH_SSH;
+        g_userapp.out_ssh_gen = g_ssh_acked_gen;
+    }
+#endif
+    g_userapp.job_taken  = false;
+    g_userapp.key_head   = 0U;
+    g_userapp.key_tail   = 0U;
+    g_userapp.st.running = 1U;
+    return (int32_t)g_userapp.st.run_count;
+}
+
+static int32_t userapp_ctl(uint32_t op, uint32_t arg) {
+    if (currentTCB == NULL) {
+        return (int32_t)OS_ERR_PERM;
+    }
+    const bool is_app = (g_userapp.tcb != NULL && currentTCB == g_userapp.tcb);
+
+    if (op == OS_USERAPP_OP_START || op == OS_USERAPP_OP_STOP || op == OS_USERAPP_OP_STATUS) {
+        if ((currentTCB->caps & OS_CAP_APP_EXEC) == 0U) {
+            return (int32_t)OS_ERR_PERM;
+        }
+        if (op == OS_USERAPP_OP_START) {
+            return userapp_start((uintptr_t)arg);
+        }
+        if (op == OS_USERAPP_OP_STOP) {
+            if (g_userapp.st.running == 0U) {
+                return (int32_t)OS_ERR_NOT_FOUND;
+            }
+            g_userapp.st.stop_req = 1U;
+            return (int32_t)OS_OK;
+        }
+        if (!OS_Syscall_ValidateUserBuffer(currentTCB, (uintptr_t)arg, sizeof(os_userapp_status_t), true)) {
+            return (int32_t)OS_ERR_PARAM;
+        }
+        g_userapp.st.quarantined = (g_userapp.tcb == NULL ||
+                                    g_userapp.tcb->state == OS_TASK_STATE_TERMINATED) ? 1U : 0U;
+        os_byte_copy((void *)(uintptr_t)arg, &g_userapp.st, sizeof(g_userapp.st));
+        return (int32_t)OS_OK;
+    }
+
+    if (op == OS_USERAPP_OP_PUSH_KEY) {
+        if (currentTCB != g_userapp.owner || g_userapp.st.running == 0U ||
+            g_userapp.st.mode != OS_USERAPP_MODE_RUN_FG) {
+            return (int32_t)OS_ERR_PERM;
+        }
+        uint8_t next = (uint8_t)((g_userapp.key_head + 1U) % sizeof(g_userapp.keys));
+        if (next == g_userapp.key_tail) {
+            return (int32_t)OS_ERR_RESOURCE_BUSY;
+        }
+        g_userapp.keys[g_userapp.key_head] = (uint8_t)arg;
+        g_userapp.key_head = next;
+        return (int32_t)OS_OK;
+    }
+
+    if (!is_app) {
+        return (op >= OS_USERAPP_OP_POLL_JOB && op <= OS_USERAPP_OP_GET_KEY)
+               ? (int32_t)OS_ERR_PERM : (int32_t)OS_ERR_PARAM;
+    }
+
+    switch (op) {
+        case OS_USERAPP_OP_POLL_JOB: {
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, (uintptr_t)arg, sizeof(os_userapp_job_t), true)) {
+                return (int32_t)OS_ERR_PARAM;
+            }
+            if (g_userapp.st.running == 0U || g_userapp.job_taken) {
+                return (int32_t)OS_ERR_NOT_FOUND;
+            }
+            uint8_t hdr[4] = { g_userapp.st.mode, 0U, 0U, 0U };
+            os_byte_copy((void *)(uintptr_t)arg, hdr, sizeof(hdr));
+            os_byte_copy((void *)((uintptr_t)arg + offsetof(os_userapp_job_t, path)),
+                         g_userapp.st.path, sizeof(g_userapp.st.path));
+            g_userapp.job_taken = true;
+            return (int32_t)OS_OK;
+        }
+        case OS_USERAPP_OP_CHECK_STOP:
+            if (g_userapp.st.running == 0U || g_userapp.st.stop_req != 0U) {
+                return 1;
+            }
+            return (g_userapp.st.mode != OS_USERAPP_MODE_RUN_BG &&
+                    g_userapp.out_channel == OS_CONSOLE_CH_SSH &&
+                    !userapp_ssh_session_valid()) ? 1 : 0;
+        case OS_USERAPP_OP_FINISH:
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, (uintptr_t)arg, sizeof(os_userapp_result_t), false)) {
+                return (int32_t)OS_ERR_PARAM;
+            }
+            if (g_userapp.st.running == 0U || !g_userapp.job_taken) {
+                return (int32_t)OS_ERR_NOT_FOUND;
+            }
+            OS_Fs_CloseTaskFds(currentTCB);
+            os_byte_copy(&g_userapp.st.result, (const void *)(uintptr_t)arg, sizeof(g_userapp.st.result));
+            g_userapp.st.result.err_msg[OS_USERAPP_MSG_MAX - 1U] = '\0';
+            g_userapp.st.running = 0U;
+            return (int32_t)OS_OK;
+        case OS_USERAPP_OP_GET_KEY: {
+            if (g_userapp.st.mode != OS_USERAPP_MODE_RUN_FG || g_userapp.key_head == g_userapp.key_tail) {
+                return -1;
+            }
+            uint8_t ch = g_userapp.keys[g_userapp.key_tail];
+            g_userapp.key_tail = (uint8_t)((g_userapp.key_tail + 1U) % sizeof(g_userapp.keys));
+            return (int32_t)ch;
+        }
+        default:
+            return (int32_t)OS_ERR_PARAM;
+    }
+}
+#endif /* MAGENTA_FS_ENABLED */
 
 #ifndef MAGENTA_HOST_TEST
 /*
@@ -594,6 +896,12 @@ void OS_Console_TaskFunc(void) {
 
         /* 2. Pump RX characters into RX ring buffer (non-blocking) */
         for (int i = 0; i < 32; i++) {
+#if defined(MAGENTA_FS_ENABLED)
+            /* Ring full: leave the data in the USB stack, which makes the host wait (long pastes) */
+            if (((g_rx_head + 1U) & OS_CONSOLE_RX_MASK) == *(volatile uint32_t *)&g_rx_tail) {
+                break;
+            }
+#endif
             int c = getchar_timeout_us(0);
             if (c == PICO_ERROR_TIMEOUT) {
                 break;
@@ -681,6 +989,12 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
             if (len > 0U) {
                 os_byte_copy(kbuf, (const void *)user_ptr, len);
             }
+#if defined(MAGENTA_FS_ENABLED)
+            if (currentTCB != NULL && currentTCB->console_channel == OS_CONSOLE_CH_USERAPP) {
+                frame[0] = (uint32_t)userapp_console_write(kbuf, len, flags);
+                break;
+            }
+#endif
 #if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
             if (currentTCB != NULL && currentTCB->console_channel == OS_CONSOLE_CH_SSH) {
                 frame[0] = (uint32_t)ssh_tx_enqueue(kbuf, len, flags);
@@ -694,6 +1008,12 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
         }
 
         case SYSCALL_CONSOLE_GETC:
+#if defined(MAGENTA_FS_ENABLED)
+            if (currentTCB != NULL && currentTCB->console_channel == OS_CONSOLE_CH_USERAPP) {
+                frame[0] = (uint32_t)OS_ERR_PERM; /* Keys only through OS_USERAPP_OP_GET_KEY */
+                break;
+            }
+#endif
 #if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
             if (currentTCB != NULL && currentTCB->console_channel == OS_CONSOLE_CH_SSH) {
                 frame[0] = (uint32_t)ssh_rx_pop();
@@ -1049,6 +1369,9 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
             } else if (op == OS_CONSOLE_SESSION_OP_DONE) {
                 uint32_t gen    = frame[1];
                 int32_t  status = (int32_t)frame[2];
+#if defined(MAGENTA_FS_ENABLED)
+                OS_Fs_CloseTaskFds(currentTCB);
+#endif
                 frame[0] = (uint32_t)ssh_session_done_impl(gen, status);
             } else {
                 frame[0] = (uint32_t)OS_ERR_PARAM;
@@ -1101,6 +1424,229 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
             }
             break;
         }
+
+#if defined(MAGENTA_FS_ENABLED)
+        case SYSCALL_FS_OPEN: {
+            uintptr_t path_ptr = (uintptr_t)frame[0];
+            uint32_t  flags    = frame[1];
+            if (!os_copy_user_path(currentTCB, path_ptr, g_fs_svc_path1, sizeof(g_fs_svc_path1))) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            frame[0] = (uint32_t)OS_Fs_Open(currentTCB, g_fs_svc_path1, flags);
+            break;
+        }
+
+        case SYSCALL_FS_FLUSH: {
+            int32_t fd = (int32_t)frame[0];
+            uint64_t t0 = OS_Port_GetTimeUs64();
+            bool wrote = false;
+            os_status_t st = OS_Fs_Flush(currentTCB, fd, &wrote);
+            os_fs_svc_finish_flash(t0, wrote);
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_FS_CLOSE: {
+            int32_t  fd    = (int32_t)frame[0];
+            uint32_t abort = frame[1];
+            if (abort != 0U) {
+                frame[0] = (uint32_t)OS_Fs_Abort(currentTCB, fd);
+                break;
+            }
+            uint64_t t0 = OS_Port_GetTimeUs64();
+            bool wrote = false;
+            os_status_t st = OS_Fs_Close(currentTCB, fd, &wrote);
+            os_fs_svc_finish_flash(t0, wrote);
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_FS_READ: {
+            int32_t   fd       = (int32_t)frame[0];
+            uintptr_t user_ptr = (uintptr_t)frame[1];
+            uint32_t  len      = frame[2];
+            if (len > OS_FS_MAX_RW_CHUNK) {
+                len = OS_FS_MAX_RW_CHUNK;
+            }
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_ptr, len, true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            int32_t n = OS_Fs_Read(currentTCB, fd, g_fs_svc_buf, len);
+            if (n > 0) {
+                os_byte_copy((void *)user_ptr, g_fs_svc_buf, (size_t)n);
+            }
+            frame[0] = (uint32_t)n;
+            break;
+        }
+
+        case SYSCALL_FS_WRITE: {
+            int32_t   fd       = (int32_t)frame[0];
+            uintptr_t user_ptr = (uintptr_t)frame[1];
+            uint32_t  len      = frame[2];
+            if (len > OS_FS_MAX_RW_CHUNK) {
+                len = OS_FS_MAX_RW_CHUNK;
+            }
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, user_ptr, len, false)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            if (len > 0U) {
+                os_byte_copy(g_fs_svc_buf, (const void *)user_ptr, len);
+            }
+            uint64_t t0 = OS_Port_GetTimeUs64();
+            bool wrote = false;
+            int32_t n = OS_Fs_Write(currentTCB, fd, g_fs_svc_buf, len, &wrote);
+            os_fs_svc_finish_flash(t0, wrote);
+            frame[0] = (uint32_t)n;
+            break;
+        }
+
+        case SYSCALL_FS_STAT: {
+            uintptr_t path_ptr = (uintptr_t)frame[0];
+            uintptr_t out_ptr  = (uintptr_t)frame[1];
+            if (!os_copy_user_path(currentTCB, path_ptr, g_fs_svc_path1, sizeof(g_fs_svc_path1)) ||
+                !OS_Syscall_ValidateUserBuffer(currentTCB, out_ptr, sizeof(os_fs_stat_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            os_fs_stat_t kst;
+            os_status_t st = OS_Fs_Stat(currentTCB, g_fs_svc_path1, &kst);
+            if (st == OS_OK) {
+                os_byte_copy((void *)out_ptr, &kst, sizeof(kst));
+            }
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_FS_READDIR: {
+            uintptr_t path_ptr = (uintptr_t)frame[0];
+            uint32_t  idx      = frame[1];
+            uintptr_t out_ptr  = (uintptr_t)frame[2];
+            if (!os_copy_user_path(currentTCB, path_ptr, g_fs_svc_path1, sizeof(g_fs_svc_path1)) ||
+                !OS_Syscall_ValidateUserBuffer(currentTCB, out_ptr, sizeof(os_fs_dirent_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            os_fs_dirent_t kde;
+            os_status_t st = OS_Fs_Readdir(currentTCB, g_fs_svc_path1, idx, &kde);
+            if (st == OS_OK) {
+                os_byte_copy((void *)out_ptr, &kde, sizeof(kde));
+            }
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_FS_MKDIR: {
+            uintptr_t path_ptr = (uintptr_t)frame[0];
+            if (!os_copy_user_path(currentTCB, path_ptr, g_fs_svc_path1, sizeof(g_fs_svc_path1))) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            uint64_t t0 = OS_Port_GetTimeUs64();
+            bool wrote = false;
+            os_status_t st = OS_Fs_Mkdir(currentTCB, g_fs_svc_path1, &wrote);
+            os_fs_svc_finish_flash(t0, wrote);
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_FS_UNLINK: {
+            uintptr_t path_ptr = (uintptr_t)frame[0];
+            if (!os_copy_user_path(currentTCB, path_ptr, g_fs_svc_path1, sizeof(g_fs_svc_path1))) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            uint64_t t0 = OS_Port_GetTimeUs64();
+            bool wrote = false;
+            os_status_t st = OS_Fs_Unlink(currentTCB, g_fs_svc_path1, &wrote);
+            os_fs_svc_finish_flash(t0, wrote);
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_FS_RMDIR: {
+            uintptr_t path_ptr = (uintptr_t)frame[0];
+            if (!os_copy_user_path(currentTCB, path_ptr, g_fs_svc_path1, sizeof(g_fs_svc_path1))) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            uint64_t t0 = OS_Port_GetTimeUs64();
+            bool wrote = false;
+            os_status_t st = OS_Fs_Rmdir(currentTCB, g_fs_svc_path1, &wrote);
+            os_fs_svc_finish_flash(t0, wrote);
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_FS_RENAME: {
+            uintptr_t old_ptr = (uintptr_t)frame[0];
+            uintptr_t new_ptr = (uintptr_t)frame[1];
+            if (!os_copy_user_path(currentTCB, old_ptr, g_fs_svc_path1, sizeof(g_fs_svc_path1)) ||
+                !os_copy_user_path(currentTCB, new_ptr, g_fs_svc_path2, sizeof(g_fs_svc_path2))) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            uint64_t t0 = OS_Port_GetTimeUs64();
+            bool wrote = false;
+            os_status_t st = OS_Fs_Rename(currentTCB, g_fs_svc_path1, g_fs_svc_path2, &wrote);
+            os_fs_svc_finish_flash(t0, wrote);
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_FS_INFO: {
+            uintptr_t out_ptr = (uintptr_t)frame[0];
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, out_ptr, sizeof(os_fs_info_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            os_fs_info_t kinfo;
+            os_status_t st = OS_Fs_GetInfo(currentTCB, &kinfo);
+            if (st == OS_OK) {
+                os_byte_copy((void *)out_ptr, &kinfo, sizeof(kinfo));
+            }
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_FS_MKFS: {
+            uint64_t t0 = OS_Port_GetTimeUs64();
+            bool wrote = false;
+            os_status_t st = OS_Fs_Mkfs(currentTCB, &wrote);
+            os_fs_svc_finish_flash(t0, wrote);
+            frame[0] = (uint32_t)st;
+            break;
+        }
+
+        case SYSCALL_USERAPP_CTL:
+            frame[0] = (uint32_t)userapp_ctl(frame[0], frame[1]);
+            break;
+
+        case SYSCALL_CONSOLE_TERM_SZ: {
+            uintptr_t out_ptr = (uintptr_t)frame[0];
+            if (!OS_Syscall_ValidateUserBuffer(currentTCB, out_ptr, sizeof(uint32_t), true)) {
+                frame[0] = (uint32_t)OS_ERR_PARAM;
+                break;
+            }
+            uint16_t cols = 80U;
+            uint16_t rows = 24U;
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+            if (currentTCB != NULL && currentTCB->console_channel == OS_CONSOLE_CH_SSH) {
+                OS_CRITICAL_STATE();
+                OS_ENTER_CRITICAL();
+                cols = g_ssh_term_cols;
+                rows = g_ssh_term_rows;
+                OS_EXIT_CRITICAL();
+            }
+#endif
+            uint32_t packed = (((uint32_t)cols) << 16) | (uint32_t)rows;
+            os_byte_copy((void *)out_ptr, &packed, sizeof(packed));
+            frame[0] = (uint32_t)OS_OK;
+            break;
+        }
+#endif /* MAGENTA_FS_ENABLED */
 
         default:
             frame[0] = (uint32_t)OS_ERR_PARAM;
@@ -1323,6 +1869,131 @@ __attribute__((naked)) os_status_t OS_GetFaultRing(uint32_t index, os_fault_reco
     (void)index; (void)out_record;
     __asm volatile ("svc #36\n\tbx lr");
 }
+
+#if defined(MAGENTA_FS_ENABLED)
+__attribute__((naked)) int32_t OS_FsOpen(const char *path, uint32_t flags) {
+    (void)path; (void)flags;
+    __asm volatile ("svc #37\n\tbx lr");
+}
+
+static __attribute__((naked, noinline)) os_status_t os_svc_fs_close_raw(int32_t fd, uint32_t abort_flag) {
+    (void)fd; (void)abort_flag;
+    __asm volatile ("svc #38\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_FsFlush(int32_t fd) {
+    (void)fd;
+    __asm volatile ("svc #51\n\tbx lr");
+}
+
+/* 2-SVC Close (ADR-0007): flushes final data block in SVC #51 (returning to Thread Mode
+ * so Wi-Fi IO_IRQ_BANK0 & scheduler can run), then commits superblock in SVC #38. */
+os_status_t OS_FsClose(int32_t fd) {
+    (void)OS_FsFlush(fd);
+    return os_svc_fs_close_raw(fd, 0U);
+}
+
+os_status_t OS_FsAbort(int32_t fd) {
+    return os_svc_fs_close_raw(fd, 1U);
+}
+
+__attribute__((naked)) int32_t OS_FsRead(int32_t fd, void *buf, uint32_t len) {
+    (void)fd; (void)buf; (void)len;
+    __asm volatile ("svc #39\n\tbx lr");
+}
+
+__attribute__((naked)) int32_t OS_FsWrite(int32_t fd, const void *buf, uint32_t len) {
+    (void)fd; (void)buf; (void)len;
+    __asm volatile ("svc #40\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_FsStat(const char *path, os_fs_stat_t *out) {
+    (void)path; (void)out;
+    __asm volatile ("svc #41\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_FsReaddir(const char *path, uint32_t index, os_fs_dirent_t *out) {
+    (void)path; (void)index; (void)out;
+    __asm volatile ("svc #42\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_FsMkdir(const char *path) {
+    (void)path;
+    __asm volatile ("svc #43\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_FsUnlink(const char *path) {
+    (void)path;
+    __asm volatile ("svc #44\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_FsRmdir(const char *path) {
+    (void)path;
+    __asm volatile ("svc #45\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_FsRename(const char *old_path, const char *new_path) {
+    (void)old_path; (void)new_path;
+    __asm volatile ("svc #46\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_FsInfo(os_fs_info_t *out) {
+    (void)out;
+    __asm volatile ("svc #47\n\tbx lr");
+}
+
+__attribute__((naked)) os_status_t OS_FsMkfs(void) {
+    __asm volatile ("svc #50\n\tbx lr");
+}
+
+static __attribute__((naked, noinline)) int32_t os_svc_userapp_ctl(uint32_t op, uint32_t arg) {
+    (void)op; (void)arg;
+    __asm volatile ("svc #49\n\tbx lr");
+}
+
+int32_t OS_UserAppStart(const os_userapp_job_t *job) {
+    return os_svc_userapp_ctl(OS_USERAPP_OP_START, (uint32_t)(uintptr_t)job);
+}
+os_status_t OS_UserAppStop(void) {
+    return (os_status_t)os_svc_userapp_ctl(OS_USERAPP_OP_STOP, 0U);
+}
+os_status_t OS_UserAppStatus(os_userapp_status_t *out) {
+    return (os_status_t)os_svc_userapp_ctl(OS_USERAPP_OP_STATUS, (uint32_t)(uintptr_t)out);
+}
+os_status_t OS_UserAppPollJob(os_userapp_job_t *out) {
+    return (os_status_t)os_svc_userapp_ctl(OS_USERAPP_OP_POLL_JOB, (uint32_t)(uintptr_t)out);
+}
+int32_t OS_UserAppCheckStop(void) {
+    return os_svc_userapp_ctl(OS_USERAPP_OP_CHECK_STOP, 0U);
+}
+os_status_t OS_UserAppFinish(const os_userapp_result_t *res) {
+    return (os_status_t)os_svc_userapp_ctl(OS_USERAPP_OP_FINISH, (uint32_t)(uintptr_t)res);
+}
+os_status_t OS_UserAppPushKey(uint8_t ch) {
+    return (os_status_t)os_svc_userapp_ctl(OS_USERAPP_OP_PUSH_KEY, (uint32_t)ch);
+}
+int32_t OS_UserAppGetKey(void) {
+    return os_svc_userapp_ctl(OS_USERAPP_OP_GET_KEY, 0U);
+}
+
+static __attribute__((naked, noinline)) os_status_t os_svc_console_term_sz(uint32_t *out_packed) {
+    (void)out_packed;
+    __asm volatile ("svc #48\n\tbx lr");
+}
+
+os_status_t OS_ConsoleGetTermSize(uint16_t *out_cols, uint16_t *out_rows) {
+    if (out_cols == NULL || out_rows == NULL) {
+        return OS_ERR_PARAM;
+    }
+    uint32_t packed = 0U;
+    os_status_t st = os_svc_console_term_sz(&packed);
+    if (st == OS_OK) {
+        *out_cols = (uint16_t)(packed >> 16);
+        *out_rows = (uint16_t)(packed & 0xFFFFU);
+    }
+    return st;
+}
+#endif /* MAGENTA_FS_ENABLED */
 
 /*
  * User-mode formatted print:

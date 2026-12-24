@@ -2,9 +2,11 @@
 #include "hardware/gpio.h"
 #include "magenta.h"
 #include "os_shell.h"
+#include "magenta_fs.h"
 #include "net_manager.h"
 #include "ssh_crypto.h"
 #include "ssh_server.h"
+#include "os_userapp.h"
 #include "lwip/sockets.h"
 #include <stdio.h>
 #include <string.h>
@@ -53,18 +55,32 @@ void Task_Period_Func(void) {
     }
 }
 
-/* USB CDC Interactive Shell (Channel 0, User Mode + SYS_ADMIN) */
-OS_TASK_STACK_DEFINE(Task_Shell, 512);
+/* 2 x 4096 B Private MPU Workspaces for USB and SSH User-Mode Shells (.magenta_user_domains) */
+static os_shell_mem_t g_shell_usb_mem OS_USER_DOMAIN_ATTR;
+static os_shell_mem_t g_shell_ssh_mem OS_USER_DOMAIN_ATTR;
+
+/* USB CDC Interactive Shell (Channel 0, User Mode + SYS_ADMIN, 2 x 4 KB MPU domains) */
+OS_TASK_STACK_DEFINE(Task_Shell, 768);
 OS_TASK_TCB_DEFINE(Task_Shell);
-void Task_Shell_Func(void) {
-    OS_Shell_RunChannel((uintptr_t)Task_Shell_stack, OS_CONSOLE_CH_USB);
+void Task_Shell_Func(uintptr_t arg) {
+    OS_Shell_RunChannelWithMem((uintptr_t)Task_Shell_stack, OS_CONSOLE_CH_USB,
+                               (os_shell_mem_t *)arg);
 }
 
-/* SSH PTY / Exec Shell (Channel 1, 100% Unprivileged User Mode + SYS_ADMIN) */
-OS_TASK_STACK_DEFINE(Task_SshShell, 512);
+/* SSH PTY / Exec Shell (Channel 1, 100% Unprivileged User Mode + SYS_ADMIN, 2 x 4 KB MPU domains) */
+OS_TASK_STACK_DEFINE(Task_SshShell, 768);
 OS_TASK_TCB_DEFINE(Task_SshShell);
-void Task_SshShell_Func(void) {
-    OS_Shell_RunChannel((uintptr_t)Task_SshShell_stack, OS_CONSOLE_CH_SSH);
+void Task_SshShell_Func(uintptr_t arg) {
+    OS_Shell_RunChannelWithMem((uintptr_t)Task_SshShell_stack, OS_CONSOLE_CH_SSH,
+                               (os_shell_mem_t *)arg);
+}
+
+/* C compiler + VM (User Mode, 3 x 4 KB private MPU domains, no admin capabilities, console channel 2) */
+static os_userapp_mem_t g_userapp_mem OS_USER_DOMAIN_ATTR;
+OS_TASK_STACK_DEFINE(Task_UserApp, 1024); /* mcc worst case at nesting 12: about 2.9 KB */
+OS_TASK_TCB_DEFINE(Task_UserApp);
+void Task_UserApp_Func(uintptr_t arg) {
+    OS_UserApp_TaskLoop((os_userapp_mem_t *)arg);
 }
 
 /* ------------------------------------------------------------------
@@ -197,6 +213,11 @@ static void lwip_io_on_kex(void *vctx, uint8_t kex_alg) {
     }
 }
 
+static void lwip_io_set_term_size(void *vctx, uint16_t cols, uint16_t rows) {
+    (void)vctx;
+    OS_Console_SshSetTermSize(cols, rows);
+}
+
 static ssh_io_t make_lwip_server_io(lwip_ssh_ctx_t *ctx) {
     ssh_io_t io;
     memset(&io, 0, sizeof(io));
@@ -213,6 +234,7 @@ static ssh_io_t make_lwip_server_io(lwip_ssh_ctx_t *ctx) {
     io.is_done       = lwip_io_is_done;
     io.on_auth_event = lwip_io_on_auth;
     io.on_kex_event  = lwip_io_on_kex;
+    io.set_term_size = lwip_io_set_term_size;
     return io;
 }
 
@@ -560,6 +582,15 @@ static void Task_NetSsh_Func(void) {
     }
 }
 
+static void boot_check_or_halt(const char *what, os_status_t st) {
+    if (st != OS_OK) {
+        printf("[BOOT-FATAL] %s failed (err=%d) — halting fail-closed!\n", what, (int)st);
+        while (1) {
+            sleep_ms(1000);
+        }
+    }
+}
+
 int main(void) {
     stdio_init_all();
 
@@ -574,15 +605,66 @@ int main(void) {
 
     OS_Init();
 
-    (void)OS_TASK_CREATE_STATIC(Task_Heart,  Task_Heart_Func,  256, 10);
-    (void)OS_TASK_CREATE_STATIC(Task_Period, Task_Period_Func, 256, 8);
-    (void)OS_TASK_CREATE_STATIC_FLAGS(Task_Shell,    Task_Shell_Func,    512, 3, OS_TASK_FLAG_SYS_ADMIN);
-    (void)OS_Kernel_SetTaskRestartPolicy(&Task_Shell_tcb, true, OS_TASK_DEFAULT_MAX_RESTARTS);
-    (void)OS_TASK_CREATE_STATIC_FLAGS(Task_SshShell, Task_SshShell_Func, 512, 3, OS_TASK_FLAG_SYS_ADMIN);
-    (void)OS_Kernel_SetTaskRestartPolicy(&Task_SshShell_tcb, true, OS_TASK_DEFAULT_MAX_RESTARTS);
+    os_status_t fs_st = OS_Fs_Init();
+    os_fs_info_t fs_inf;
+    (void)OS_Fs_GetInfo(NULL, &fs_inf);
+    printf("[FS] MagentaFS mount=%u (st=%d) JEDEC=%02X%02X%02X seq=%lu free=%lu/%lu B corrupt_blks=%lu\n",
+           (unsigned)fs_inf.mount_state, (int)fs_st,
+           (unsigned)fs_inf.jedec_id[0], (unsigned)fs_inf.jedec_id[1], (unsigned)fs_inf.jedec_id[2],
+           (unsigned long)fs_inf.seq,
+           (unsigned long)fs_inf.free_bytes, (unsigned long)fs_inf.total_bytes,
+           (unsigned long)fs_inf.corrupt_data_blocks);
+
+    boot_check_or_halt("Task_Heart", OS_TASK_CREATE_STATIC(Task_Heart, Task_Heart_Func, 256, 10));
+    boot_check_or_halt("Task_Period", OS_TASK_CREATE_STATIC(Task_Period, Task_Period_Func, 256, 8));
+
+    boot_check_or_halt("Task_Shell",
+        OS_TASK_CREATE_STATIC_ARG(Task_Shell, Task_Shell_Func, &g_shell_usb_mem,
+                                  768, 3, OS_TASK_FLAG_SYS_ADMIN));
+    boot_check_or_halt("Task_Shell.restart",
+        OS_Kernel_SetTaskRestartPolicy(&Task_Shell_tcb, true, OS_TASK_DEFAULT_MAX_RESTARTS));
+    boot_check_or_halt("Task_Shell.mpu_state",
+        OS_MPU_AddTaskRegion(&Task_Shell_tcb, (uintptr_t)&g_shell_usb_mem.state,
+                             4096U, OS_MPU_ATTR_USER_RW_DATA, false));
+    boot_check_or_halt("Task_Shell.mpu_text",
+        OS_MPU_AddTaskRegion(&Task_Shell_tcb, (uintptr_t)&g_shell_usb_mem.text,
+                             4096U, OS_MPU_ATTR_USER_RW_DATA, false));
+
+    boot_check_or_halt("Task_SshShell",
+        OS_TASK_CREATE_STATIC_ARG(Task_SshShell, Task_SshShell_Func, &g_shell_ssh_mem,
+                                  768, 3, OS_TASK_FLAG_SYS_ADMIN));
+    boot_check_or_halt("Task_SshShell.restart",
+        OS_Kernel_SetTaskRestartPolicy(&Task_SshShell_tcb, true, OS_TASK_DEFAULT_MAX_RESTARTS));
+    boot_check_or_halt("Task_SshShell.mpu_state",
+        OS_MPU_AddTaskRegion(&Task_SshShell_tcb, (uintptr_t)&g_shell_ssh_mem.state,
+                             4096U, OS_MPU_ATTR_USER_RW_DATA, false));
+    boot_check_or_halt("Task_SshShell.mpu_text",
+        OS_MPU_AddTaskRegion(&Task_SshShell_tcb, (uintptr_t)&g_shell_ssh_mem.text,
+                             4096U, OS_MPU_ATTR_USER_RW_DATA, false));
     OS_Kernel_SetTaskConsoleChannel(&Task_SshShell_tcb, OS_CONSOLE_CH_SSH);
 
-    (void)OS_TASK_CREATE_STATIC_PRIVILEGED(Task_NetSsh, Task_NetSsh_Func, 2048, 6);
+    boot_check_or_halt("Task_UserApp",
+        OS_TASK_CREATE_STATIC_ARG(Task_UserApp, Task_UserApp_Func, &g_userapp_mem, 1024, 2, 0U));
+    boot_check_or_halt("Task_UserApp.restart",
+        OS_Kernel_SetTaskRestartPolicy(&Task_UserApp_tcb, true, OS_TASK_DEFAULT_MAX_RESTARTS));
+    boot_check_or_halt("Task_UserApp.caps",
+        OS_Kernel_SetTaskCaps(&Task_UserApp_tcb,
+                              OS_CAP_DEFAULT_USER | OS_CAP_FS_READ | OS_CAP_FS_WRITE,
+                              Task_UserApp_tcb.allowed_gpio_mask, Task_UserApp_tcb.ipc_quota));
+    boot_check_or_halt("Task_UserApp.mpu_src",
+        OS_MPU_AddTaskRegion(&Task_UserApp_tcb, (uintptr_t)&g_userapp_mem.src,
+                             4096U, OS_MPU_ATTR_USER_RW_DATA, false));
+    boot_check_or_halt("Task_UserApp.mpu_vm",
+        OS_MPU_AddTaskRegion(&Task_UserApp_tcb, (uintptr_t)&g_userapp_mem.vm,
+                             4096U, OS_MPU_ATTR_USER_RW_DATA, false));
+    boot_check_or_halt("Task_UserApp.mpu_run",
+        OS_MPU_AddTaskRegion(&Task_UserApp_tcb, (uintptr_t)&g_userapp_mem.run,
+                             4096U, OS_MPU_ATTR_USER_RW_DATA, false));
+    OS_Kernel_SetTaskConsoleChannel(&Task_UserApp_tcb, OS_CONSOLE_CH_USERAPP);
+    boot_check_or_halt("Task_UserApp.register", OS_UserApp_RegisterTask(&Task_UserApp_tcb));
+
+    boot_check_or_halt("Task_NetSsh",
+        OS_TASK_CREATE_STATIC_PRIVILEGED(Task_NetSsh, Task_NetSsh_Func, 2048, 6));
 
     OS_Start();
     return 0;

@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # MagentaRTOS Host Verification Runner (ASan + UBSan + [NO-PRINTF-NET] + Real OpenSSH E2E)
-# Usage: ./Magenta/scripts/run_host_tests.sh
+# Usage: ./Magenta/scripts/run_host_tests.sh [all|suites|coverage]
+#   suites   = every stage except the coverage gate
+#   coverage = coverage gate only; independent of `suites`, so the two can run in parallel
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -14,14 +16,44 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 
 cd "${REPO_ROOT}"
 
-echo "=== [1/10] Gate [NO-PRINTF-NET] (Magenta/net/) ==="
+PART="${1:-all}"
+case "${PART}" in
+    all|suites|coverage) ;;
+    *) echo "Usage: $0 [all|suites|coverage]"; exit 2 ;;
+esac
+
+if [ ! -f "${MBED_DIR}/library/aes.c" ]; then
+    echo "ERROR: Mbed TLS not found at ${MBED_DIR} (set PICO_SDK_PATH)"
+    exit 1
+fi
+MBED_SRCS=(
+    aes.c asn1parse.c asn1write.c base64.c bignum.c bignum_core.c
+    constant_time.c ctr_drbg.c ecdh.c ecdsa.c ecp.c ecp_curves.c
+    ecp_curves_new.c memory_buffer_alloc.c platform.c platform_util.c sha256.c
+)
+
+# Phase 5A suites: MagentaFS, nano, mcc, shell + isolated C runtime behind the real syscall handler.
+# -no-pie keeps globals and .rodata below 4 GB, so 32-bit SVC frames can carry real pointers.
+FS_FLAGS=(-O1 -g -Wall -Wextra -Wshadow -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
+    -no-pie -pthread -DMAGENTA_HOST_TEST -DMAGENTA_FS_ENABLED=1
+    -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/fs -IMagenta/user)
+FS_CORE=(
+    Magenta/rtos/src/os_kernel.c Magenta/rtos/src/os_fault_core.c Magenta/rtos/src/os_sync.c
+    Magenta/rtos/src/os_fifo.c Magenta/rtos/src/os_time.c Magenta/rtos/src/os_syscall.c
+    Magenta/rtos/src/os_fmt.c Magenta/rtos/src/os_mpu.c
+    Magenta/fs/flash_hal.c Magenta/fs/magenta_fs.c
+)
+FS_USER=(Magenta/rtos/src/os_shell.c Magenta/user/os_nano.c Magenta/user/mcc.c Magenta/user/os_userapp.c)
+
+if [ "${PART}" != coverage ]; then
+echo "=== [1/15] Gate [NO-PRINTF-NET] (Magenta/net/) ==="
 if grep -rnE '\b(printf|vprintf|puts|putchar)\s*\(' Magenta/net/; then
     echo "[NO-PRINTF-NET] FAIL: forbidden stdio call found in Magenta/net/"
     exit 1
 fi
 echo "[NO-PRINTF-NET] PASS"
 
-echo "=== [2/10] Gate [ELF-CHECK-NEG-TEST] (Secret Partition Anti-Leak Detector) ==="
+echo "=== [2/15] Gate [ELF-CHECK-NEG-TEST] (Secret Partition Anti-Leak Detector) ==="
 if command -v arm-none-eabi-gcc >/dev/null 2>&1; then
     python3 -B - "${TMP_DIR}" <<'PY'
 import os, subprocess, sys
@@ -73,7 +105,7 @@ else
     echo "[ELF-CHECK-NEG-TEST] SKIP (arm-none-eabi-gcc not in PATH)"
 fi
 
-echo "=== [3/10] Host Suite: test_kernel_host (ASan+UBSan) ==="
+echo "=== [3/15] Host Suite: test_kernel_host (ASan+UBSan) ==="
 gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -DMAGENTA_HOST_TEST \
     -IMagenta/rtos/inc -IMagenta/rtos/port \
@@ -89,7 +121,7 @@ gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-po
     -o "${TMP_DIR}/test_kernel_host"
 "${TMP_DIR}/test_kernel_host"
 
-echo "=== [4/10] Host Suite: test_ipc_host (-DMAGENTA_TEST_SYS_ARCH, ASan+UBSan) ==="
+echo "=== [4/15] Host Suite: test_ipc_host (-DMAGENTA_TEST_SYS_ARCH, ASan+UBSan) ==="
 gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -DMAGENTA_HOST_TEST -DMAGENTA_TEST_SYS_ARCH \
     -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/net -IMagenta/net/lwip -IMagenta/net/lwip/arch \
@@ -107,7 +139,7 @@ gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-po
     -o "${TMP_DIR}/test_ipc_host"
 "${TMP_DIR}/test_ipc_host"
 
-echo "=== [5/10] Host Suite: test_l3_adversarial_host (White-Box Fault Core + 100k Fuzzer, ASan+UBSan) ==="
+echo "=== [5/15] Host Suite: test_l3_adversarial_host (White-Box Fault Core + 100k Fuzzer, ASan+UBSan) ==="
 gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -DMAGENTA_HOST_TEST \
     -IMagenta/rtos/inc -IMagenta/rtos/port \
@@ -123,18 +155,9 @@ gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-po
     -o "${TMP_DIR}/test_l3_adversarial_host"
 "${TMP_DIR}/test_l3_adversarial_host"
 
-echo "=== [6/10] Host Suite: test_mlkem768_host (FIPS 202/203 ML-KEM-768 KATs, ASan+UBSan) ==="
-if [ ! -f "${MBED_DIR}/library/aes.c" ]; then
-    echo "ERROR: Mbed TLS not found at ${MBED_DIR} (set PICO_SDK_PATH)"
-    exit 1
-fi
+echo "=== [6/15] Host Suite: test_mlkem768_host (FIPS 202/203 ML-KEM-768 KATs, ASan+UBSan) ==="
 
 mkdir -p "${TMP_DIR}/mbed_obj"
-MBED_SRCS=(
-    aes.c asn1parse.c asn1write.c base64.c bignum.c bignum_core.c
-    constant_time.c ctr_drbg.c ecdh.c ecdsa.c ecp.c ecp_curves.c
-    ecp_curves_new.c memory_buffer_alloc.c platform.c platform_util.c sha256.c
-)
 for f in "${MBED_SRCS[@]}"; do
     gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
         -DMAGENTA_HOST_TEST -DMBEDTLS_CONFIG_FILE='"magenta_mbedtls_config.h"' \
@@ -152,7 +175,7 @@ gcc -O1 -g -Wall -Wextra -Wshadow -Werror -fsanitize=address,undefined -fno-omit
     -o "${TMP_DIR}/test_mlkem768_host"
 "${TMP_DIR}/test_mlkem768_host"
 
-echo "=== [7/10] Host Suite: test_ssh_host (Mbed TLS 3.6.6 + ML-KEM-768 + Real OpenSSH E2E, ASan+UBSan) ==="
+echo "=== [7/15] Host Suite: test_ssh_host (Mbed TLS 3.6.6 + ML-KEM-768 + Real OpenSSH E2E, ASan+UBSan) ==="
 gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -DMAGENTA_HOST_TEST -DMBEDTLS_CONFIG_FILE='"magenta_mbedtls_config.h"' \
     -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/net/ssh -I"${MBED_DIR}/include" \
@@ -172,7 +195,7 @@ gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-po
     -lutil -o "${TMP_DIR}/test_ssh_host"
 "${TMP_DIR}/test_ssh_host"
 
-echo "=== [8/10] Host Suite: test_ssh_fuzz_host (Deep Adversarial PQ+Classic SSHv2 Fuzzer, ASan+UBSan) ==="
+echo "=== [8/15] Host Suite: test_ssh_fuzz_host (Deep Adversarial PQ+Classic SSHv2 Fuzzer, ASan+UBSan) ==="
 gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -DMAGENTA_HOST_TEST -DMBEDTLS_CONFIG_FILE='"magenta_mbedtls_config.h"' \
     -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/net/ssh -I"${MBED_DIR}/include" \
@@ -184,7 +207,35 @@ gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-po
     -o "${TMP_DIR}/test_ssh_fuzz_host"
 "${TMP_DIR}/test_ssh_fuzz_host"
 
-echo "=== [9/10] Coverage Gate: gcov -O0 --coverage -fprofile-update=atomic (isolated in TMP_DIR) ==="
+echo "=== [9/15] Host Suite: test_fs_host (MagentaFS power cuts, corruption, wear, fuzz, ASan+UBSan) ==="
+gcc "${FS_FLAGS[@]}" Magenta/tests/host/test_fs_host.c "${FS_CORE[@]}" -o "${TMP_DIR}/test_fs_host"
+"${TMP_DIR}/test_fs_host"
+
+echo "=== [10/15] Host Suite: test_nano_host (Editor on mock terminal, ASan+UBSan) ==="
+gcc "${FS_FLAGS[@]}" Magenta/tests/host/test_nano_host.c "${FS_CORE[@]}" "${FS_USER[@]}" -o "${TMP_DIR}/test_nano_host"
+"${TMP_DIR}/test_nano_host"
+
+echo "=== [11/15] Host Suite: test_mcc_host (C Compiler + VM, source & bytecode fuzz, ASan+UBSan) ==="
+gcc "${FS_FLAGS[@]}" Magenta/tests/host/test_mcc_host.c Magenta/user/mcc.c Magenta/rtos/src/os_fmt.c \
+    -o "${TMP_DIR}/test_mcc_host"
+"${TMP_DIR}/test_mcc_host"
+
+echo "=== [12/15] Host Suite: test_shell_host (Shell + UserApp Isolation via OS_Syscall_Handler, ASan+UBSan) ==="
+gcc "${FS_FLAGS[@]}" Magenta/tests/host/test_shell_host.c "${FS_CORE[@]}" "${FS_USER[@]}" -o "${TMP_DIR}/test_shell_host"
+"${TMP_DIR}/test_shell_host"
+
+echo "=== [13/15] Host Suite: test_ssh_fs_e2e_host (Real OpenSSH PTY + FS + nano + run, ASan+UBSan) ==="
+gcc "${FS_FLAGS[@]}" -DMBEDTLS_CONFIG_FILE='"magenta_mbedtls_config.h"' \
+    -IMagenta/net/ssh -I"${MBED_DIR}/include" \
+    Magenta/tests/host/test_ssh_fs_e2e_host.c "${FS_CORE[@]}" "${FS_USER[@]}" \
+    Magenta/net/ssh/mlkem768.c Magenta/net/ssh/ssh_crypto.c Magenta/net/ssh/ssh_server.c \
+    "${TMP_DIR}/libmagenta_mbedtls_host.a" -lutil -o "${TMP_DIR}/test_ssh_fs_e2e_host"
+"${TMP_DIR}/test_ssh_fs_e2e_host"
+
+fi
+
+if [ "${PART}" != suites ]; then
+echo "=== [14/15] Coverage Gate: gcov -O0 --coverage -fprofile-update=atomic (isolated in TMP_DIR) ==="
 COV_DIR="${TMP_DIR}/cov"
 COV_OBJ="${COV_DIR}/obj"
 COV_MBED="${COV_DIR}/mbed"
@@ -273,6 +324,31 @@ gcc --coverage -fprofile-update=atomic -pthread "${COV_DIR}/test_ssh_fuzz_host.o
     "${COV_OBJ}/mlkem768.o" "${COV_OBJ}/ssh_crypto.o" "${COV_OBJ}/ssh_server.o" \
     "${COV_DIR}/libmbed_cov.a" -o "${COV_DIR}/cov_ssh_fuzz"
 
+# Phase 5A coverage uses its own objects (MAGENTA_FS_ENABLED changes the shared kernel sources)
+COV_FS="${COV_DIR}/fsobj"
+mkdir -p "${COV_FS}"
+COV_FS_FLAGS=("${COV_FLAGS[@]}" -DMAGENTA_FS_ENABLED=1 -no-pie -pthread
+    -I"${REPO_ROOT}/Magenta/rtos/inc" -I"${REPO_ROOT}/Magenta/rtos/port"
+    -I"${REPO_ROOT}/Magenta/fs" -I"${REPO_ROOT}/Magenta/user")
+for src in "${FS_CORE[@]}" "${FS_USER[@]}"; do
+    gcc "${COV_FS_FLAGS[@]}" -c "${REPO_ROOT}/${src}" -o "${COV_FS}/$(basename "${src}" .c).o"
+done
+for t in fs nano mcc shell; do
+    gcc -O0 -g -DMAGENTA_HOST_TEST -DMAGENTA_FS_ENABLED=1 -no-pie -pthread \
+        -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/fs -IMagenta/user \
+        -c "${REPO_ROOT}/Magenta/tests/host/test_${t}_host.c" -o "${COV_DIR}/test_${t}_host.o"
+    objs=("${COV_FS}"/*.o)
+    if [ "${t}" = fs ]; then
+        objs=()
+        for src in "${FS_CORE[@]}"; do objs+=("${COV_FS}/$(basename "${src}" .c).o"); done
+    elif [ "${t}" = mcc ]; then
+        objs=("${COV_FS}/mcc.o" "${COV_FS}/os_fmt.o")
+    fi
+    gcc --coverage -fprofile-update=atomic -no-pie -pthread "${COV_DIR}/test_${t}_host.o" "${objs[@]}" \
+        -o "${COV_DIR}/cov_${t}"
+    "${COV_DIR}/cov_${t}" >/dev/null
+done
+
 # Run all 6 suites sequentially to accumulate .gcda profiles cleanly
 "${COV_DIR}/cov_kernel"   >/dev/null
 "${COV_DIR}/cov_ipc"      >/dev/null
@@ -282,10 +358,10 @@ gcc --coverage -fprofile-update=atomic -pthread "${COV_DIR}/test_ssh_fuzz_host.o
 "${COV_DIR}/cov_ssh_fuzz" >/dev/null
 
 # Parse gcov -b from inside COV_OBJ (zero *.gcda/*.gcno/*.gcov ever created in REPO_ROOT)
-python3 -B - "${COV_OBJ}" "${REPO_ROOT}" <<'PY'
+python3 -B - "${COV_OBJ}" "${REPO_ROOT}" "${COV_FS}" <<'PY'
 import os, re, subprocess, sys
 
-cov_obj, repo_root = sys.argv[1], sys.argv[2]
+cov_obj, repo_root, cov_fs = sys.argv[1], sys.argv[2], sys.argv[3]
 GATES = [
     ("os_fault_core", 100.0, 100.0),
     ("os_mpu",         96.0,  93.0),
@@ -295,12 +371,18 @@ GATES = [
     ("mlkem768",       95.0,  90.0),
     ("ssh_server",     88.0,  72.0),
 ]
+FS_GATES = [
+    ("magenta_fs",     85.0,  70.0),
+    ("os_nano",        85.0,  70.0),
+    ("mcc",            95.0,  85.0),
+    ("os_userapp",     85.0,  70.0),
+]
 
 failed = False
 print("Module             | Lines (%)  (Gate)  | Branches Taken (%) (Gate) | Status")
 print("-------------------+--------------------+---------------------------+-------")
-for mod, min_line, min_br in GATES:
-    out = subprocess.check_output(["gcov", "-b", f"{mod}.o"], cwd=cov_obj, text=True, stderr=subprocess.DEVNULL)
+for obj_dir, mod, min_line, min_br in [(cov_obj, *g) for g in GATES] + [(cov_fs, *g) for g in FS_GATES]:
+    out = subprocess.check_output(["gcov", "-b", f"{mod}.o"], cwd=obj_dir, text=True, stderr=subprocess.DEVNULL)
     # Extract the File block matching <mod>.c
     line_pct, br_pct = None, None
     in_mod = False
@@ -337,10 +419,13 @@ if leftovers:
 if failed:
     print("[GCOV-GATE] FAIL: one or more modules below mandatory coverage threshold!")
     sys.exit(1)
-print("[GCOV-GATE] PASS (7/7 modules above line & branch thresholds, 0 repo artifacts)")
+print("[GCOV-GATE] PASS (11/11 modules above line & branch thresholds, 0 repo artifacts)")
 PY
 
-echo "=== [10/10] Gate [ARM-CT-DISASM] (mlkem768.c Cortex-M33 -O3 Constant-Time Audit + Neg-Test) ==="
+fi
+
+if [ "${PART}" != coverage ]; then
+echo "=== [15/15] Gate [ARM-CT-DISASM] (mlkem768.c Cortex-M33 -O3 Constant-Time Audit + Neg-Test) ==="
 if command -v arm-none-eabi-gcc >/dev/null 2>&1 && command -v arm-none-eabi-objdump >/dev/null 2>&1; then
     mkdir -p "${TMP_DIR}/ct_audit"
     arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
@@ -437,6 +522,7 @@ PY
 else
     echo "[ARM-CT-DISASM] SKIP (arm-none-eabi-gcc or arm-none-eabi-objdump not in PATH)"
 fi
+fi
 
 echo ""
-echo "=== ALL HOST SUITES AND GATES PASSED ==="
+echo "=== ALL HOST SUITES AND GATES PASSED (${PART}) ==="

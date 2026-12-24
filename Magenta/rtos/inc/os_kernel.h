@@ -96,5 +96,8 @@ uint32_t OS_Kernel_GetReadyBitmap(void);
 os_tcb_t *OS_Kernel_GetReadyHead(os_priority_t prio);
 os_tcb_t *OS_Kernel_GetIdleTCB(void);
 os_tcb_t *OS_Kernel_GetTaskListHead(void);
+#if defined(MAGENTA_FS_ENABLED)
+uint64_t OS_Kernel_GetBootTimeUs(void);
+#endif
 
 #endif /* OS_KERNEL_H */

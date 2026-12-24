@@ -6,6 +6,9 @@
 #include "os_fault_core.h"
 #include <stddef.h>
 #include <string.h>
+#if defined(MAGENTA_FS_ENABLED)
+extern void OS_Fs_CloseTaskFds(const os_tcb_t *tcb);
+#endif
 
 #ifndef MAGENTA_HOST_TEST
 #include <stdio.h>
@@ -411,7 +414,17 @@ void OS_Kernel_SetTaskConsoleChannel(os_tcb_t *tcb, uint8_t channel) {
     }
     OS_CRITICAL_STATE();
     OS_ENTER_CRITICAL();
+#if defined(MAGENTA_FS_ENABLED)
+    if (channel == OS_CONSOLE_CH_SSH) {
+        tcb->console_channel = OS_CONSOLE_CH_SSH;
+    } else if (channel == OS_CONSOLE_CH_USERAPP) {
+        tcb->console_channel = OS_CONSOLE_CH_USERAPP;
+    } else {
+        tcb->console_channel = OS_CONSOLE_CH_USB;
+    }
+#else
     tcb->console_channel = (channel == OS_CONSOLE_CH_SSH) ? OS_CONSOLE_CH_SSH : OS_CONSOLE_CH_USB;
+#endif
     OS_EXIT_CRITICAL();
 }
 
@@ -548,6 +561,10 @@ os_status_t OS_Internal_TaskExit(void) {
     /* Release owned mutexes (clean exit -> OS_OK) and reclaim task-created IPC objects */
     OS_Sync_ReleaseAllOwnedMutexes(currentTCB, false);
     (void)OS_Ipc_ReclaimTaskObjectsLocked(currentTCB);
+#if defined(MAGENTA_FS_ENABLED)
+    OS_Fs_CloseTaskFds(currentTCB);
+    OS_UserApp_OnTaskFaultOrExit(currentTCB);
+#endif
 
     OS_Kernel_ReadyRemove(currentTCB);
     currentTCB->state = OS_TASK_STATE_TERMINATED;
@@ -587,6 +604,10 @@ bool OS_Kernel_HandleUserFault(os_tcb_t *tcb) {
     /* 2. Release owned mutexes (from_fault=true -> OS_ERR_OWNER_DEAD) & reclaim created IPC */
     OS_Sync_ReleaseAllOwnedMutexes(tcb, true);
     (void)OS_Ipc_ReclaimTaskObjectsLocked(tcb);
+#if defined(MAGENTA_FS_ENABLED)
+    OS_Fs_CloseTaskFds(tcb);
+    OS_UserApp_OnTaskFaultOrExit(tcb);
+#endif
 
     /* 3. If faulted task owned SSH console channel, abort active session atomically (exit=139) */
 #if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
@@ -812,6 +833,13 @@ void OS_Kernel_GetMemInfo(os_mem_info_t *out_info) {
     out_info->sram_total_bytes       = (uint32_t)((uintptr_t)SRAM_END - (uintptr_t)SRAM_BASE);
     out_info->sram_static_used_bytes = (uint32_t)((uintptr_t)&__bss_end__ - (uintptr_t)SRAM_BASE);
     out_info->kernel_stack_bytes     = (uint32_t)((uintptr_t)&__StackTop - (uintptr_t)&__StackBottom);
+#if defined(MAGENTA_FS_ENABLED)
+    const uint32_t *msp_free = (const uint32_t *)(const void *)&__StackBottom;
+    while ((uintptr_t)msp_free < (uintptr_t)&__StackTop && *msp_free == OS_STACK_WATERMARK_PATTERN) {
+        msp_free++;
+    }
+    out_info->kernel_stack_hwm_bytes = (uint32_t)((uintptr_t)&__StackTop - (uintptr_t)msp_free);
+#endif
     out_info->flash_used_bytes       = (uint32_t)((uintptr_t)&__flash_binary_end - (uintptr_t)XIP_BASE);
 #endif
 
@@ -837,9 +865,32 @@ os_tcb_t *OS_Kernel_GetTaskListHead(void) {
     return all_tasks_head;
 }
 
+#if defined(MAGENTA_FS_ENABLED)
+uint64_t OS_Kernel_GetBootTimeUs(void) {
+    return boot_time_us;
+}
+#endif
+
 #ifndef MAGENTA_HOST_TEST
+#if defined(MAGENTA_FS_ENABLED)
+/* Paint the unused part of the kernel stack so its peak use can be measured on the live system */
+static void os_paint_kernel_stack(void) {
+    uint32_t msp;
+    __asm volatile ("cpsid i" ::: "memory");
+    __asm volatile ("mrs %0, msp" : "=r" (msp));
+    for (volatile uint32_t *p = (volatile uint32_t *)(void *)&__StackBottom;
+         (uint32_t)(uintptr_t)p < msp - 64U; p++) {
+        *p = OS_STACK_WATERMARK_PATTERN;
+    }
+    __asm volatile ("cpsie i" ::: "memory");
+}
+#endif
+
 void OS_Start(void) {
     printf("[KERNEL] Launching O(1) Scheduler (SysTick 1kHz)...\n");
+#if defined(MAGENTA_FS_ENABLED)
+    os_paint_kernel_stack();
+#endif
 
     g_os_started   = true;
     boot_time_us   = OS_Port_GetTimeUs64();

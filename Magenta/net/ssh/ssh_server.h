@@ -65,9 +65,10 @@ typedef struct {
     uint32_t (*tx_available)(void *ctx);
     bool     (*is_done)(void *ctx, uint32_t gen, int32_t *out_exit_code);
 
-    /* Optional event telemetry callbacks (auth ok/fail, negotiated KEX algorithm) */
+    /* Optional event telemetry callbacks (auth ok/fail, negotiated KEX algorithm, PTY size) */
     void     (*on_auth_event)(void *ctx, bool success);
     void     (*on_kex_event)(void *ctx, uint8_t kex_alg);
+    void     (*set_term_size)(void *ctx, uint16_t cols, uint16_t rows);
 } ssh_io_t;
 
 typedef struct {

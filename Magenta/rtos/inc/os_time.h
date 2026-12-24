@@ -17,6 +17,11 @@ void OS_Time_SleepRemove(os_tcb_t *tcb);
 /* IPC timeout hook (implemented in os_sync.c) */
 void OS_Ipc_OnTaskTimeout(os_tcb_t *tcb);
 
+#if defined(MAGENTA_FS_ENABLED)
+/* Realign 64-bit system_ticks to hardware timer0_hw after Flash write SVC (no-op before OS_Start) */
+void OS_Time_SyncToHwMs(void);
+#endif
+
 #ifdef MAGENTA_HOST_TEST
 void OS_Time_AssertSleepListInvariantsHost(void);
 #endif

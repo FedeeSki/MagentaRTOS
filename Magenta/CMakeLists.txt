@@ -64,6 +64,11 @@ set(MAGENTA_C_SOURCES
 
 if("${TEST}" STREQUAL "L3")
     list(APPEND MAGENTA_C_SOURCES
+        fs/flash_hal.c
+        fs/magenta_fs.c
+        user/os_nano.c
+        user/mcc.c
+        user/os_userapp.c
         net/cyw43/async_context_magenta.c
         net/lwip/arch/sys_arch.c
         net/net_manager.c
@@ -82,6 +87,12 @@ add_executable(Magenta
 set_source_files_properties(${MAGENTA_C_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-Wall;-Wextra;-Wshadow"
 )
+
+if("${TEST}" STREQUAL "L3")
+    set_source_files_properties(fs/flash_hal.c fs/magenta_fs.c user/mcc.c user/os_userapp.c PROPERTIES
+        COMPILE_OPTIONS "-Wall;-Wextra;-Wshadow;-fstack-usage"
+    )
+endif()
 
 if(OS_DISABLE_FPU_SCRUB_FOR_TEST)
     target_compile_definitions(Magenta PRIVATE OS_DISABLE_FPU_SCRUB_FOR_TEST=1)
@@ -109,6 +120,8 @@ if("${TEST}" STREQUAL "L3")
         ${PICO_SDK_PATH}/src/rp2_common/pico_mbedtls/pico_mbedtls.c
     )
     target_include_directories(Magenta PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/fs
+        ${CMAKE_CURRENT_LIST_DIR}/user
         ${CMAKE_CURRENT_LIST_DIR}/net
         ${CMAKE_CURRENT_LIST_DIR}/net/cyw43
         ${CMAKE_CURRENT_LIST_DIR}/net/lwip
@@ -117,6 +130,7 @@ if("${TEST}" STREQUAL "L3")
     )
     target_compile_definitions(Magenta PRIVATE
         MAGENTA_NET_ENABLED=1
+        MAGENTA_FS_ENABLED=1
         CYW43_LWIP=1
         PICO_CYW43_ARCH_HEADER=cyw43_arch_magenta.h
         PICO_CYW43_LOGGING_ENABLED=0
@@ -128,6 +142,7 @@ if("${TEST}" STREQUAL "L3")
         OS_MAX_EVENTS=12U
     )
     target_link_libraries(Magenta PRIVATE
+        hardware_flash
         pico_cyw43_arch
         pico_async_context_base
         pico_lwip

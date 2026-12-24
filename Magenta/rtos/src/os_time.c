@@ -1,6 +1,10 @@
 #include "os_kernel.h"
 #include "os_time.h"
 #include <stddef.h>
+#if defined(MAGENTA_FS_ENABLED) && !defined(MAGENTA_HOST_TEST)
+#include "hardware/structs/scb.h"
+#include "hardware/regs/m33.h"
+#endif
 
 extern os_tcb_t *currentTCB;
 
@@ -184,6 +188,54 @@ bool OS_Time_Update(void) {
     OS_EXIT_CRITICAL();
     return need_switch;
 }
+
+#if defined(MAGENTA_FS_ENABLED)
+/*
+ * Realign 64-bit system_ticks to hardware timer0_hw after a Flash-mutating SVC.
+ * No-op before OS_Start() so boot mount/auto-format never introduces positive drift.
+ * Clears pending SysTick (PENDSTCLR) before realigning to prevent +1 ms double-count.
+ */
+void OS_Time_SyncToHwMs(void) {
+    if (!OS_Kernel_IsStarted()) {
+        return;
+    }
+
+    bool need_switch = false;
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+#ifndef MAGENTA_HOST_TEST
+    scb_hw->icsr = M33_ICSR_PENDSTCLR_BITS;
+#endif
+
+    uint64_t now_us  = OS_Port_GetTimeUs64();
+    uint64_t boot_us = OS_Kernel_GetBootTimeUs();
+    if (now_us >= boot_us) {
+        os_tick_t hw_ms = (os_tick_t)((now_us - boot_us) / 1000ULL);
+        if (hw_ms > system_ticks) {
+            system_ticks = hw_ms;
+
+            while (sleep_list_head != NULL && sleep_list_head->wake_tick <= system_ticks) {
+                os_tcb_t *woken = sleep_list_head;
+                OS_Time_SleepRemove(woken);
+                if (woken->state == OS_TASK_STATE_BLOCKED) {
+                    OS_Ipc_OnTaskTimeout(woken);
+                } else {
+                    OS_Kernel_WakeTask(woken, OS_OK);
+                }
+                if (currentTCB == NULL || woken->priority > currentTCB->priority) {
+                    need_switch = true;
+                }
+            }
+        }
+    }
+
+    OS_EXIT_CRITICAL();
+    if (need_switch) {
+        OS_TRIGGER_PENDSV();
+    }
+}
+#endif /* MAGENTA_FS_ENABLED */
 
 #ifdef MAGENTA_HOST_TEST
 #include <assert.h>

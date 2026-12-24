@@ -4,7 +4,7 @@
 #include "os_types.h"
 
 /*
- * MagentaRTOS Syscall ABI (SVC immediate 0..32)
+ * MagentaRTOS Syscall ABI (SVC immediate 0..51)
  *
  * Phase 1 (Core, Console, Diagnostics, Whitelisted GPIO):
  *  0  | SYSCALL_YIELD          | -                                 | OS_OK
@@ -42,6 +42,9 @@
  * 30  | SYSCALL_EVENT_WAIT     | R0 = os_event_wait_req_t *req     | os_status_t (blocking)
  * 31  | SYSCALL_GET_IPC_INFO   | R0 = index, R1 = os_ipc_info_t*   | os_status_t
  * 32  | SYSCALL_GET_SELF_INFO  | R0 = os_task_info_t *out          | os_status_t
+ *
+ * Phase 3/4: 33 GET_NET_INFO, 34 CONSOLE_SESSION, 35 GET_TASK_CAPS, 36 GET_FAULT_RING
+ * Phase 5A : 37..47 + 50..51 MagentaFS VFS, 48 CONSOLE_TERM_SZ, 49 USERAPP_CTL (OS_USERAPP_OP_*)
  */
 #define SYSCALL_YIELD           0U
 #define SYSCALL_DELAY           1U
@@ -81,6 +84,23 @@
 #define SYSCALL_CONSOLE_SESSION 34U
 #define SYSCALL_GET_TASK_CAPS   35U
 #define SYSCALL_GET_FAULT_RING  36U
+
+/* Phase 5A: MagentaFS VFS, Console Term Size & UserApp Syscalls (37..51) */
+#define SYSCALL_FS_OPEN         37U
+#define SYSCALL_FS_CLOSE        38U
+#define SYSCALL_FS_READ         39U
+#define SYSCALL_FS_WRITE        40U
+#define SYSCALL_FS_STAT         41U
+#define SYSCALL_FS_READDIR      42U
+#define SYSCALL_FS_MKDIR        43U
+#define SYSCALL_FS_UNLINK       44U
+#define SYSCALL_FS_RMDIR        45U
+#define SYSCALL_FS_RENAME       46U
+#define SYSCALL_FS_INFO         47U
+#define SYSCALL_CONSOLE_TERM_SZ 48U
+#define SYSCALL_USERAPP_CTL     49U
+#define SYSCALL_FS_MKFS         50U
+#define SYSCALL_FS_FLUSH        51U
 
 #define OS_CONSOLE_MAX_WRITE    128U
 #define OS_CONSOLE_WRITE_FINAL  (1UL << 0)
@@ -135,6 +155,35 @@ os_status_t OS_GetFaultRing(uint32_t index, os_fault_record_t *out_record);
 os_status_t OS_ConsoleSessionPoll(os_ssh_session_ev_t *out_ev);
 os_status_t OS_ConsoleSessionDone(uint32_t gen, int32_t exit_code);
 
+#if defined(MAGENTA_FS_ENABLED)
+/* Phase 5A: User-Mode MagentaFS VFS API Wrappers */
+int32_t     OS_FsOpen(const char *path, uint32_t flags);
+os_status_t OS_FsFlush(int32_t fd);
+os_status_t OS_FsClose(int32_t fd);
+os_status_t OS_FsAbort(int32_t fd);
+int32_t     OS_FsRead(int32_t fd, void *buf, uint32_t len);
+int32_t     OS_FsWrite(int32_t fd, const void *buf, uint32_t len);
+os_status_t OS_FsStat(const char *path, os_fs_stat_t *out);
+os_status_t OS_FsReaddir(const char *path, uint32_t index, os_fs_dirent_t *out);
+os_status_t OS_FsMkdir(const char *path);
+os_status_t OS_FsUnlink(const char *path);
+os_status_t OS_FsRmdir(const char *path);
+os_status_t OS_FsRename(const char *old_path, const char *new_path);
+os_status_t OS_FsInfo(os_fs_info_t *out);
+os_status_t OS_FsMkfs(void);
+os_status_t OS_ConsoleGetTermSize(uint16_t *out_cols, uint16_t *out_rows);
+
+/* Phase 5A: UserApp job control. Start returns the job id (> 0) or a negative error. */
+int32_t     OS_UserAppStart(const os_userapp_job_t *job);
+os_status_t OS_UserAppStop(void);
+os_status_t OS_UserAppStatus(os_userapp_status_t *out);
+os_status_t OS_UserAppPollJob(os_userapp_job_t *out);
+int32_t     OS_UserAppCheckStop(void);
+os_status_t OS_UserAppFinish(const os_userapp_result_t *res);
+os_status_t OS_UserAppPushKey(uint8_t ch);
+int32_t     OS_UserAppGetKey(void);
+#endif
+
 /* Safe formatted output (formats on caller stack via os_fmt, max 159 chars per call) */
 void OS_SafePrintf(const char *format, ...);
 
@@ -162,6 +211,18 @@ uint32_t OS_Console_SshTxPop(uint8_t *dst, uint32_t max_len);
 uint32_t OS_Console_SshTxAvailable(void);
 bool     OS_Console_SshIsDone(uint32_t gen, int32_t *out_exit_code);
 uint32_t OS_Console_GetSshTxDropped(void);
+#if defined(MAGENTA_FS_ENABLED)
+void     OS_Console_SshSetTermSize(uint16_t cols, uint16_t rows);
+#endif
+#endif
+
+#if defined(MAGENTA_FS_ENABLED)
+/* Kernel-side registration of the single UserApp task (before OS_Start, fail-closed):
+ * must be unprivileged, on OS_CONSOLE_CH_USERAPP, and hold no capability beyond
+ * OS_CAP_DEFAULT_USER | OS_CAP_FS_READ | OS_CAP_FS_WRITE. */
+os_status_t OS_UserApp_RegisterTask(os_tcb_t *tcb);
+/* Hook from OS_Internal_TaskExit / OS_Kernel_HandleUserFault (kernel critical section held) */
+void        OS_UserApp_OnTaskFaultOrExit(const os_tcb_t *tcb);
 #endif
 
 #ifndef MAGENTA_HOST_TEST

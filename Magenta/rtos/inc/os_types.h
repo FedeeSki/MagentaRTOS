@@ -110,9 +110,19 @@ typedef int32_t  os_handle_t;
 #define OS_CAP_NET_INFO            (1UL << 4)
 #define OS_CAP_REBOOT              (1UL << 5)
 #define OS_CAP_FAULT_VIEW          (1UL << 6)
+#define OS_CAP_FS_READ             (1UL << 7)
+#define OS_CAP_FS_WRITE            (1UL << 8)
+#define OS_CAP_APP_EXEC            (1UL << 9)
+#define OS_CAP_FS_ADMIN            (1UL << 10)
 
 #define OS_CAP_DEFAULT_USER        (OS_CAP_IPC_CREATE | OS_CAP_IPC_LOOKUP | OS_CAP_GPIO)
+#if defined(MAGENTA_FS_ENABLED)
+#define OS_CAP_SYS_ADMIN_SET       (OS_CAP_REBOOT | OS_CAP_NET_INFO | OS_CAP_FAULT_VIEW | \
+                                    OS_CAP_IPC_ADMIN | OS_CAP_FS_READ | OS_CAP_FS_WRITE | \
+                                    OS_CAP_APP_EXEC | OS_CAP_FS_ADMIN)
+#else
 #define OS_CAP_SYS_ADMIN_SET       (OS_CAP_REBOOT | OS_CAP_NET_INFO | OS_CAP_FAULT_VIEW | OS_CAP_IPC_ADMIN)
+#endif
 #define OS_CAP_ALL                 0xFFFFFFFFUL
 
 #define OS_GPIO_DEFAULT_USER_MASK  ((1UL << 14) | (1UL << 15))
@@ -156,9 +166,10 @@ typedef struct {
                    "OS_USER_DOMAIN_DEFINE size must be a 32-byte multiple in [32, 4096]"); \
     static uint8_t name[(bytes)] OS_USER_DOMAIN_ATTR
 
-/* Console channels (0 = USB CDC always present; 1 = SSH PTY when MAGENTA_NET_ENABLED) */
+/* Console channels (0 = USB CDC always present; 1 = SSH PTY; 2 = isolated UserApp) */
 #define OS_CONSOLE_CH_USB          0U
 #define OS_CONSOLE_CH_SSH          1U
+#define OS_CONSOLE_CH_USERAPP      2U
 
 /* SSH Session Modes for SYSCALL_CONSOLE_SESSION */
 #define OS_SSH_MODE_NONE           0U
@@ -225,7 +236,14 @@ typedef enum {
      * IMPORTANT: The caller NOW OWNS the mutex (POSIX robust mutex semantics),
      * must validate/recover shared state, and MUST call OS_MutexUnlock().
      */
-    OS_ERR_OWNER_DEAD = -14
+    OS_ERR_OWNER_DEAD = -14,
+    OS_ERR_IO = -15,
+    OS_ERR_NO_SPACE = -16,
+    OS_ERR_RATE_LIMIT = -17,
+    OS_ERR_CORRUPT = -18,
+    OS_ERR_NOT_DIR = -19,
+    OS_ERR_IS_DIR = -20,
+    OS_ERR_NOT_EMPTY = -21
 } os_status_t;
 
 /* Forward declarations */
@@ -271,7 +289,7 @@ typedef struct os_tcb {
     uint8_t          in_sleep_list;    /* 1 iff linked in sorted sleep_list */
     uint8_t          wait_obj_type;    /* OS_WAIT_* */
     uint8_t          wait_obj_idx;     /* Pool index of blocking IPC object */
-    uint8_t          console_channel;  /* OS_CONSOLE_CH_USB (0) or OS_CONSOLE_CH_SSH (1) */
+    uint8_t          console_channel;  /* OS_CONSOLE_CH_USB (0), _SSH (1) or _USERAPP (2) */
     uint32_t        *wait_ret_slot;    /* Pointer to stacked R0 during blocking SVC (NULL otherwise) */
     void            *wait_buf;         /* Validated user buffer for QueueSend/Recv or EventWait */
     uint32_t         wait_mask;        /* Event wait bitmask */
@@ -330,6 +348,9 @@ typedef struct {
     uint32_t sram_total_bytes;
     uint32_t sram_static_used_bytes;
     uint32_t kernel_stack_bytes;
+#if defined(MAGENTA_FS_ENABLED)
+    uint32_t kernel_stack_hwm_bytes;   /* Peak MSP use since OS_Start (SVC + nested IRQs) */
+#endif
     uint32_t tasks_stack_total_bytes;
     uint32_t flash_used_bytes;
     uint32_t console_tx_dropped;
@@ -419,5 +440,108 @@ typedef struct {
     uint8_t  reserved;
     uint32_t contain_us;               /* Measured containment latency in microseconds */
 } os_fault_record_t;
+
+#if defined(MAGENTA_FS_ENABLED)
+/* Phase 5A: MagentaFS VFS Constants & User-Space DTOs */
+#define OS_FS_PATH_MAX             128U
+#define OS_FS_NAME_MAX             48U
+#define OS_FS_MAX_RW_CHUNK         512U
+
+/* Open flags */
+#define OS_FS_O_RDONLY             (1UL << 0)
+#define OS_FS_O_WRONLY             (1UL << 1)
+#define OS_FS_O_CREAT              (1UL << 2)
+#define OS_FS_O_TRUNC              (1UL << 3)
+#define OS_FS_O_APPEND             (1UL << 4)
+
+/* Inode types */
+#define OS_FS_TYPE_FREE            0U
+#define OS_FS_TYPE_FILE            1U
+#define OS_FS_TYPE_DIR             2U
+
+/* Mount states */
+#define OS_FS_STATE_UNMOUNTED      0U
+#define OS_FS_STATE_MOUNTED        1U
+#define OS_FS_STATE_READONLY       2U
+#define OS_FS_STATE_CORRUPT        3U
+
+typedef struct {
+    uint8_t  type;                     /* OS_FS_TYPE_FILE / DIR */
+    uint8_t  reserved[3];
+    uint32_t size;
+    uint32_t mtime_s;
+    uint32_t inode_id;
+} os_fs_stat_t;
+
+typedef struct {
+    uint8_t  type;
+    uint8_t  reserved[3];
+    uint32_t size;
+    uint32_t mtime_s;
+    char     name[OS_FS_NAME_MAX];
+} os_fs_dirent_t;
+
+typedef struct {
+    uint8_t  mount_state;              /* OS_FS_STATE_* */
+    uint8_t  jedec_id[3];
+    uint32_t total_bytes;
+    uint32_t used_bytes;
+    uint32_t free_bytes;
+    uint32_t inodes_used;
+    uint32_t inodes_total;
+    uint32_t bad_blocks;
+    uint32_t corrupt_data_blocks;
+    uint32_t seq;
+    uint32_t commit_count;
+    uint32_t erase_ops;
+    uint32_t erase_us_min;
+    uint32_t erase_us_max;
+    uint32_t svc_us_max;
+} os_fs_info_t;
+
+/* Phase 5A: Isolated C UserApp job control (SYSCALL_USERAPP_CTL) */
+#define OS_USERAPP_OP_START        1U  /* R1 = const os_userapp_job_t*    (OS_CAP_APP_EXEC) */
+#define OS_USERAPP_OP_STOP         2U  /*                                 (OS_CAP_APP_EXEC) */
+#define OS_USERAPP_OP_STATUS       3U  /* R1 = os_userapp_status_t*       (OS_CAP_APP_EXEC) */
+#define OS_USERAPP_OP_POLL_JOB     4U  /* R1 = os_userapp_job_t*          (UserApp task only) */
+#define OS_USERAPP_OP_CHECK_STOP   5U  /* -> 1 if the job must stop       (UserApp task only) */
+#define OS_USERAPP_OP_FINISH       6U  /* R1 = const os_userapp_result_t* (UserApp task only) */
+#define OS_USERAPP_OP_PUSH_KEY     7U  /* R1 = byte                       (foreground owner only) */
+#define OS_USERAPP_OP_GET_KEY      8U  /* -> 0..255 or -1                 (UserApp task only) */
+
+#define OS_USERAPP_MODE_NONE       0U
+#define OS_USERAPP_MODE_CHECK      1U  /* Compile only */
+#define OS_USERAPP_MODE_RUN_FG     2U
+#define OS_USERAPP_MODE_RUN_BG     3U
+
+#define OS_USERAPP_MSG_MAX         64U
+#define OS_USERAPP_LOG_MAX         128U
+#define OS_USERAPP_EXIT_FAULT      (-139)
+
+typedef struct {
+    uint8_t mode;                      /* OS_USERAPP_MODE_* */
+    uint8_t reserved[3];
+    char    path[OS_FS_PATH_MAX];
+} os_userapp_job_t;
+
+typedef struct {
+    int32_t  exit_code;
+    int32_t  error;                    /* 0 = clean, otherwise MCC_ERR_* */
+    uint32_t err_line;
+    uint32_t err_col;
+    char     err_msg[OS_USERAPP_MSG_MAX];
+} os_userapp_result_t;
+
+typedef struct {
+    uint8_t             running;
+    uint8_t             quarantined;
+    uint8_t             mode;
+    uint8_t             stop_req;
+    uint32_t            run_count;     /* Equals the job id returned by START */
+    os_userapp_result_t result;
+    char                path[OS_FS_PATH_MAX];
+    char                last_log[OS_USERAPP_LOG_MAX]; /* Tail of background output */
+} os_userapp_status_t;
+#endif /* MAGENTA_FS_ENABLED */
 
 #endif /* OS_TYPES_H */
