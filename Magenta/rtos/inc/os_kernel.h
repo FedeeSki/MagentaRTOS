@@ -78,6 +78,7 @@ os_status_t OS_Kernel_SetTaskRestartPolicy(os_tcb_t *tcb, bool restartable, uint
 
 /* --- Internal Kernel Helpers (Privileged / Handler Mode only) --- */
 void OS_Scheduler(void);
+void OS_Kernel_YieldTurn(void);
 void OS_Kernel_ReadyInsert(os_tcb_t *tcb);
 void OS_Kernel_ReadyRemove(os_tcb_t *tcb);
 void OS_Kernel_WakeTask(os_tcb_t *tcb, os_status_t result);

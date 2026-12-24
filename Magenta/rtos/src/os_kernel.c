@@ -505,6 +505,35 @@ void OS_Init(void) {
     OS_MPU_Init();
 }
 
+/* Give up the rest of the current turn; the caller then triggers PendSV */
+void OS_Kernel_YieldTurn(void) {
+    if (currentTCB != NULL) {
+        currentTCB->slice_us = OS_RR_YIELD;
+    }
+}
+
+/*
+ * Charge ran_us to the Round-Robin turn of tcb. Returns true if the turn is over.
+ * Time used beyond the quantum is charged to the next turn (at most one quantum),
+ * so equal-priority tasks share the CPU evenly whatever interrupts them.
+ */
+static bool rr_turn_expired(os_tcb_t *tcb, uint32_t ran_us) {
+    if (tcb->slice_us == OS_RR_YIELD || tcb->ready_next == tcb) {
+        tcb->slice_us = 0U; /* Voluntary yield, or no peer to share with */
+        return true;
+    }
+    if (ran_us > 2U * OS_RR_QUANTUM_US) {
+        ran_us = 2U * OS_RR_QUANTUM_US;
+    }
+    tcb->slice_us += ran_us;
+    if (tcb->slice_us + OS_RR_SLACK_US < OS_RR_QUANTUM_US) {
+        return false;
+    }
+    uint32_t excess = (tcb->slice_us > OS_RR_QUANTUM_US) ? (tcb->slice_us - OS_RR_QUANTUM_US) : 0U;
+    tcb->slice_us = (excess > OS_RR_QUANTUM_US) ? OS_RR_QUANTUM_US : excess;
+    return true;
+}
+
 /*
  * O(1) Real-Time Priority Preemptive + Round-Robin Scheduler (called from PendSV).
  * Invariant: bit p of ready_bitmap is 1 iff ready_heads[p] != NULL, and every
@@ -516,15 +545,18 @@ void OS_Scheduler(void) {
 
     uint32_t now_us = OS_Port_GetTimeUs32();
     if (currentTCB != NULL) {
-        currentTCB->cpu_time_us += (uint64_t)(uint32_t)(now_us - last_switch_us);
+        uint32_t ran_us = now_us - last_switch_us;
+        currentTCB->cpu_time_us += (uint64_t)ran_us;
 
         if (currentTCB->state == OS_TASK_STATE_RUNNING) {
             currentTCB->state = OS_TASK_STATE_READY;
-            os_priority_t p = currentTCB->priority;
-            /* Rotate Round-Robin head ONLY if currentTCB is currently at the head */
-            if (ready_heads[p] == currentTCB) {
-                ready_heads[p] = currentTCB->ready_next;
+            /* A task preempted by a more urgent one keeps the rest of its turn */
+            if (rr_turn_expired(currentTCB, ran_us) &&
+                ready_heads[currentTCB->priority] == currentTCB) {
+                ready_heads[currentTCB->priority] = currentTCB->ready_next;
             }
+        } else {
+            currentTCB->slice_us = 0U; /* Blocked, sleeping or ended: next turn is a new one */
         }
     }
     last_switch_us = now_us;

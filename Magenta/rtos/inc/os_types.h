@@ -12,6 +12,13 @@ typedef int32_t  os_handle_t;
 
 /* Scheduler configuration (ADR-0002) */
 #define OS_MAX_PRIORITIES        32U
+
+/* Round-Robin turn between equal priorities. The slack absorbs tick jitter, so that a
+ * full tick measured as 999 us still ends the turn. */
+#define OS_RR_QUANTUM_US         1000U
+#define OS_RR_SLACK_US           20U
+#define OS_RR_YIELD              0xFFFFFFFFU /* slice_us value: give up the turn now */
+
 #define OS_PRIO_IDLE             0U
 #define OS_PRIO_MIN_USER         1U
 #define OS_PRIO_MAX_USER         (OS_MAX_PRIORITIES - 1U)
@@ -313,6 +320,7 @@ typedef struct os_tcb {
     os_mpu_region_t  mpu_regions[OS_MPU_MAX_TASK_REGIONS];
     uint8_t          mpu_region_count;
     uint8_t          reserved_mpu[3];
+    uint32_t         slice_us;         /* CPU time used in the current Round-Robin turn */
 } os_tcb_t;
 
 /* User-space DTO for SYSCALL_GET_TASK_INFO / SYSCALL_GET_SELF_INFO (no kernel pointers!) */

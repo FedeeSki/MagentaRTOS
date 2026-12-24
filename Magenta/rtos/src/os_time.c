@@ -89,6 +89,7 @@ void OS_Time_SleepRemove(os_tcb_t *tcb) {
 
 void OS_Internal_Delay(uint32_t ticks) {
     if (ticks == 0U) {
+        OS_Kernel_YieldTurn();
         OS_TRIGGER_PENDSV();
         return;
     }

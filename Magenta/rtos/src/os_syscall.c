@@ -936,6 +936,7 @@ void OS_Syscall_Handler(uint32_t id, uint32_t *frame, uint32_t exc_return) {
 
     switch (id) {
         case SYSCALL_YIELD:
+            OS_Kernel_YieldTurn();
             OS_TRIGGER_PENDSV();
             frame[0] = (uint32_t)OS_OK;
             break;

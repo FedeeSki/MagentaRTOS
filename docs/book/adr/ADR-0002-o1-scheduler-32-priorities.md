@@ -26,6 +26,7 @@ Adottiamo l'**Opzione 3 — 32 livelli di priorità (`0..31`)**:
 - **Struttura dati**:
   - `uint32_t ready_bitmap`: il bit `p` è `1` se e solo se esiste almeno un task in stato `READY` o `RUNNING` nella coda `p` (invariante: `bit p == 1 ⇔ ready_heads[p] != NULL`).
   - `os_tcb_t *ready_heads[32]`: coda circolare doppiamente linkata per ciascuna priorità per inserimento/rimozione $O(1)$ e Round-Robin pulito tra task a pari priorità.
+  - `slice_us` nel TCB: tempo di CPU usato nel turno corrente. La coda ruota quando il turno raggiunge 1 ms o il task cede la CPU; un task interrotto da uno più urgente conserva il resto del turno e l'eccedenza si addebita al turno successivo.
 - **Selezione del task migliore in 1 istruzione ARM**:
   ```c
   // __builtin_clz(ready_bitmap) compila nell'istruzione singola ARM Thumb-2: CLZ Rd, Rm

@@ -209,6 +209,74 @@ static void test_scheduler_o1_rr_and_preemption(void) {
     printf("[PASS] test_scheduler_o1_rr_and_preemption\n");
 }
 
+/* H wakes up `phase` us after every tick and runs for 100 us: A and B must still share the rest */
+static void test_rr_turn_accounting(void) {
+    __attribute__((aligned(32))) static os_stack_t sA[128], sB[128], sH[128];
+    __attribute__((aligned(8)))  static os_tcb_t tA, tB, tH;
+    static const uint32_t phases[] = {0U, 100U, 300U, 500U, 700U, 850U};
+
+    for (uint32_t k = 0U; k < sizeof(phases) / sizeof(phases[0]); k++) {
+        g_fake_time_us = 0ULL;
+        OS_Init();
+        assert(OS_TaskCreate(&tA, "A", dummy_task, sA, sizeof(sA), 10) == OS_OK);
+        assert(OS_TaskCreate(&tB, "B", dummy_task, sB, sizeof(sB), 10) == OS_OK);
+        assert(OS_TaskCreate(&tH, "H", dummy_task, sH, sizeof(sH), 20) == OS_OK);
+        OS_Scheduler();
+        assert(currentTCB == &tH);
+        for (uint32_t t = 0U; t < 2000U; t++) {
+            OS_Kernel_ReadyRemove(&tH);
+            tH.state = OS_TASK_STATE_BLOCKED;
+            OS_Scheduler();
+            g_fake_time_us += 900U - phases[k];
+            if (OS_Time_Update()) OS_Scheduler();
+            g_fake_time_us += phases[k];
+            const os_tcb_t *preempted = currentTCB;
+            OS_Kernel_WakeTask(&tH, OS_OK);
+            OS_Scheduler();
+            assert(currentTCB == &tH);
+            if (preempted->slice_us != 0U && preempted->slice_us < 900U && phases[k] == 100U) {
+                assert(OS_Kernel_GetReadyHead(10) == preempted); /* Keeps the rest of its turn */
+            }
+            g_fake_time_us += 100U;
+        }
+        uint64_t a = tA.cpu_time_us, b = tB.cpu_time_us;
+        uint64_t diff = (a > b) ? (a - b) : (b - a);
+        assert(diff * 50U <= a + b); /* Within 51/49 */
+        assert_ready_invariants();
+    }
+
+    /* A turn measured slightly short because of tick jitter still ends at the tick */
+    g_fake_time_us = 0ULL;
+    OS_Init();
+    assert(OS_TaskCreate(&tA, "A", dummy_task, sA, sizeof(sA), 10) == OS_OK);
+    assert(OS_TaskCreate(&tB, "B", dummy_task, sB, sizeof(sB), 10) == OS_OK);
+    OS_Scheduler();
+    assert(currentTCB == &tA);
+    g_fake_time_us += 999U;
+    OS_Scheduler();
+    assert(currentTCB == &tB);
+
+    /* Voluntary yields rotate at once: OS_Yield and OS_Delay(0) */
+    g_fake_time_us += 10U;
+    uint32_t frame[8] = {0U};
+    OS_Syscall_Handler(SYSCALL_YIELD, frame, 0xFFFFFFFDU);
+    OS_Scheduler();
+    assert(currentTCB == &tA && tB.slice_us == 0U);
+    g_fake_time_us += 10U;
+    OS_Internal_Delay(0U);
+    OS_Scheduler();
+    assert(currentTCB == &tB);
+
+    /* A long run without peers leaves at most one quantum of debt */
+    OS_Kernel_ReadyRemove(&tA);
+    g_fake_time_us += 5000000U;
+    OS_Kernel_ReadyInsert(&tA);
+    OS_Scheduler();
+    assert(currentTCB == &tA && tB.slice_us <= OS_RR_QUANTUM_US);
+
+    printf("[PASS] test_rr_turn_accounting\n");
+}
+
 static void test_delay_until_and_overrun(void) {
     OS_Init();
     __attribute__((aligned(32))) static os_stack_t sP[128];
@@ -993,6 +1061,7 @@ static void test_fault_containment_recovery_and_ssh_abort(void) {
 int main(void) {
     test_task_create_validation();
     test_scheduler_o1_rr_and_preemption();
+    test_rr_turn_accounting();
     test_delay_until_and_overrun();
     test_priority_inheritance_and_task_exit();
     test_fmt_edge_cases();
