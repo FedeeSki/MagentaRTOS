@@ -1,0 +1,305 @@
+<div class="sommario"><p>Un processore esegue una sola sequenza di istruzioni. Processi, thread e task servono a descriverne molte, a sospenderle e a riprenderle: come sono rappresentati, come nascono e come finiscono.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>distinguere programma, processo, thread e task;</li>
+<li>indicare quali informazioni appartengono al flusso di esecuzione e quali al suo ambiente;</li>
+<li>descrivere gli stati di un task e dimostrare un invariante sulle transizioni;</li>
+<li>confrontare la creazione con <code>fork</code> ed <code>exec</code> e la creazione statica di un RTOS;</li>
+<li>spiegare che cosa va restituito al sistema quando un task termina o viene fermato.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:1]] e [[cap:2]]. Il cambio di contesto, qui dato per disponibile, è spiegato nel [[cap:5]].</p>
+</div>
+
+<h2 id="problema">Il problema: due attività, un solo flusso</h2>
+
+<p>Un dispositivo deve far lampeggiare un LED ogni 500 ms e ricevere comandi da una linea seriale. Il modo più semplice è un unico ciclo:</p>
+
+<pre class="libero"><code>for (;;) {
+    if (tempo() - ultimo >= 500) { led_inverti(); ultimo += 500; }
+    if (carattere_pronto())      { comando_aggiungi(leggi()); }
+}</code></pre>
+
+<p>Funziona finché ogni operazione è breve. Se un comando impiega due secondi, per due secondi il LED non lampeggia. Per evitarlo bisogna spezzare il comando in passi, ricordare in variabili a quale passo si è arrivati e tornare al ciclo dopo ognuno. Il programmatore sta così <b>salvando a mano</b> lo stato di un'attività per lasciar proseguire l'altra.</p>
+
+<p>Un kernel automatizza proprio questo. Ogni attività si scrive come se fosse sola; sospenderla e riprenderla nel punto esatto è compito del sistema.</p>
+
+<h2 id="definizioni">Programma, processo, thread</h2>
+
+<div class="def" id="def-processo" data-titolo="Programma, processo, thread">
+<p>Un <b>programma</b> è una descrizione: istruzioni e dati iniziali. Un <b>thread</b> è un flusso di esecuzione: un contesto della CPU e uno stack. Un <b>processo</b> è un programma in esecuzione: uno spazio di indirizzi e un insieme di risorse, in cui opera almeno un thread.</p>
+</div>
+
+<p>Dallo stesso programma possono nascere molti processi. La distinzione decisiva è però tra <b>chi esegue</b> e <b>in quale ambiente</b> esegue:</p>
+
+<table id="tab-risorse">
+<caption>Che cosa appartiene a chi, secondo il modello POSIX</caption>
+<thead><tr><th>Per thread</th><th>Per processo, condiviso dai suoi thread</th></tr></thead>
+<tbody>
+<tr><td>registri e contatore di programma</td><td>spazio di indirizzi: codice, dati, heap</td></tr>
+<tr><td>stack</td><td>file aperti e directory corrente</td></tr>
+<tr><td>stato e priorità</td><td>identità dell'utente e permessi</td></tr>
+<tr><td>variabile <code>errno</code></td><td>gestori dei segnali</td></tr>
+<tr><td>maschera dei segnali</td><td>processo padre e figli</td></tr>
+</tbody></table>
+
+<figure id="fig-modelli" data-fig="modelli">Tre modelli di esecuzione. Il riquadro esterno indica che cosa è protetto dall'hardware.</figure>
+
+<p>Due thread dello stesso processo comunicano senza intermediari, perché vedono la stessa memoria. Per la stessa ragione ciascuno può danneggiare l'altro. Lo stack di un thread è «suo» per convenzione, non per protezione: un altro thread può scriverci.</p>
+
+<h3 id="task">E i task?</h3>
+
+<p>Nei sistemi embedded si usa la parola <dfn>task</dfn>. In un RTOS tradizionale un task è un thread: flusso proprio, memoria di tutti. MagentaRTOS occupa una posizione intermedia. Come i thread, i suoi task condividono <b>un solo</b> spazio di indirizzi: un indirizzo indica la stessa cella per tutti. Come i processi, non possono accedere alla memoria altrui, perché la MPU nega l'accesso ai task non privilegiati. Condividere gli indirizzi, dunque, non obbliga a condividere i <b>permessi</b>.</p>
+
+<p>MagentaRTOS non ha invece processi in senso proprio: non esiste un contenitore di risorse con più thread, né una relazione tra padre e figli.</p>
+
+<h2 id="descrittore">Il descrittore</h2>
+
+<p>Il kernel rappresenta ogni attività con una struttura, chiamata <dfn>PCB</dfn> (<i>process control block</i>) o <dfn>TCB</dfn> (<i>task control block</i>). Contiene tutto ciò che il sistema deve sapere quando l'attività non è in esecuzione.</p>
+
+{{codice file="Magenta/rtos/inc/os_types.h" da="^typedef struct os_tcb \{" a="blocked_mutex;" titolo="Il TCB di MagentaRTOS: intestazione e liste"}}
+
+<p>I campi si dividono per funzione:</p>
+<ul>
+<li><b>Contesto.</b> Basta <code>stackPtr</code>: i registri sono salvati sullo stack del task. I primi quattro campi hanno una posizione fissa, perché il gestore in assembly vi accede tramite costanti numeriche; il compilatore verifica che le due versioni coincidano.</li>
+<li><b>Scheduling.</b> Lo stato e due priorità. Quella corrente può superare temporaneamente quella di base ([[cap:12]]).</li>
+<li><b>Collegamenti.</b> I puntatori alle liste stanno dentro il TCB.</li>
+<li><b>Protezione.</b> Permessi, quote e regioni MPU ([[cap:15]] e [[cap:16]]).</li>
+</ul>
+
+<p>Le liste con i puntatori interni agli elementi si dicono <dfn>intrusive</dfn>. Inserire un task non richiede di allocare un nodo, quindi l'operazione <b>non può fallire</b>: rimettere in esecuzione un task non deve mai dipendere dalla memoria disponibile. Il tempo dipende invece dal tipo di lista: costante nella coda dei pronti, lineare in quelle ordinate. In cambio un task può trovarsi in una lista per ogni gruppo di puntatori, non di più.</p>
+
+<p>Un TCB di MagentaRTOS occupa 200 byte. In Linux il descrittore <code>task_struct</code> occupa diversi kilobyte [@linuxsched], perché descrive anche memoria virtuale, segnali, spazi dei nomi e statistiche.</p>
+
+<div class="nota" id="nota-clone" data-titolo="Linux non distingue processi e thread">
+<p>Per il kernel Linux esistono solo task. La chiamata <code>clone</code> riceve un elenco di risorse da <b>condividere</b>: con <code>CLONE_VM</code> si condivide la memoria, con <code>CLONE_FILES</code> i file aperti. Condividendo quasi tutto si ottiene un thread, condividendo quasi nulla un processo. I due concetti sono gli estremi di una scala, e i container usano altre posizioni della stessa scala.</p>
+</div>
+
+<h2 id="stati">Gli stati di un task</h2>
+
+<h3 id="grafo">Il grafo delle transizioni</h3>
+
+<figure id="fig-stati" data-fig="stati">Stati di un task in MagentaRTOS e cause delle transizioni.</figure>
+
+<div class="def" id="def-stati" data-titolo="Stati">
+<p>Un task è <b>RUNNING</b> se occupa la CPU, <b>READY</b> se potrebbe usarla ma non è stato scelto, <b>BLOCKED</b> se attende un evento, <b>SLEEPING</b> se attende un istante, <b>TERMINATED</b> se non verrà più eseguito.</p>
+</div>
+
+<p>Alcune transizioni <b>mancano</b>, e la loro assenza è istruttiva.</p>
+<ul>
+<li>Da BLOCKED a RUNNING non si passa direttamente. L'arrivo dell'evento rende il task pronto; chi eseguire lo decide solo lo scheduler. Le due responsabilità restano separate.</li>
+<li>Da READY a BLOCKED non si passa mai. Per attendere bisogna eseguire una chiamata, quindi essere in esecuzione.</li>
+<li>Da TERMINATED non si esce.</li>
+</ul>
+
+<figure id="sim-stati" data-sim="sim04">Tre task a priorità diversa e un semaforo. Generare gli eventi e osservare stati e liste.</figure>
+
+<h3 id="invariante">Un invariante</h3>
+
+<p>Lo stato è scritto nel TCB, ma lo scheduler non lo legge per scegliere: guarda la <b>coda dei pronti</b>. Le due informazioni devono concordare.</p>
+
+<div class="teo" id="teo-invariante" data-titolo="Coerenza tra stato e coda">
+<p>Se ogni transizione avviene per intero in una sezione critica, all'uscita dalla sezione critica più esterna vale: un task è nella coda dei pronti se e solo se il suo stato è READY o RUNNING.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Per induzione sul numero di transizioni. All'inizio non esistono task, quindi la proprietà è vera. La creazione assegna READY e inserisce il task. La scelta dello scheduler scambia READY e RUNNING senza togliere nessuno dalla coda. L'attesa di un evento o di un istante toglie dalla coda <b>e</b> assegna BLOCKED o SLEEPING. Il risveglio assegna READY <b>e</b> inserisce. La terminazione e la quarantena tolgono e assegnano TERMINATED; il riavvio dopo un guasto toglie e assegna SLEEPING. Ogni caso conserva la proprietà, e la sezione critica impedisce di osservare la situazione intermedia. ∎</p>
+
+<p>In MagentaRTOS il task in esecuzione resta dunque in coda. La conseguenza è pratica: se un task più urgente gli toglie la CPU, non c'è nulla da reinserire: basta cambiare lo stato. Altri sistemi, tra cui xv6, seguono una scelta diversa e non mantengono affatto una coda: scorrono la tabella dei processi [@xv6].</p>
+
+{{codice file="Magenta/rtos/src/os_time.c" da="OS_Time_SleepAdd\(currentTCB, system_ticks \+" prima="2" a="OS_TRIGGER_PENDSV\(\);" titolo="Una transizione completa: da RUNNING a SLEEPING"}}
+
+<p>Il cambio di contesto è richiesto <b>dopo</b> la sezione critica. Per qualche istante il task corrente esegue codice del kernel pur essendo già SLEEPING: lo stato descrive ciò che lo scheduler deve considerare, non chi possiede fisicamente la CPU.</p>
+
+<h3 id="stati-linux">Gli stati in Linux</h3>
+
+<table id="tab-stati">
+<caption>Stati di Linux, come li mostra il comando ps</caption>
+<thead><tr><th>Lettera</th><th>Significato</th><th>Corrispondente in MagentaRTOS</th></tr></thead>
+<tbody>
+<tr><td>R</td><td>in esecuzione <b>o</b> pronto</td><td>RUNNING, READY</td></tr>
+<tr><td>S</td><td>in attesa, un segnale può interromperla</td><td>BLOCKED, SLEEPING</td></tr>
+<tr><td>D</td><td>in attesa non interrompibile, di solito di un disco</td><td>nessuno</td></tr>
+<tr><td>T</td><td>fermato da un segnale o da un debugger</td><td>nessuno</td></tr>
+<tr><td>Z</td><td>terminato, esito non ancora letto dal padre (<i>zombie</i>)</td><td>nessuno; simile a TERMINATED</td></tr>
+</tbody></table>
+
+<p>Linux usa un solo valore, <code>TASK_RUNNING</code>, per i primi due stati [@linuxsched]: chi stia usando la CPU si ricava da altri campi. Lo stato D spiega un'esperienza comune, il processo che non si riesce a terminare: finché l'operazione non si conclude, il segnale non viene consegnato.</p>
+
+<h2 id="creazione">La creazione</h2>
+
+<h3 id="fork">Unix: <code>fork</code> ed <code>exec</code></h3>
+
+<p>Unix separa due operazioni. <code>fork</code> crea un processo <b>copia</b> del chiamante; <code>exec</code> sostituisce il programma del processo corrente. La copia prosegue dallo stesso punto, e i due si distinguono dal valore restituito:</p>
+
+<pre class="libero"><code>pid_t p = fork();
+if (p &lt; 0) {                       /* nessun processo creato */
+    perror("fork");
+} else if (p == 0) {               /* figlio */
+    dup2(fd, STDOUT_FILENO);       /* prepara l'ambiente ... */
+    execlp("ls", "ls", "-l", NULL);
+    _exit(127);                    /* solo se exec fallisce */
+} else {                           /* padre: p è il PID del figlio */
+    waitpid(p, &amp;esito, 0);
+}</code></pre>
+
+<p>Il vantaggio è nella riga centrale. Tra le due chiamate il figlio esegue codice ordinario e può preparare il proprio ambiente. Così la shell realizza redirezioni e pipe senza che <code>ls</code> ne sappia nulla.</p>
+
+<p>Copiare tutta la memoria per poi sostituirla sarebbe uno spreco. Si usa allora la <dfn>copia su scrittura</dfn> (<i>copy-on-write</i>): padre e figlio condividono le pagine, rese di sola lettura, e il kernel ne duplica una solo quando qualcuno la scrive.</p>
+
+<div class="alg" id="alg-cow" data-titolo="fork con copia su scrittura">
+<pre><code>FORK(padre):
+  1  figlio ← nuovo descrittore, copia di quello del padre
+  2  per ogni pagina presente nella memoria privata del padre:
+  3      inseriscila nella tabella del figlio; se era scrivibile, sola lettura in entrambe
+  4      riferimenti[pagina] ← riferimenti[pagina] + 1
+  5  valore restituito nel figlio ← 0
+  6  inserisci il figlio tra i pronti
+
+GUASTO-IN-SCRITTURA(pagina condivisa):
+  7  se riferimenti[pagina] &gt; 1:
+  8      copia la pagina, aggiorna la tabella, riferimenti ← riferimenti − 1
+  9  rendi scrivibile la pagina del processo corrente
+ 10  ripeti l'istruzione</code></pre>
+</div>
+
+<p>I dati non si copiano più, ma il ciclo del passo 2 resta. Il costo di <code>fork</code> è quindi $\Theta(P)$, con $P$ numero di pagine in uso, <b>anche se il figlio non ne usa nessuna</b>:</p>
+
+<table id="tab-linux">
+<caption>Creazione e attesa della fine su un PC con Linux 7.0, mediane di 400 prove, pagine da 4 KB</caption>
+<thead><tr><th>Operazione</th><th>Tempo</th></tr></thead>
+<tbody>
+<tr><td><code>pthread_create</code> e <code>pthread_join</code></td><td>15 µs</td></tr>
+<tr><td><code>fork</code> e <code>waitpid</code>, padre piccolo</td><td>74–91 µs</td></tr>
+<tr><td><code>fork</code> e <code>waitpid</code>, 64 MB in uso</td><td>1,6–1,7 ms</td></tr>
+<tr><td><code>fork</code> e <code>waitpid</code>, 256 MB in uso</td><td>4,0–4,5 ms</td></tr>
+<tr><td><code>fork</code> e <code>waitpid</code>, 1 GB in uso</td><td>15–16 ms</td></tr>
+<tr><td><code>posix_spawn</code> di <code>/bin/true</code> e <code>waitpid</code></td><td>276–290 µs</td></tr>
+</tbody></table>
+
+<p>Gli intervalli riportano due esecuzioni del programma. L'ultima riga comprende il caricamento di un programma vero, quindi non è confrontabile direttamente con le altre.</p>
+
+<p>Per queste ragioni <code>fork</code> è oggi criticata [@baumann19]: oltre al costo, copia un solo thread di un processo che ne aveva molti, lasciando eventuali lock bloccati per sempre. <code>posix_spawn</code> crea un processo e avvia il programma in una sola chiamata, senza duplicare lo spazio di indirizzi.</p>
+
+<h3 id="statica">RTOS: creazione statica</h3>
+
+<p>Un microcontrollore senza MMU non può realizzare la copia su scrittura, e nemmeno una vera <code>fork</code>. Il figlio avrebbe bisogno degli stessi indirizzi del padre, già occupati. In un RTOS si crea invece un task <b>nuovo</b>, da una funzione, una priorità e uno stack:</p>
+
+{{codice file="Magenta/rtos/inc/os_kernel.h" da="^#define OS_TASK_STACK_DEFINE" a="^    __attribute__\(\(aligned\(8\)\)\) static os_tcb_t name##_tcb" titolo="Stack e TCB sono variabili globali"}}
+
+<p>La memoria è riservata durante la compilazione. Se non basta, <b>il programma non si collega</b>: l'errore emerge sul PC dello sviluppatore, non sul dispositivo dopo tre mesi. Le due verifiche automatiche controllano la dimensione minima e quella multipla di 32 byte, richiesta dalla MPU.</p>
+
+<div class="alg" id="alg-crea" data-titolo="Creazione di un task in MagentaRTOS">
+<pre><code>CREA(tcb, funzione, stack, dimensione, priorità):
+  1  controlla puntatori, priorità, allineamento, dimensione
+  2  entra nella sezione critica
+  3  se tcb è già registrato: esci con errore
+  4  riempi lo stack con un valore riconoscibile
+  5  costruisci in cima allo stack un contesto iniziale
+  6  compila il tcb; stato ← READY
+  7  assegna i permessi in base al tipo di task
+  8  aggiungi il tcb all'elenco generale e alla coda dei pronti
+  9  esci dalla sezione critica</code></pre>
+</div>
+
+<p>Il passo 5 è l'idea centrale. Un task appena creato non è mai stato sospeso, ma il kernel lo rappresenta <b>come se</b> lo fosse stato un attimo prima della sua prima istruzione. Il cambio di contesto non ha così bisogno di un caso speciale.</p>
+
+<p>Il passo 7 applica il principio del minimo privilegio. Le funzioni ordinarie eliminano la richiesta di privilegio, se presente; un task privilegiato si ottiene solo con una funzione dal nome diverso, facile da cercare nel codice.</p>
+
+<p>Il passo 4 è $\Theta(n)$ nella dimensione dello stack, il passo 3 è lineare nel numero di task, e l'intera operazione avviene con le interruzioni del kernel mascherate. È accettabile perché la creazione avviene all'avvio; non lo sarebbe durante il funzionamento a regime.</p>
+
+<h3 id="stack">Quanto stack?</h3>
+
+<p>Con la creazione statica bisogna scegliere una dimensione. Se è insufficiente il task si interrompe; se è eccessiva si spreca la risorsa più scarsa. Esistono due metodi.</p>
+<ul>
+<li><b>Analisi.</b> Si sommano i frame lungo il percorso più lungo del grafo delle chiamate. È un limite certo, ma non si calcola in presenza di ricorsione o di puntatori a funzione ignoti.</li>
+<li><b>Misura.</b> Si riempie lo stack con un valore noto e si conta quanto ne resta intatto. È semplice, ma vale solo per i percorsi eseguiti.</li>
+</ul>
+
+{{codice file="Magenta/rtos/src/os_kernel.c" da="^uint32_t OS_Kernel_ComputeStackHwm" a="^}" titolo="Il massimo utilizzo osservato dello stack"}}
+
+<p>Il risultato è un <b>limite inferiore</b> al fabbisogno reale. Può anche sbagliare per difetto: un vettore locale mai scritto, vicino al fondo, lascia intatto il valore di riempimento. Occorre inoltre aggiungere lo spazio per il contesto salvato. MagentaRTOS riserva sempre 104 byte in fondo allo stack per i registri salvati dal kernel, più il frame hardware: 136 byte in tutto senza FPU, 208 con.</p>
+
+<h2 id="fine">La terminazione</h2>
+
+<h3 id="risorse">Restituire le risorse</h3>
+
+<p>Un task può terminare in tre modi: di propria volontà, perché la sua funzione ritorna, o perché ha commesso un errore. Per il kernel il lavoro è simile: togliere ogni riferimento al task e recuperare ciò che possedeva.</p>
+
+<p>Il secondo caso è una trappola nota. Una funzione che ritorna salta all'indirizzo contenuto in <code>LR</code>, ma nessuno ha chiamato la funzione di un task. In alcuni RTOS ritornare è vietato e provoca un errore. MagentaRTOS scrive nel contesto iniziale l'indirizzo di <code>OS_TaskExit</code>, così il ritorno diventa una terminazione ordinata.</p>
+
+<p>L'ordine di recupero non è indifferente. Se il task attendeva un mutex, va prima tolto dalla lista di attesa; se ne possedeva uno, va rilasciato, altrimenti chi lo aspetta resterebbe bloccato per sempre. Se la terminazione è dovuta a un errore, il nuovo proprietario del mutex riceve un avviso, perché i dati protetti potrebbero essere incoerenti ([[cap:12]]).</p>
+
+<h3 id="zombie">Processi zombie e orfani</h3>
+
+<p>In Unix il processo padre può leggere l'esito del figlio. Il kernel deve quindi conservarlo <b>dopo</b> la fine: il descrittore resta, senza memoria né file, finché il padre non chiama <code>wait</code>. Questo residuo è uno <dfn>zombie</dfn>.</p>
+
+<p>Uno zombie occupa poco, ma occupa un identificatore, e gli identificatori sono limitati. Un server che crea figli e non ne legge mai l'esito, alla lunga non riesce più a crearne. Se invece termina prima il padre, i figli diventano <dfn>orfani</dfn> e vengono affidati a un altro processo, di norma quello con PID 1. È uno dei suoi compiti essenziali.</p>
+
+<p>Gli identificatori di Unix vengono poi <b>riutilizzati</b>. Tra il momento in cui si legge un PID e quello in cui gli si invia un segnale, il processo può terminare e un altro ricevere lo stesso numero. Linux offre per questo i <code>pidfd</code>, riferimenti che restano legati a un preciso processo.</p>
+
+<h3 id="morte">In MagentaRTOS</h3>
+
+<p>Non esistendo relazioni tra padre e figlio, non esistono zombie da raccogliere. Il TCB di un task terminato resta però nell'elenco generale, con stato TERMINATED, e il controllo del passo 3 dell'[[alg-crea]] ne impedisce il riuso. Nemmeno il suo stack torna disponibile. È un limite reale del kernel: adatto a un insieme fisso di task, inadatto a crearne e distruggerne di continuo. Gli identificatori sono assegnati in ordine crescente e non vengono riutilizzati.</p>
+
+<h3 id="riavvio">Riavviare un task guasto</h3>
+
+<p>Un sistema senza operatore non può limitarsi a terminare un task difettoso: quella funzione resterebbe assente. MagentaRTOS può <b>ricrearlo</b> nella stessa memoria, se il task non è privilegiato ed è stato dichiarato riavviabile. Rilascia le risorse, azzera i dati privati, ricostruisce il contesto iniziale e lo fa ripartire dopo una breve pausa.</p>
+
+{{codice file="Magenta/rtos/src/os_kernel.c" da="tcb->crash_burst_count == 0U \|\|" a="tcb->last_fault_tick = now;" titolo="Conteggio dei guasti ravvicinati"}}
+
+<p>Se il guasto ha una causa permanente, il riavvio lo ripeterà. Serve un limite: con il valore predefinito un task riavviabile riparte al massimo tre volte, con pause di 50, 100 e 150 ms. Al quarto guasto ravvicinato viene messo in <dfn>quarantena</dfn>, cioè terminato.</p>
+
+<p>Il codice merita attenzione. La finestra di 10 secondi si misura dall'<b>ultimo</b> guasto, non dal primo: basta un intervallo di 10 secondi senza errori per azzerare il conteggio. Un task che fallisce ogni 11 secondi verrà perciò riavviato all'infinito. È una scelta, non un errore: distingue il guasto continuo da quello sporadico. Chi progetta un sistema deve però sapere quale dei due la politica individua.</p>
+
+<h2 id="errori">Errori tipici e compromessi</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nell'uso dei task</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Passare a un thread l'indirizzo di una variabile locale che sta per scomparire</td><td>il thread legge dati di altri</td><td>memoria statica o proprietà trasferita in modo esplicito</td></tr>
+<tr><td>Usare <code>fork</code> in un programma con più thread</td><td>lock acquisiti da thread che nel figlio non esistono</td><td><code>posix_spawn</code>, oppure subito <code>exec</code></td></tr>
+<tr><td>Non chiamare <code>wait</code></td><td>accumulo di zombie</td><td>raccogliere l'esito di ogni figlio</td></tr>
+<tr><td>Attendere un evento in un ciclo senza sospendersi</td><td>i task meno urgenti non vengono mai eseguiti</td><td>bloccarsi su un semaforo o su un ritardo</td></tr>
+<tr><td>Creare un task per ogni piccola attività</td><td>memoria occupata dagli stack</td><td>riunire le attività con la stessa priorità e lo stesso ritmo</td></tr>
+<tr><td>Dimensionare lo stack sull'uso medio</td><td>esaurimento in un percorso raro, spesso di errore</td><td>provocare gli errori durante la misura, aggiungere un margine</td></tr>
+</tbody></table>
+
+<p>Quanti task conviene avere? Ognuno costa uno stack, un TCB e cambi di contesto. L'alternativa è un unico task che gestisce molti eventi con una macchina a stati, come fanno molti server di rete. Usa meno memoria, ma riporta al problema iniziale: una sola operazione lunga ritarda tutte le altre. Un criterio ragionevole è creare un task per ogni attività che deve <b>poter interrompere</b> le altre o che deve esserne <b>isolata</b>.</p>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Un thread è un flusso di esecuzione, un processo è l'ambiente in cui uno o più flussi operano. In Linux sono i due estremi di una stessa operazione.</li>
+<li>I task di MagentaRTOS condividono gli indirizzi, ma non i permessi.</li>
+<li>Un task è in coda se e solo se è READY o RUNNING. La proprietà regge perché ogni transizione modifica stato e coda nella stessa sezione critica.</li>
+<li>Il costo di <code>fork</code> cresce con la memoria del padre. La creazione statica sposta gli errori di memoria alla compilazione, ma fissa il numero di task.</li>
+<li>Terminare significa restituire le risorse nell'ordine corretto. Riavviare richiede un limite.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Due thread dello stesso processo eseguono la stessa funzione, che contiene una variabile locale e una <code>static</code>. Quali sono condivise? E se fossero due processi creati con <code>fork</code>?</li>
+<li>Un programma esegue <code>fork(); fork(); fork();</code>. Quanti processi esistono alla fine? Generalizzare a $n$ chiamate e dimostrare il risultato.</li>
+<li>Per ciascun evento indicare la transizione in MagentaRTOS: (a) scade il ritardo di un task; (b) un task più urgente diventa pronto; (c) il task corrente chiede un mutex occupato; (d) la funzione del task ritorna.</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Un task attende un messaggio per al massimo 100 ms. In quali liste si trova durante l'attesa? Descrivere che cosa deve fare il kernel quando arriva il messaggio e quando scade il tempo, e quale errore nasce se si aggiorna una sola lista.</li>
+<li>Usando la [[tab-linux]], stimare il costo per pagina di <code>fork</code> tra 256 MB e 1 GB. Quanto impiegherebbe un processo con 16 GB in uso? Come cambierebbe il conto con pagine da 2 MB?</li>
+<li>Un task con il massimo di tre riavvii si guasta subito dopo ogni ripartenza. Calcolare quanto tempo passa dal primo guasto alla quarantena, trascurando i tempi di esecuzione. Trovare poi il minimo intervallo tra guasti che evita per sempre la quarantena.</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Si vuole permettere il riuso di TCB e stack dei task terminati. Un task può liberare il proprio stack mentre lo sta usando? Progettare una soluzione, indicando chi libera la memoria e quando, e discutere che cosa accade agli identificatori ancora in possesso di altri task.</li>
+<li>Modificare la politica di riavvio affinché un task venga messo in quarantena se si guasta più di $N$ volte in <b>qualsiasi</b> intervallo di 10 secondi. Quanta memoria serve per task? Dimostrare che la soluzione è esatta.</li>
+<li><i>Laboratorio.</i> Compilare <code>docs/libro/src/misure/cap04_linux_processi.c</code> ed eseguirlo sul proprio computer. Eliminare poi la chiamata a <code>madvise</code> e confrontare i risultati, dopo aver verificato se il sistema usa pagine grandi (<code>/sys/kernel/mm/transparent_hugepage/enabled</code>). Spiegare la differenza.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>Il capitolo di Arpaci-Dusseau sull'interfaccia dei processi, con esempi completi di <code>fork</code> ed <code>exec</code> [@ostep].</li>
+<li>L'articolo di Baumann e altri, che ricostruisce la storia di <code>fork</code> e ne discute i limiti [@baumann19].</li>
+<li>Il capitolo di xv6 sull'organizzazione dei processi: un sistema Unix completo, abbastanza piccolo da essere letto per intero [@xv6].</li>
+</ul>

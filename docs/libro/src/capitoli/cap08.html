@@ -1,0 +1,237 @@
+<div class="sommario"><p>In un sistema real-time una risposta esatta in ritardo è una risposta sbagliata. Come si dimostra, prima di accendere la macchina, che ogni scadenza sarà rispettata.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>descrivere un'attività con periodo, durata massima e scadenza;</li>
+<li>assegnare le priorità con Rate Monotonic e valutarne i limiti;</li>
+<li>calcolare il tempo di risposta nel caso peggiore, compresi i blocchi;</li>
+<li>dimostrare la condizione di fattibilità di EDF e confrontarlo con le priorità fisse;</li>
+<li>indicare quali garanzie offrono Linux e MagentaRTOS, e a quali condizioni.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:7]].</p>
+</div>
+
+<h2 id="problema">Il problema: il 97% basta?</h2>
+
+<p>Un microcontrollore esegue due attività. Il controllo di un motore richiede 2 ms ogni 5; l'elaborazione di un sensore 4 ms ogni 7. Il processore è occupato per $2/5 + 4/7 = 97\%$ del tempo: teoricamente la capacità è sufficiente.</p>
+
+<p>Dando priorità al motore, il sensore riceve la CPU a 2, la perde a 5 per la seconda esecuzione del motore, e a 7 gli manca ancora 1 ms. La scadenza è <b>mancata</b>, benché il processore non sia mai sovraccarico. Con una politica diversa le stesse attività rispettano ogni scadenza, sempre.</p>
+
+<figure id="fig-confronto" data-fig="confronto">Le stesse attività con priorità fisse e con EDF. La prima politica manca la scadenza all'istante 7.</figure>
+
+<p>Provare il sistema non basta a scoprirlo. Il caso peggiore può dipendere da una coincidenza di eventi che si verifica una volta al mese. Serve un'<b>analisi</b>.</p>
+
+<h2 id="modello">Il modello</h2>
+
+<div class="def" id="def-periodico" data-titolo="Task periodico">
+<p>Un <b>task periodico</b> $\tau_i$ genera un <b>lavoro</b> ogni $T_i$ unità di tempo. Ogni lavoro richiede al massimo $C_i$ di CPU e deve concludersi entro $D_i$ dalla propria attivazione. Il <b>tempo di risposta</b> $R_i$ è la massima distanza tra attivazione e conclusione. Il task è <b>schedulabile</b> se $R_i \le D_i$.</p>
+</div>
+
+<p>L'<dfn>utilizzazione</dfn> è la frazione di CPU richiesta:</p>
+
+$$U = \sum_{i=1}^{n} \frac{C_i}{T_i}$$
+
+<p>Se $U > 1$ nessuna politica può riuscire su un solo processore. Se $U \le 1$ dipende, come mostra l'esempio.</p>
+
+<p>Nel resto del capitolo, salvo diversa indicazione, $D_i = T_i$, i task sono indipendenti, la prelazione è sempre possibile e i cambi di contesto sono gratuiti. Le ultime ipotesi verranno rimosse. Un task <dfn>sporadico</dfn>, attivato da eventi esterni, si tratta allo stesso modo se tra due attivazioni passa <b>almeno</b> $T_i$.</p>
+
+<h3 id="classi">Gravità delle scadenze</h3>
+<ul>
+<li><dfn>Hard</dfn>: mancarne una è un guasto del sistema. Airbag, controllo di volo.</li>
+<li><dfn>Firm</dfn>: un risultato tardivo è inutile, ma non pericoloso. Un fotogramma video.</li>
+<li><dfn>Soft</dfn>: il valore del risultato diminuisce con il ritardo. Un'interfaccia grafica.</li>
+</ul>
+<p>«Real-time» non significa quindi «veloce». Un sistema che risponde sempre entro 100 ms è real-time per un termostato; uno che risponde in 1 ms quasi sempre non lo è per un airbag.</p>
+
+<h3 id="wcet">Da dove viene C</h3>
+<p>$C_i$ è il <dfn>WCET</dfn>, il tempo di esecuzione nel caso peggiore. Misurandolo si ottiene un limite inferiore: il percorso più lento potrebbe non essersi verificato. L'analisi statica fornisce un limite superiore, spesso molto prudente, perché deve tenere conto di cache e pipeline. In pratica si misura, si aggiunge un margine e si controlla durante il funzionamento che il valore non venga superato. Tutti i risultati seguenti valgono <b>solo se</b> $C_i$ è davvero un massimo.</p>
+
+<h2 id="rm">Priorità fisse: Rate Monotonic</h2>
+
+<p><dfn>Rate Monotonic</dfn> (RM) assegna priorità maggiore ai task con periodo più breve. Non conta l'importanza, conta la frequenza. Tra le assegnazioni a priorità fisse è <b>ottima</b>: se una qualunque di esse rispetta le scadenze, le rispetta anche RM [@liu73]. Se $D_i < T_i$ l'assegnazione ottima ordina per scadenza relativa, e si chiama <i>Deadline Monotonic</i>.</p>
+
+<h3 id="critico">L'istante critico</h3>
+
+<div class="teo" id="teo-critico" data-titolo="Istante critico">
+<p>Con priorità fisse, task indipendenti e $D_i \le T_i$, il tempo di risposta di un task schedulabile è massimo quando viene attivato <b>insieme</b> a tutti i task di priorità superiore.</p>
+</div>
+
+<p>L'idea della dimostrazione [@liu73]: anticipare o ritardare le attivazioni di un task più urgente rispetto a quell'istante può solo ridurre, o lasciare uguale, il lavoro che cade prima della conclusione del task esaminato. La conseguenza è notevole. Invece di esaminare infinite combinazioni di fasi, basta studiarne <b>una</b>.</p>
+
+<h3 id="limite">Un criterio rapido</h3>
+
+<div class="teo" id="teo-ll" data-titolo="Limite di Liu e Layland">
+<p>Un insieme di $n$ task periodici indipendenti con $D_i = T_i$ è schedulabile con Rate Monotonic se $U \le n (2^{1/n} - 1)$.</p>
+</div>
+
+<table id="tab-ll">
+<caption>Valori del limite</caption>
+<thead><tr><th>Numero di task</th><th>1</th><th>2</th><th>3</th><th>5</th><th>10</th><th>infiniti</th></tr></thead>
+<tbody><tr><td>Utilizzazione garantita</td><td>100%</td><td>82,8%</td><td>78,0%</td><td>74,3%</td><td>71,8%</td><td>69,3%</td></tr></tbody></table>
+
+<p>La condizione è <b>sufficiente, non necessaria</b>. Superare il limite non significa fallire: significa che il criterio non decide. Un criterio altrettanto semplice ma più preciso è il limite iperbolico [@bini03]: l'insieme è schedulabile se $\prod_i (C_i / T_i + 1) \le 2$.</p>
+
+<p>Se ogni periodo è multiplo di tutti i periodi più brevi, i task si dicono <dfn>armonici</dfn> e il limite sale al 100%. È una buona ragione per scegliere periodi come 10, 20 e 40 ms anziché 10, 25 e 45.</p>
+
+<h3 id="rta">Il criterio esatto: tempo di risposta</h3>
+
+<p>Per un task $i$ si sommano la propria durata, il massimo <b>blocco</b> $B_i$ causato da task meno urgenti e l'interferenza dei più urgenti. In un intervallo lungo $R$, un task $j$ si attiva al massimo $\lceil R / T_j \rceil$ volte. Si ottiene un'equazione in cui $R_i$ compare da entrambe le parti [@joseph86]:</p>
+
+$$R_i = C_i + B_i + \sum_{j \in hp(i)} \lceil \frac{R_i}{T_j} \rceil C_j$$
+
+<p>dove $hp(i)$ è l'insieme dei task più urgenti di $i$. Si risolve per iterazione.</p>
+
+<div class="alg" id="alg-rta" data-titolo="Tempo di risposta nel caso peggiore">
+<pre><code>RISPOSTA(i):
+  1  r ← C[i] + B[i]
+  2  ripeti:
+  3      nuovo ← C[i] + B[i] + somma, per j più urgente di i, di ⌈r / T[j]⌉ · C[j]
+  4      se nuovo &gt; D[i]: non schedulabile
+  5      se nuovo = r:    restituisci r
+  6      r ← nuovo</code></pre>
+</div>
+
+<div class="teo" id="teo-rta" data-titolo="Correttezza dell'iterazione">
+<p>Con durate e periodi interi l'algoritmo termina e, se non dichiara il fallimento, restituisce la <b>minima</b> soluzione dell'equazione.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Sia $f(r)$ il secondo membro. È una funzione non decrescente, perché lo è la parte intera superiore. Poiché $f(r_0) \ge r_0$, per induzione la successione $r_{k+1} = f(r_k)$ non decresce. I valori sono interi: a ogni passo o crescono di almeno 1 o si fermano, quindi l'algoritmo termina superando $D_i$ o trovando un punto fisso. Sia ora $R$ una soluzione qualsiasi. Vale $r_0 \le R$ e, se $r_k \le R$, allora $r_{k+1} = f(r_k) \le f(R) = R$. Tutta la successione resta sotto ogni soluzione, dunque il suo limite è la minima. ∎</p>
+
+<p><b>Esempio.</b> Siano $(C, T)$ pari a $(1, 4)$, $(2, 6)$ e $(3, 12)$, senza blocchi. $U = 83{,}3\%$ supera il limite del 78,0%, e anche il prodotto iperbolico, 2,08, supera 2: nessuno dei due criteri decide. Per il terzo task l'iterazione dà</p>
+
+$$3 \to 6 \to 7 \to 9 \to 10 \to 10$$
+
+<p>e $R_3 = 10 \le 12$. I primi due task hanno $R_1 = 1$ e $R_2 = 3$. L'insieme è schedulabile.</p>
+
+<figure id="sim-rt" data-sim="sim08">Priorità fisse ed EDF su tre task modificabili. L'analisi del tempo di risposta riguarda Rate Monotonic.</figure>
+
+<h2 id="edf">Priorità dinamiche: EDF</h2>
+
+<p><dfn>EDF</dfn> (<i>Earliest Deadline First</i>) esegue sempre il lavoro con la scadenza <b>assoluta</b> più vicina. La priorità appartiene al singolo lavoro, non al task, e cambia nel tempo.</p>
+
+<div class="teo" id="teo-edf" data-titolo="Fattibilità con EDF">
+<p>Un insieme di task periodici indipendenti con $D_i = T_i$, su un processore con prelazione e senza costi di cambio, rispetta tutte le scadenze con EDF se e solo se $U \le 1$.</p>
+</div>
+
+<p><i>Dimostrazione.</i> La necessità è evidente: con $U > 1$ il lavoro richiesto cresce più in fretta del tempo disponibile. Per la sufficienza, si supponga che una scadenza venga mancata all'istante $d$. Sia $t_0$ l'ultimo istante prima di $d$ in cui non erano pendenti lavori attivati in precedenza con scadenza entro $d$. Da $t_0$ a $d$ il processore non è mai inattivo ed esegue solo lavori attivati da $t_0$ in poi, con scadenza entro $d$. Il task $i$ ne genera al massimo $\lfloor (d - t_0) / T_i \rfloor$. Il lavoro richiesto è quindi al più</p>
+
+$$\sum_i \lfloor \frac{d - t_0}{T_i} \rfloor C_i \le (d - t_0) \sum_i \frac{C_i}{T_i} = (d - t_0) U$$
+
+<p>Poiché una scadenza è stata mancata, il lavoro richiesto supera $d - t_0$. Ne segue $U > 1$, contro l'ipotesi. ∎</p>
+
+<table id="tab-rm-edf">
+<caption>Due politiche a confronto</caption>
+<thead><tr><th></th><th>Priorità fisse (RM)</th><th>EDF</th></tr></thead>
+<tbody>
+<tr><td>Utilizzazione garantita</td><td>dal 69% al 100%, secondo i periodi</td><td>100%</td></tr>
+<tr><td>Realizzazione</td><td>mappa di bit, tempo costante</td><td>coda ordinata per scadenza</td></tr>
+<tr><td>In sovraccarico</td><td>i task più urgenti non risentono dei meno urgenti</td><td>può fallire qualsiasi task, a catena</td></tr>
+<tr><td>Analisi con risorse condivise</td><td>consolidata</td><td>più complessa</td></tr>
+<tr><td>Diffusione</td><td>quasi tutti gli RTOS</td><td>Linux, sistemi specializzati</td></tr>
+</tbody></table>
+
+<p>La terza riga spiega gran parte delle scelte industriali. Con priorità fisse si sa <b>in anticipo</b> chi soffrirà in caso di errore di stima. Attenzione però: con RM il primo a soffrire è il task con periodo lungo, non quello meno importante. Se è critico, occorre abbreviarne il periodo suddividendo il lavoro.</p>
+
+<h2 id="reale">Dal modello al sistema reale</h2>
+
+<h3 id="costi">Costi e blocchi</h3>
+
+<p>Ogni lavoro provoca al massimo due cambi di contesto: uno quando inizia, uno quando termina e lascia riprendere chi aveva interrotto. Se un cambio costa $s$, basta sostituire $C_i$ con $C_i + 2s$. Con i circa 2,3 µs misurati per <code>OS_Yield</code> ([[cap:5]]) si aggiungono 4,7 µs: irrilevanti con un periodo di 10 ms, quasi il 5% con uno di 100 µs. Per una garanzia si usa il valore massimo misurato, non la mediana, e si aggiunge un margine.</p>
+
+<p>Il blocco $B_i$ comprende tutto ciò che un'attività <b>meno</b> urgente può imporre: sezioni critiche del kernel, sezioni protette da mutex, system call non interrompibili. È il termine che si dimentica più spesso. Un solo mutex usato male può renderlo illimitato, come mostra il [[cap:12]].</p>
+
+<p>Anche le interruzioni vanno contate. Si modellano come task sporadici più urgenti di tutti gli altri, con la durata del gestore e la frequenza massima della sorgente. Una sorgente senza limite di frequenza rende impossibile ogni garanzia.</p>
+
+<h3 id="aperiodici">Eventi irregolari</h3>
+
+<p>Un comando dell'utente non ha periodo né frequenza massima. Eseguirlo a priorità bassa lo rende lento; a priorità alta mette a rischio le scadenze. La soluzione è un <dfn>server</dfn>: un task periodico con una riserva di tempo $C_s$ ogni $T_s$, che serve le richieste irregolari finché la riserva non è esaurita. Il carico imposto agli altri è così limitato, qualunque sia il numero delle richieste. Contano però le regole con cui la riserva si consuma e si ricarica [@buttazzo]. Un <i>polling server</i>, che perde la riserva se non trova richieste, si analizza come un task periodico qualsiasi. Un <i>deferrable server</i>, che la conserva, risponde prima, ma può usarne due consecutive a cavallo di una ricarica: disturba più di un task periodico e richiede un'analisi specifica.</p>
+
+<h2 id="linux">Linux come sistema real-time</h2>
+
+<p>Linux offre tre politiche real-time. Con <code>SCHED_FIFO</code> e <code>SCHED_RR</code> si possono assegnare le priorità secondo RM. <code>SCHED_DEADLINE</code> realizza EDF: un task dichiara durata, scadenza e periodo, e il kernel applica due protezioni [@linuxdl].</p>
+<ul>
+<li><b>Controllo di ammissione.</b> La richiesta viene rifiutata se l'utilizzazione complessiva supera il limite.</li>
+<li><b>Riserva di tempo</b> (<i>Constant Bandwidth Server</i>). Un task che supera la durata dichiarata viene sospeso fino al periodo successivo. L'errore di uno non ricade sugli altri.</li>
+</ul>
+<p>Per impostazione predefinita, se task ordinari attendono la CPU, Linux 6.12 riserva loro circa 50 ms ogni secondo. Ciò permette all'operatore di intervenire se un task <code>SCHED_FIFO</code> entra in un ciclo infinito.</p>
+
+<p>Resta il termine $B_i$. In un kernel generico le sezioni non interrompibili sono molte e di durata variabile. Il progetto <dfn>PREEMPT_RT</dfn>, incluso in Linux dalla versione 6.12 [@linuxrt], ne trasforma la maggior parte in sezioni interrompibili: i gestori di interruzione diventano thread e quasi tutti gli spinlock diventano mutex. Riduce molto il ritardo massimo, ma non lo <b>dimostra</b>: il codice è troppo esteso per un'analisi completa.</p>
+
+<h2 id="magenta">Le garanzie di MagentaRTOS</h2>
+
+<p>MagentaRTOS offre gli elementi necessari: 32 priorità fisse, scelta in tempo costante, attivazioni periodiche senza deriva ([[cap:9]]) e mutex con ereditarietà di priorità. <b>Non offre</b> EDF, riserve di tempo, controllo di ammissione né un segnale automatico in caso di scadenza mancata.</p>
+
+<p>Un task periodico si scrive così:</p>
+
+<pre class="libero"><code>os_tick_t sveglia = OS_GetTicks();
+for (;;) {
+    leggi_e_controlla();
+    if (OS_DelayUntil(&amp;sveglia, 10) == OS_ERR_OVERRUN) {
+        mancate++;                       /* il lavoro ha superato il periodo */
+    }
+}</code></pre>
+
+<p>Il codice <code>OS_ERR_OVERRUN</code> indica che l'istante successivo era già trascorso. È il solo strumento di rilevazione, e funziona soltanto se il programma lo controlla. Avvisa inoltre a lavoro finito: se il task non termina, non avvisa affatto.</p>
+
+<p>Tre aspetti limitano oggi una garanzia formale:</p>
+<ol>
+<li>Le system call non sono interrompibili dai task. La più lunga determina $B_i$ per tutti, e quelle che scrivono in Flash durano millisecondi. Un sistema con scadenze brevi deve evitarle durante il funzionamento a regime.</li>
+<li>L'inserimento nella lista dei task in attesa di un istante è lineare nel numero di elementi. Con un insieme fisso di task il limite esiste, ma va calcolato.</li>
+<li>I tempi misurati sono massimi <b>osservati</b>, non limiti dimostrati.</li>
+</ol>
+<p>MagentaRTOS è quindi adatto a scadenze di tipo <i>soft</i> e <i>firm</i>. Per quelle <i>hard</i> l'architettura è corretta, ma manca il lavoro di analisi.</p>
+
+<h2 id="multicore">Più processori</h2>
+
+<p>I risultati precedenti riguardano un solo processore e non si estendono. Con $m$ processori e una coda unica EDF non è più ottimo, e può mancare scadenze con un'utilizzazione di poco superiore a 1. Bastano $m$ task leggeri con periodo breve e uno pesante con periodo appena più lungo: i leggeri partono tutti insieme e il pesante resta senza tempo sufficiente. È noto come <dfn>effetto Dhall</dfn>. Molti sistemi assegnano perciò ogni task a un processore fisso e analizzano ciascuno separatamente.</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nell'analisi real-time</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Assegnare le priorità secondo l'importanza</td><td>scadenze mancate anche a basso carico</td><td>ordinare per periodo o scadenza</td></tr>
+<tr><td>Usare la durata media come $C_i$</td><td>garanzia priva di valore</td><td>valore massimo con margine</td></tr>
+<tr><td>Trascurare $B_i$</td><td>analisi corretta di un sistema diverso</td><td>elencare tutte le sezioni non interrompibili</td></tr>
+<tr><td>Concludere da $U$ oltre il limite che il sistema fallirà</td><td>hardware sovradimensionato</td><td>calcolare i tempi di risposta</td></tr>
+<tr><td>Provare il sistema solo con fasi casuali</td><td>il caso peggiore non viene osservato</td><td>attivare tutti i task insieme</td></tr>
+<tr><td>Ignorare un superamento del periodo</td><td>il ritardo si accumula in silenzio</td><td>contarlo e segnalarlo</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Un sistema è real-time se la correttezza dipende anche dall'istante della risposta. Conta il caso peggiore.</li>
+<li>Rate Monotonic è la migliore assegnazione a priorità fisse quando scadenza e periodo coincidono.</li>
+<li>Il limite di Liu e Layland è rapido e prudente; l'analisi del tempo di risposta è esatta per task indipendenti; con i blocchi fornisce un limite superiore sicuro.</li>
+<li>EDF raggiunge il 100% di utilizzazione, ma in sovraccarico il comportamento è meno prevedibile.</li>
+<li>Una garanzia vale quanto le sue ipotesi: durate massime, frequenze massime, blocchi.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Per i task $(1, 5)$, $(2, 8)$ e $(4, 20)$ calcolare l'utilizzazione e applicare il limite di Liu e Layland. Calcolare poi i tempi di risposta con RM.</li>
+<li>Classificare come hard, firm o soft: pacemaker, videochiamata, invio della posta, frenata assistita, borsa elettronica. Indicare in quali casi la risposta dipende dal contesto.</li>
+<li>Un'interruzione arriva al massimo 2000 volte al secondo e il suo gestore dura al massimo 30 µs. Quale utilizzazione le va attribuita?</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Per i task $(20, 100)$, $(40, 150)$ e $(100, 350)$ calcolare i tempi di risposta. Qual è il massimo blocco $B_3$ che il terzo può tollerare?</li>
+<li>Nel sistema iniziale, $(2, 5)$ e $(4, 7)$, proseguire i diagrammi RM ed EDF fino a 35 e contare le scadenze mancate. Perché basta arrivare a 35 per EDF?</li>
+<li>Dimostrare che due task armonici, con $T_2 = k T_1$ e $k$ intero, sono schedulabili con RM se $U \le 1$.</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Un task critico ha periodo 100 ms e durata 20 ms; un altro, non critico, periodo 30 ms e durata 5 ms. In caso di sovraccarico deve essere protetto il primo. Proporre una trasformazione che lo permetta restando in RM e calcolarne il costo.</li>
+<li>Estendere l'analisi al caso in cui un task possa attivarsi con un ritardo variabile, al massimo $J_j$, rispetto all'istante periodico teorico. Modificare l'equazione e giustificare la modifica.</li>
+<li><i>Laboratorio.</i> Aggiungere a MagentaRTOS un controllo della durata: un task dichiara un tempo massimo di CPU per periodo e, se lo supera, viene sospeso fino al successivo. Indicare quali campi aggiungere al TCB, dove misurare il tempo, con quale risoluzione e che cosa fare se il task possiede un mutex.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>L'articolo di Liu e Layland, da cui nasce la disciplina: è breve e ancora leggibile [@liu73].</li>
+<li>Il testo di Buttazzo, riferimento completo su server, risorse condivise e sovraccarico [@buttazzo].</li>
+<li>La documentazione di <code>SCHED_DEADLINE</code>, che discute anche il caso multiprocessore [@linuxdl].</li>
+</ul>

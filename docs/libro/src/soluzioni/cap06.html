@@ -1,0 +1,30 @@
+<p><b>1.</b> <code>open</code> sempre, perché agisce su un oggetto condiviso. <code>getpid</code> sì: l'identificatore è noto solo al kernel, anche se una libreria potrebbe conservarne una copia. <code>strlen</code> e <code>sqrt</code> no: lavorano su dati del processo. <code>malloc</code> solo a volte: gestisce memoria già ottenuta e chiama <code>brk</code> o <code>mmap</code> quando non basta.</p>
+
+<p><b>2.</b> (a) Valida: $p + n = b$. (b) Non valida per un byte; il controllo errato la respinge correttamente. (c) Valida: area vuota. (d) Non valida. Il controllo errato calcola <code>0x20010010 + 0xFFFFFFF8 = 0x20010008</code>, minore di $b$, e la accetta. In (a) e (c) i due controlli concordano.</p>
+
+<p><b>3.</b> $2^{20} / 16 = 65536$ chiamate, circa 5,2 ms. Con 4 KB sono 256, circa 20 µs. Il costo della copia dei dati è a parte e quasi uguale nei due casi.</p>
+
+<p><b>4.</b> (1) Controllare che la struttura sia leggibile dal chiamante. (2) Copiarla in una variabile del kernel. (3) Dalla copia prendere puntatore e lunghezza e confrontare la lunghezza con il massimo ammesso. (4) Controllare l'area del secondo buffer con i permessi del chiamante. (5) Copiarne il contenuto nel kernel. (6) Controllare il contenuto e usarlo. La struttura originale non va più riletta.</p>
+
+<p><b>5.</b> Il gestore non riconosce il numero e pone <code>R0</code> a <code>OS_ERR_PARAM</code>. Con un accesso diretto alla tabella leggerebbe oltre la sua fine e salterebbe a un indirizzo formato da dati estranei, con privilegio massimo. Occorre verificare che il numero sia minore di 52 prima dell'accesso.</p>
+
+<div><p><b>6.</b></p>
+<pre class="libero"><code>int scrivi_tutto(int fd, const char *p, size_t n) {
+    while (n &gt; 0) {
+        ssize_t k = write(fd, p, n);
+        if (k &lt; 0) {
+            if (errno == EINTR) continue;   /* interrotta prima di scrivere */
+            return -1;
+        }
+        p += k;
+        n -= (size_t)k;
+    }
+    return 0;
+}</code></pre>
+<p>Se il descrittore è non bloccante si deve gestire anche <code>EAGAIN</code>, attendendo che torni scrivibile.</p></div>
+
+<p><b>7.</b> Quando il task si blocca, <code>PendSV</code> salva altri registri subito <b>sotto</b> il frame hardware. Se il buffer si trova in quella zona, il messaggio che arriva più tardi li sovrascrive, cioè registri che il task ritroverà al risveglio con valori scelti dal mittente. Tra essi c'è anche il codice di ritorno dall'eccezione: <code>PendSV</code> lo controlla e, se non è ammesso, considera corrotto il contesto e riavvia il sistema. Un task non privilegiato potrebbe quindi fermare la scheda. Il controllo iniziale non basta, perché al momento della chiamata quell'area era libera. <code>OS_Syscall_ValidateBlockingOut</code> richiede perciò che un buffer nello stack si trovi <b>sopra</b> la fine del frame hardware.</p>
+
+<p><b>8.</b> Una soluzione possibile: il chiamante passa un vettore di richieste con un campo per l'esito. Il kernel controlla e copia <b>una</b> richiesta per volta, la esegue, scrive l'esito e si ferma al primo errore; il risultato è il numero di richieste completate, come per <code>write</code>. Annullare le operazioni già svolte non è possibile in generale. Il limite deve derivare dal tempo di risposta: se la richiesta più lunga dura $c$ e il ritardo ammesso è $L$, si accettano al massimo $\lfloor L / c \rfloor$ richieste. In alternativa si creano punti di interruzione tra una richiesta e l'altra, e allora lo stato di avanzamento va conservato nel TCB. Le richieste bloccanti vanno escluse, oppure devono sospendere l'elenco.</p>
+
+<p><b>9.</b> Controlli, in ordine: numero di elementi diverso da zero, altrimenti errore, perché la media non è definita; numero non superiore a <code>MAX</code>, scelto in modo che il prodotto per 4 non possa superare 32 bit e che la durata sia accettabile; puntatore allineato a 4 byte, oppure lettura byte per byte; area leggibile dal chiamante; area del risultato scrivibile. La somma va accumulata in 64 bit. I tre risultati si restituiscono in una struttura azzerata, controllata in scrittura e copiata solo alla fine. Se vettore e risultato coincidono l'esito resta corretto, perché la scrittura avviene dopo tutte le letture. Tra i test: $n = 0$; $n = $ <code>0x40000001</code>, il cui prodotto per 4 vale 4 a 32 bit; un vettore che termina un elemento oltre il dominio; un indirizzo del kernel.</p>

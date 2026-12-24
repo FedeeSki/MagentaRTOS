@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>7. Scheduling</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html" aria-current=page><span class="num">7</span>Scheduling</a><ol class=sez><li><a href="#problema">7.1 Il problema: chi è il prossimo</a></li><li><a href="#misure">7.2 Che cosa si vuole ottenere</a></li><li><a href="#classici">7.3 Quattro algoritmi sullo stesso carico</a></li><li><a href="#proporzionale">7.4 Ripartizione proporzionale</a></li><li><a href="#priorita">7.5 Priorità fisse con prelazione</a></li><li><a href="#magenta">7.6 Lo scheduler di MagentaRTOS</a></li><li><a href="#multicore">7.7 Più processori</a></li><li><a href="#errori">7.8 Errori tipici e compromessi</a></li><li><a href="#riepilogo">7.9 Riepilogo</a></li><li><a href="#esercizi">7.10 Esercizi</a></li><li><a href="#letture">7.11 Letture consigliate</a></li></ol></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li class="futuro"><span class="num">10</span>Corse critiche e sezioni critiche</li><li class="futuro"><span class="num">11</span>Semafori, mutex, monitor, eventi</li><li class="futuro"><span class="num">12</span>Inversione di priorità e deadlock</li><li class="futuro"><span class="num">13</span>Comunicazione tra processi</li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li class="futuro"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</li><li class="futuro"><span class="num">15</span>MMU e MPU</li><li class="futuro"><span class="num">16</span>Capability e modello di sicurezza</li><li class="futuro"><span class="num">17</span>Guasti: contenimento e recupero</li></ol><h2>Parte V. I/O e persistenza</h2><ol><li class="futuro"><span class="num">18</span>Driver, DMA e buffering</li><li class="futuro"><span class="num">19</span>File system</li><li class="futuro"><span class="num">20</span>Rete: dal driver ai socket</li><li class="futuro"><span class="num">21</span>Accesso remoto sicuro</li></ol><h2>Parte VI. Spazio utente</h2><ol><li class="futuro"><span class="num">22</span>Shell, terminali e programmi</li><li class="futuro"><span class="num">23</span>Compilatori e macchine virtuali</li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte II. Esecuzione</p><h1><span>7</span> Scheduling</h1><p>Più attività sono pronte e il processore è uno solo: a chi tocca? Gli algoritmi di scheduling, gli obiettivi inconciliabili che perseguono e ciò che accade quando un'idea semplice incontra un kernel vero.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi34" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph34" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk34" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><line class="ap1" x1="10" y1="40" x2="510" y2="40"/><line class="ap2" x1="10" y1="40" x2="90" y2="40"/><line class="ap2" x1="330" y1="40" x2="500" y2="40"/><line class="ap1" x1="10" y1="105" x2="510" y2="105"/><line class="ap2" x1="90" y1="105" x2="170" y2="105"/><line class="ap2" x1="240" y1="105" x2="290" y2="105"/><line class="ap1" x1="10" y1="170" x2="510" y2="170"/><line class="ap2" x1="170" y1="170" x2="240" y2="170"/><line class="ap1" x1="10" y1="235" x2="510" y2="235"/><line class="ap2" x1="290" y1="235" x2="330" y2="235"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>definire e calcolare tempo di completamento, di attesa e di risposta;</li>
+<li>applicare FIFO, SJF, SRTF, Round Robin e priorità a un carico dato;</li>
+<li>dimostrare l'ottimalità di SJF e il limite di risposta di Round Robin;</li>
+<li>spiegare la ripartizione proporzionale usata da Linux;</li>
+<li>realizzare uno scheduler a priorità in tempo costante e riconoscerne i limiti di equità.</li>
+</ul>
+<p><b>Prerequisiti:</b> <a href="cap04.html">capitolo 4</a> per gli stati dei task, <a href="cap05.html">capitolo 5</a> per il cambio di contesto. Le scadenze sono trattate nel <a href="cap08.html">capitolo 8</a>.</p>
+</div>
+
+<h2 id="problema"><span class="num">7.1</span> Il problema: chi è il prossimo</h2>
+
+<p>Su un computer si compila un programma grande mentre si scrive un testo. La compilazione userebbe volentieri tutta la CPU per dieci minuti. L'editor ne ha bisogno per un millisecondo a ogni tasto, ma <b>subito</b>. Se si serve prima la compilazione, il testo compare in ritardo; se si interrompe la compilazione a ogni occasione, si spreca tempo in cambi di contesto.</p>
+
+<p>Lo <dfn>scheduler</dfn> è la parte del kernel che decide quale task pronto eseguire. Conviene separare due aspetti: il <b>meccanismo</b>, cioè il cambio di contesto, uguale per tutti, e la <b>politica</b>, cioè la scelta. Questo capitolo riguarda la seconda.</p>
+
+<h2 id="misure"><span class="num">7.2</span> Che cosa si vuole ottenere</h2>
+
+<div class="riq def" id="def-tempi"><p class="testa"><b>Definizione 7.1</b> Misure di uno scheduling</p>
+<p>Per un task <math display="inline"><mrow><mi>i</mi></mrow></math> con arrivo <math display="inline"><mrow><msub><mi>a</mi><mi>i</mi></msub></mrow></math>, durata <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub></mrow></math>, primo istante di esecuzione <math display="inline"><mrow><msub><mi>s</mi><mi>i</mi></msub></mrow></math> e fine <math display="inline"><mrow><msub><mi>f</mi><mi>i</mi></msub></mrow></math> si definiscono: <b>tempo di completamento</b> <math display="inline"><mrow><msub><mi>f</mi><mi>i</mi></msub><mo>−</mo><msub><mi>a</mi><mi>i</mi></msub></mrow></math>; <b>tempo di risposta</b> <math display="inline"><mrow><msub><mi>s</mi><mi>i</mi></msub><mo>−</mo><msub><mi>a</mi><mi>i</mi></msub></mrow></math>; <b>tempo di attesa</b> <math display="inline"><mrow><msub><mi>f</mi><mi>i</mi></msub><mo>−</mo><msub><mi>a</mi><mi>i</mi></msub><mo>−</mo><msub><mi>c</mi><mi>i</mi></msub></mrow></math>.</p>
+</div>
+
+<p>A queste si aggiungono due proprietà dell'intero sistema: il <b>rendimento</b>, frazione di tempo dedicata a lavoro utile, e l'<b>equità</b>, cioè la vicinanza tra tempo ricevuto e tempo dovuto. Nei sistemi real-time «tempo di risposta» indica invece il tempo fino alla <b>fine</b> del lavoro; il <a href="cap08.html">capitolo 8</a> adotterà quel significato.</p>
+
+<p>Nessuna politica ottimizza tutto. Un elaboratore che lavora a lotti privilegia rendimento e completamento; un sistema interattivo la risposta; un sistema di controllo la prevedibilità, anche a danno della media.</p>
+
+<p>Uno scheduler può inoltre essere con o senza <dfn>prelazione</dfn> (<i>preemption</i>). Con prelazione, può togliere la CPU a un task che la vorrebbe ancora. Senza, deve attendere che il task si blocchi, termini o la ceda.</p>
+
+<h2 id="classici"><span class="num">7.3</span> Quattro algoritmi sullo stesso carico</h2>
+
+<p>Si considerino quattro task: P1 arriva a 0 e dura 7, P2 arriva a 2 e dura 4, P3 arriva a 4 e dura 1, P4 arriva a 5 e dura 4. Chi arriva nell'istante in cui scade un quanto si accoda prima del task interrotto.</p>
+
+<figure id="fig-gantt"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 300" role="img" aria-label="Lo stesso carico con quattro politiche. Round Robin usa un quanto di 2."><defs><marker id="pi31" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph31" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk31" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="0" y="39" text-anchor="start">FIFO</text><rect class="us" x="110" y="14" width="315" height="40" rx="0"/><text class="tb" x="267.5" y="38.5" text-anchor="middle">P1</text><rect class="kr" x="425" y="14" width="180" height="40" rx="0"/><text class="tb" x="515.0" y="38.5" text-anchor="middle">P2</text><rect class="hw" x="605" y="14" width="45" height="40" rx="0"/><text class="tb" x="627.5" y="38.5" text-anchor="middle">P3</text><rect class="vu" x="650" y="14" width="180" height="40" rx="0"/><text class="tb" x="740.0" y="38.5" text-anchor="middle">P4</text><text class="tb" x="0" y="99" text-anchor="start">SJF</text><rect class="us" x="110" y="74" width="315" height="40" rx="0"/><text class="tb" x="267.5" y="98.5" text-anchor="middle">P1</text><rect class="hw" x="425" y="74" width="45" height="40" rx="0"/><text class="tb" x="447.5" y="98.5" text-anchor="middle">P3</text><rect class="kr" x="470" y="74" width="180" height="40" rx="0"/><text class="tb" x="560.0" y="98.5" text-anchor="middle">P2</text><rect class="vu" x="650" y="74" width="180" height="40" rx="0"/><text class="tb" x="740.0" y="98.5" text-anchor="middle">P4</text><text class="tb" x="0" y="159" text-anchor="start">SRTF</text><rect class="us" x="110" y="134" width="90" height="40" rx="0"/><text class="tb" x="155.0" y="158.5" text-anchor="middle">P1</text><rect class="kr" x="200" y="134" width="90" height="40" rx="0"/><text class="tb" x="245.0" y="158.5" text-anchor="middle">P2</text><rect class="hw" x="290" y="134" width="45" height="40" rx="0"/><text class="tb" x="312.5" y="158.5" text-anchor="middle">P3</text><rect class="kr" x="335" y="134" width="90" height="40" rx="0"/><text class="tb" x="380.0" y="158.5" text-anchor="middle">P2</text><rect class="vu" x="425" y="134" width="180" height="40" rx="0"/><text class="tb" x="515.0" y="158.5" text-anchor="middle">P4</text><rect class="us" x="605" y="134" width="225" height="40" rx="0"/><text class="tb" x="717.5" y="158.5" text-anchor="middle">P1</text><text class="tb" x="0" y="219" text-anchor="start">Round Robin</text><rect class="us" x="110" y="194" width="90" height="40" rx="0"/><text class="tb" x="155.0" y="218.5" text-anchor="middle">P1</text><rect class="kr" x="200" y="194" width="90" height="40" rx="0"/><text class="tb" x="245.0" y="218.5" text-anchor="middle">P2</text><rect class="us" x="290" y="194" width="90" height="40" rx="0"/><text class="tb" x="335.0" y="218.5" text-anchor="middle">P1</text><rect class="hw" x="380" y="194" width="45" height="40" rx="0"/><text class="tb" x="402.5" y="218.5" text-anchor="middle">P3</text><rect class="kr" x="425" y="194" width="90" height="40" rx="0"/><text class="tb" x="470.0" y="218.5" text-anchor="middle">P2</text><rect class="vu" x="515" y="194" width="90" height="40" rx="0"/><text class="tb" x="560.0" y="218.5" text-anchor="middle">P4</text><rect class="us" x="605" y="194" width="90" height="40" rx="0"/><text class="tb" x="650.0" y="218.5" text-anchor="middle">P1</text><rect class="vu" x="695" y="194" width="90" height="40" rx="0"/><text class="tb" x="740.0" y="218.5" text-anchor="middle">P4</text><rect class="us" x="785" y="194" width="45" height="40" rx="0"/><text class="tb" x="807.5" y="218.5" text-anchor="middle">P1</text><line class="l" x1="110" y1="240" x2="110" y2="248"/><text class="tp" x="110" y="266" text-anchor="middle">0</text><line class="l" x1="200" y1="240" x2="200" y2="248"/><text class="tp" x="200" y="266" text-anchor="middle">2</text><line class="l" x1="290" y1="240" x2="290" y2="248"/><text class="tp" x="290" y="266" text-anchor="middle">4</text><line class="l" x1="380" y1="240" x2="380" y2="248"/><text class="tp" x="380" y="266" text-anchor="middle">6</text><line class="l" x1="470" y1="240" x2="470" y2="248"/><text class="tp" x="470" y="266" text-anchor="middle">8</text><line class="l" x1="560" y1="240" x2="560" y2="248"/><text class="tp" x="560" y="266" text-anchor="middle">10</text><line class="l" x1="650" y1="240" x2="650" y2="248"/><text class="tp" x="650" y="266" text-anchor="middle">12</text><line class="l" x1="740" y1="240" x2="740" y2="248"/><text class="tp" x="740" y="266" text-anchor="middle">14</text><line class="l" x1="830" y1="240" x2="830" y2="248"/><text class="tp" x="830" y="266" text-anchor="middle">16</text><line class="l" x1="110" y1="240" x2="830" y2="240"/><text class="tp" x="110" y="292" text-anchor="start">Arrivi: P1 a 0, P2 a 2, P3 a 4, P4 a 5</text></svg></div><figcaption><b>Figura 7.1</b> Lo stesso carico con quattro politiche. Round Robin usa un quanto di 2.</figcaption></figure>
+
+<div class="scorri" tabindex="0"><table id="tab-confronto"><caption><b>Tabella 7.1</b> Medie sul carico della figura, trascurando i cambi di contesto</caption>
+<thead><tr><th>Politica</th><th>Prelazione</th><th>Completamento</th><th>Risposta</th><th>Attesa</th></tr></thead>
+<tbody>
+<tr><td>FIFO</td><td>no</td><td>8,75</td><td>4,75</td><td>4,75</td></tr>
+<tr><td>SJF</td><td>no</td><td>8,00</td><td>4,00</td><td>4,00</td></tr>
+<tr><td>SRTF</td><td>sì</td><td>7,00</td><td>0,50</td><td>3,00</td></tr>
+<tr><td>Round Robin</td><td>sì</td><td>9,00</td><td>1,50</td><td>5,00</td></tr>
+</tbody></table></div>
+
+<h3 id="fifo"><span class="num">7.3.1</span> FIFO</h3>
+<p>Si serve chi è arrivato prima. È semplice, non lascia indietro nessuno, ma un task lungo in testa ritarda tutti gli altri. È l'<dfn>effetto convoglio</dfn>: P3, che dura 1, ne attende 7.</p>
+
+<h3 id="sjf"><span class="num">7.3.2</span> Prima il più breve</h3>
+<p>SJF (<i>Shortest Job First</i>) sceglie il task pronto di durata minore. SRTF (<i>Shortest Remaining Time First</i>) ne è la versione con prelazione: confronta le durate <b>rimanenti</b> anche a ogni arrivo.</p>
+
+<div class="riq teo" id="teo-sjf"><p class="testa"><b>Proposizione 7.1</b> Ottimalità di SJF</p>
+<p>Se tutti i task sono disponibili dall'istante 0 e si conoscono le durate, eseguirli in ordine di durata crescente rende minimo il tempo medio di completamento tra tutti gli scheduling senza prelazione.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Si consideri un ordine che non sia crescente. Esistono allora due task consecutivi <math display="inline"><mrow><mi>i</mi><mo>,</mo><mi>j</mi></mrow></math> con <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub><mo>&gt;</mo><msub><mi>c</mi><mi>j</mi></msub></mrow></math>. Se la coppia inizia all'istante <math display="inline"><mrow><mi>t</mi></mrow></math>, i completamenti sono <math display="inline"><mrow><mi>t</mi><mo>+</mo><msub><mi>c</mi><mi>i</mi></msub></mrow></math> e <math display="inline"><mrow><mi>t</mi><mo>+</mo><msub><mi>c</mi><mi>i</mi></msub><mo>+</mo><msub><mi>c</mi><mi>j</mi></msub></mrow></math>. Scambiandoli diventano <math display="inline"><mrow><mi>t</mi><mo>+</mo><msub><mi>c</mi><mi>j</mi></msub></mrow></math> e <math display="inline"><mrow><mi>t</mi><mo>+</mo><msub><mi>c</mi><mi>j</mi></msub><mo>+</mo><msub><mi>c</mi><mi>i</mi></msub></mrow></math>: la somma diminuisce di <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub><mo>−</mo><msub><mi>c</mi><mi>j</mi></msub><mo>&gt;</mo><mn>0</mn></mrow></math>, e gli altri task non cambiano. Un ordine non crescente non è quindi ottimo. Gli ordini sono finiti, dunque un ottimo esiste ed è crescente. ∎</p>
+
+<p>Il difetto è nell'ipotesi: le durate di solito non si conoscono. Si possono <b>stimare</b> dal passato, supponendo che un task si comporti come di recente. Con la media esponenziale, la nuova stima <math display="inline"><mrow><mi>τ</mi></mrow></math> si ottiene dalla precedente e dall'ultima durata osservata <math display="inline"><mrow><mi>x</mi></mrow></math>:</p>
+
+<div class="formula"><math display="block"><mrow><msub><mi>τ</mi><mrow><mi>n</mi><mo>+</mo><mn>1</mn></mrow></msub><mo>=</mo><mi>α</mi><msub><mi>x</mi><mi>n</mi></msub><mo>+</mo><mo>(</mo><mn>1</mn><mo>−</mo><mi>α</mi><mo>)</mo><msub><mi>τ</mi><mi>n</mi></msub><mo>,</mo><mspace width="1em"/><mn>0</mn><mo>&lt;</mo><mi>α</mi><mo>≤</mo><mn>1</mn></mrow></math></div>
+
+<p>Resta un secondo difetto. Se continuano ad arrivare task brevi, uno lungo può attendere per sempre: è la <dfn>starvation</dfn>.</p>
+
+<h3 id="rr"><span class="num">7.3.3</span> Round Robin</h3>
+
+<p>Ogni task riceve la CPU per un <dfn>quanto</dfn> <math display="inline"><mrow><mi>q</mi></mrow></math>; se non ha finito torna in fondo alla coda.</p>
+
+<div class="riq teo" id="teo-rr"><p class="testa"><b>Proposizione 7.2</b> Limite di risposta di Round Robin</p>
+<p>Con al più <math display="inline"><mrow><mi>n</mi></mrow></math> task pronti, quanto <math display="inline"><mrow><mi>q</mi></mrow></math> e costo di cambio <math display="inline"><mrow><mi>s</mi></mrow></math>, un task appena inserito in coda ottiene la CPU entro <math display="inline"><mrow><mo>(</mo><mi>n</mi><mo>−</mo><mn>1</mn><mo>)</mo><mo>(</mo><mi>q</mi><mo>+</mo><mi>s</mi><mo>)</mo><mo>+</mo><mi>s</mi></mrow></math>.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Davanti al nuovo task ci sono al massimo <math display="inline"><mrow><mi>n</mi><mo>−</mo><mn>1</mn></mrow></math> task, compreso quello in esecuzione. Chi arriva dopo si accoda dietro. Ciascuno dei precedenti occupa la CPU per non più di <math display="inline"><mrow><mi>q</mi></mrow></math> ed è seguito da un cambio: in tutto <math display="inline"><mrow><mo>(</mo><mi>n</mi><mo>−</mo><mn>1</mn><mo>)</mo><mo>(</mo><mi>q</mi><mo>+</mo><mi>s</mi><mo>)</mo></mrow></math>. L'ultimo termine <math display="inline"><mrow><mi>s</mi></mrow></math> copre un cambio eventualmente già in corso all'arrivo. ∎</p>
+
+<p>Il limite non dipende dalle durate: è il pregio di Round Robin. La frazione di tempo sprecata è invece <math display="inline"><mrow><mi>s</mi><mo>/</mo><mo>(</mo><mi>q</mi><mo>+</mo><mi>s</mi><mo>)</mo></mrow></math>. Un quanto piccolo migliora la risposta e peggiora il rendimento. In MagentaRTOS il quanto è 1 ms e il cambio in <code>PendSV</code> costa circa 1,8 µs: lo spreco è circa lo 0,2%, esclusi il gestore del tick e i costi indiretti sulla cache.</p>
+
+<p>La tabella mostra anche il prezzo. con <math display="inline"><mrow><mi>q</mi><mo>=</mo><mn>2</mn></mrow></math>, su questo carico, Round Robin ha il <b>peggior</b> completamento medio: alternando i task, tende a farli finire tutti tardi.</p>
+
+<figure id="sim-scheduling"><div class="sim" id="sim-sim07"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim07.js" defer></script><figcaption><b>Figura 7.2</b> Confronto tra politiche su un carico modificabile. Ogni casella è un'unità di tempo.</figcaption></figure>
+
+<h3 id="mlfq"><span class="num">7.3.4</span> Code a più livelli</h3>
+
+<p>La politica <dfn>MLFQ</dfn> (<i>Multi-Level Feedback Queue</i>) cerca di avvicinarsi a SRTF senza conoscere le durate. Usa più code, con priorità diversa, e osserva il comportamento:</p>
+
+<div class="riq alg" id="alg-mlfq"><p class="testa"><b>Algoritmo 7.1</b> Regole di una coda a più livelli</p>
+<pre><code>  1  esegui un task della coda non vuota di priorità più alta, a turno
+  2  un task nuovo entra nella coda più alta
+  3  se ha consumato il tempo previsto per il livello: scende di uno
+  4  se si blocca prima: resta al suo livello
+  5  ogni S millisecondi: tutti tornano nella coda più alta</code></pre>
+</div>
+
+<p>I task interattivi si bloccano presto e restano in alto; quelli di calcolo scendono. La regola 5 evita la starvation. La 3 deve contare il tempo <b>complessivo</b> trascorso nel livello: se si azzerasse a ogni blocco, un programma potrebbe cedere la CPU un attimo prima della fine del quanto e conservare la priorità massima. Una politica basata sul comportamento va progettata pensando a chi cercherà di sfruttarla <span class="cita">[<a href="bibliografia.html#ostep">OSTEP</a>]</span>.</p>
+
+<h2 id="proporzionale"><span class="num">7.4</span> Ripartizione proporzionale</h2>
+
+<p>Un'altra impostazione rinuncia a indovinare e parte dall'equità. A ogni task si assegna un <b>peso</b> <math display="inline"><mrow><msub><mi>w</mi><mi>i</mi></msub></mrow></math>, e si vuole che riceva una frazione di CPU pari a <math display="inline"><mrow><msub><mi>w</mi><mi>i</mi></msub><mo>/</mo><msub><mo movablelimits="true">∑</mo><mi>j</mi></msub><msub><mi>w</mi><mi>j</mi></msub></mrow></math>, dove la somma riguarda i task che si contendono <b>la stessa</b> CPU.</p>
+
+<p>Si misura per ogni task il <dfn>tempo virtuale</dfn>: quando esegue per <math display="inline"><mrow><mi>Δ</mi><mi>t</mi></mrow></math>, il suo contatore aumenta di</p>
+
+<div class="formula"><math display="block"><mrow><mi>Δ</mi><msub><mi>v</mi><mi>i</mi></msub><mo>=</mo><mi>Δ</mi><mi>t</mi><mo>·</mo><mfrac><mrow><msub><mi>w</mi><mn>0</mn></msub></mrow><mrow><msub><mi>w</mi><mi>i</mi></msub></mrow></mfrac></mrow></math></div>
+
+<p>dove <math display="inline"><mrow><msub><mi>w</mi><mn>0</mn></msub></mrow></math> è il peso di riferimento. Un task pesante «invecchia» lentamente. Eseguendo sempre quello con tempo virtuale minore, i contatori restano vicini. Se in un lungo intervallo sono cresciuti della stessa quantità <math display="inline"><mrow><mi>V</mi></mrow></math>, ciascuno ha ricevuto <math display="inline"><mrow><mi>V</mi><msub><mi>w</mi><mi>i</mi></msub><mo>/</mo><msub><mi>w</mi><mn>0</mn></msub></mrow></math>: tempi proporzionali ai pesi, come richiesto.</p>
+
+<h3 id="eevdf"><span class="num">7.4.1</span> Lo scheduler di Linux</h3>
+
+<p>Per i task ordinari Linux ha usato questa idea dal 2007 con CFS (<i>Completely Fair Scheduler</i>). Dalla versione 6.6 adotta <dfn>EEVDF</dfn> (<i>Earliest Eligible Virtual Deadline First</i>) <span class="cita">[<a href="bibliografia.html#stoica95">Stoica 1995</a>]</span>, che aggiunge il controllo della latenza <span class="cita">[<a href="bibliografia.html#linuxfair">Linux fair</a>]</span>:</p>
+<ul>
+<li>un task è <b>ammissibile</b> se non ha ricevuto più della quota dovuta;</li>
+<li>ogni task ha una <b>scadenza virtuale</b>: l'istante virtuale in cui dovrebbe aver completato la porzione di CPU richiesta;</li>
+<li>tra gli ammissibili si sceglie quello con la scadenza più vicina.</li>
+</ul>
+<p>Un task che chiede porzioni brevi ha scadenze vicine, quindi viene servito prima, <b>senza</b> ricevere più tempo in totale. Quota e latenza diventano due parametri distinti. I task sono conservati in un albero rosso-nero, e la scelta costa <math display="inline"><mrow><mi>O</mi><mo>(</mo><mi>log</mi><mspace width=".17em"/><mi>n</mi><mo>)</mo></mrow></math>.</p>
+
+<p>I pesi derivano dal valore <i>nice</i>, tra −20 e 19: a 0 corrisponde 1024, a 5 corrisponde 335, a −5 corrisponde 3121. Ogni passo cambia il peso di circa il 25%, quindi una differenza di <i>nice</i> produce sempre lo stesso <b>rapporto</b> tra i tempi, qualunque sia il punto di partenza.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-classi"><caption><b>Tabella 7.2</b> Principali politiche di Linux, dalla più urgente</caption>
+<thead><tr><th>Politica</th><th>Criterio</th><th>Impiego</th></tr></thead>
+<tbody>
+<tr><td><code>SCHED_DEADLINE</code></td><td>scadenza reale più vicina</td><td>attività periodiche con garanzie</td></tr>
+<tr><td><code>SCHED_FIFO</code> e <code>SCHED_RR</code>, di pari livello</td><td>priorità fissa; tra pari, senza e con quanto</td><td>real-time</td></tr>
+<tr><td><code>SCHED_OTHER</code></td><td>ripartizione proporzionale</td><td>programmi ordinari</td></tr>
+</tbody></table></div>
+
+<h2 id="priorita"><span class="num">7.5</span> Priorità fisse con prelazione</h2>
+
+<p>Un RTOS ha un obiettivo diverso: non l'equità, ma la garanzia che il lavoro urgente venga eseguito per primo. La politica più diffusa è anche la più semplice.</p>
+
+<div class="riq def" id="def-prio"><p class="testa"><b>Definizione 7.2</b> Priorità fisse con prelazione</p>
+<p>In ogni istante in cui lo scheduler può intervenire, la CPU è assegnata a un task pronto di priorità <b>massima</b>. A parità di priorità si applica una regola secondaria, spesso Round Robin.</p>
+</div>
+
+<p>La starvation qui non è un difetto accidentale, è il comportamento richiesto: un task urgente che non si ferma mai blocca tutti gli altri. La responsabilità passa a chi assegna le priorità.</p>
+
+<p>Attenzione ai versi, che cambiano da sistema a sistema. In MagentaRTOS e in FreeRTOS un numero <b>maggiore</b> indica più urgenza. Per le interruzioni di Cortex-M vale il contrario, come per i valori <i>nice</i> di Unix.</p>
+
+<h3 id="costante"><span class="num">7.5.1</span> Scegliere in tempo costante</h3>
+
+<p>Cercare il massimo in una lista di <math display="inline"><mrow><mi>n</mi></mrow></math> task costa <math display="inline"><mrow><mi>O</mi><mo>(</mo><mi>n</mi><mo>)</mo></mrow></math>, e il tempo dello scheduler dipenderebbe dal carico. Con un numero fisso di priorità si può fare meglio: una coda per priorità e una parola in cui il bit <math display="inline"><mrow><mi>p</mi></mrow></math> vale 1 se la coda <math display="inline"><mrow><mi>p</mi></mrow></math> non è vuota.</p>
+
+<figure id="fig-coda"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 300" role="img" aria-label="La struttura dei pronti in MagentaRTOS. CLZ conta gli zeri iniziali della mappa e fornisce la priorità massima."><defs><marker id="pi32" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph32" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk32" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="0" y="18" text-anchor="start">Mappa: bit 20, 10, 4 e 0</text><text class="tp" x="30" y="44" text-anchor="middle">31</text><rect class="us" x="0" y="52" width="60" height="38" rx="0"/><text class="tb" x="30.0" y="75.5" text-anchor="middle">0</text><text class="tp" x="90" y="44" text-anchor="middle">30</text><rect class="us" x="60" y="52" width="60" height="38" rx="0"/><text class="tb" x="90.0" y="75.5" text-anchor="middle">0</text><text class="tp" x="150" y="44" text-anchor="middle">…</text><rect class="vu" x="120" y="52" width="60" height="38" rx="0"/><text class="tb" x="150.0" y="75.5" text-anchor="middle"></text><text class="tp" x="210" y="44" text-anchor="middle">20</text><rect class="kr" x="180" y="52" width="60" height="38" rx="0"/><text class="tb" x="210.0" y="75.5" text-anchor="middle">1</text><text class="tp" x="270" y="44" text-anchor="middle">…</text><rect class="vu" x="240" y="52" width="60" height="38" rx="0"/><text class="tb" x="270.0" y="75.5" text-anchor="middle"></text><text class="tp" x="330" y="44" text-anchor="middle">10</text><rect class="kr" x="300" y="52" width="60" height="38" rx="0"/><text class="tb" x="330.0" y="75.5" text-anchor="middle">1</text><text class="tp" x="390" y="44" text-anchor="middle">…</text><rect class="vu" x="360" y="52" width="60" height="38" rx="0"/><text class="tb" x="390.0" y="75.5" text-anchor="middle"></text><text class="tp" x="450" y="44" text-anchor="middle">4</text><rect class="kr" x="420" y="52" width="60" height="38" rx="0"/><text class="tb" x="450.0" y="75.5" text-anchor="middle">1</text><text class="tp" x="510" y="44" text-anchor="middle">…</text><rect class="vu" x="480" y="52" width="60" height="38" rx="0"/><text class="tb" x="510.0" y="75.5" text-anchor="middle"></text><text class="tp" x="570" y="44" text-anchor="middle">0</text><rect class="kr" x="540" y="52" width="60" height="38" rx="0"/><text class="tb" x="570.0" y="75.5" text-anchor="middle">1</text><text class="tb" x="630" y="68" text-anchor="start">CLZ = 11</text><text class="t" x="630" y="86" text-anchor="start">31 − 11 = 20</text><path class="l" d="M210 92L210 116" marker-end="url(#pi32)"/><rect class="us" x="160" y="120" width="100" height="34" rx="0"/><text class="tb" x="210.0" y="141.5" text-anchor="middle">H</text><path class="l" d="M330 92L330 116" marker-end="url(#pi32)"/><rect class="us" x="280" y="120" width="100" height="34" rx="0"/><text class="tb" x="330.0" y="141.5" text-anchor="middle">A</text><rect class="us" x="280" y="176" width="100" height="34" rx="0"/><text class="tb" x="330.0" y="197.5" text-anchor="middle">B</text><path class="l" d="M330 155L330 173" marker-end="url(#pi32)"/><rect class="us" x="280" y="232" width="100" height="34" rx="0"/><text class="tb" x="330.0" y="253.5" text-anchor="middle">C</text><path class="l" d="M330 211L330 229" marker-end="url(#pi32)"/><path class="l" d="M450 92L450 116" marker-end="url(#pi32)"/><rect class="us" x="400" y="120" width="100" height="34" rx="0"/><text class="tb" x="450.0" y="141.5" text-anchor="middle">Console</text><path class="l" d="M570 92L570 116" marker-end="url(#pi32)"/><rect class="us" x="520" y="120" width="100" height="34" rx="0"/><text class="tb" x="570.0" y="141.5" text-anchor="middle">Idle</text><path class="lt" d="M278 249H262V137H276" marker-end="url(#pi32)"/><text class="tp" x="250" y="197" text-anchor="end">lista circolare</text><text class="tp" x="630" y="141" text-anchor="start">una coda per priorità</text></svg></div><figcaption><b>Figura 7.3</b> La struttura dei pronti in MagentaRTOS. CLZ conta gli zeri iniziali della mappa e fornisce la priorità massima.</figcaption></figure>
+
+<div class="riq alg" id="alg-o1"><p class="testa"><b>Algoritmo 7.2</b> Scelta in tempo costante</p>
+<pre><code>SCEGLI:
+  1  p ← 31 − CLZ(mappa)              // bit a 1 più significativo
+  2  restituisci testa[p]
+
+INSERISCI(t):
+  3  aggiungi t in fondo alla lista circolare testa[t.p]
+  4  mappa ← mappa OR 2^t.p
+
+RIMUOVI(t):
+  5  scollega t dalla lista
+  6  se la lista è vuota: mappa ← mappa AND NOT 2^t.p</code></pre>
+</div>
+
+<p>L'istruzione <code>CLZ</code> (<i>count leading zeros</i>) è disponibile su Cortex-M33 e molte altre architetture. Liste doppiamente concatenate e circolari rendono costanti anche inserimento e rimozione: non bisogna scorrerle per trovare né la fine né l'elemento precedente.</p>
+
+<p>La correttezza si fonda su un invariante: <b>il bit <math display="inline"><mrow><mi>p</mi></mrow></math> vale 1 se e solo se la coda <math display="inline"><mrow><mi>p</mi></mrow></math> contiene almeno un task</b>. Se inoltre la mappa non è mai zero, la scelta è sempre definita. In MagentaRTOS lo garantisce il task Idle, a priorità 0, che non può bloccarsi: le funzioni di attesa lo rifiutano. Quando nessuno ha lavoro, Idle esegue <code>WFI</code> e il processore riduce i consumi.</p>
+
+<h2 id="magenta"><span class="num">7.6</span> Lo scheduler di MagentaRTOS</h2>
+
+<figure class="codice"><figcaption>Lo scheduler completo <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_kernel.c#L542-L569">os_kernel.c, righe 542–569</a></figcaption><pre tabindex="0"><code><b>void</b> OS_Scheduler(<b>void</b>) {
+    <i>/* Clear fault containment reentry guard on clean scheduler handoff */</i>
+    OS_Port_ResetContainGuard();
+
+    <b>uint32_t</b> now_us = OS_Port_GetTimeUs32();
+    <b>if</b> (currentTCB != <b>NULL</b>) {
+        <b>uint32_t</b> ran_us = now_us - last_switch_us;
+        currentTCB-&gt;cpu_time_us += (<b>uint64_t</b>)ran_us;
+
+        <b>if</b> (currentTCB-&gt;state == OS_TASK_STATE_RUNNING) {
+            currentTCB-&gt;state = OS_TASK_STATE_READY;
+            <i>/* A task preempted by a more urgent one keeps the rest of its turn */</i>
+            <b>if</b> (rr_turn_expired(currentTCB, ran_us) &amp;&amp;
+                ready_heads[currentTCB-&gt;priority] == currentTCB) {
+                ready_heads[currentTCB-&gt;priority] = currentTCB-&gt;ready_next;
+            }
+        } <b>else</b> {
+            currentTCB-&gt;slice_us = <span class="n">0U</span>; <i>/* Blocked, sleeping or ended: next turn is a new one */</i>
+        }
+    }
+    last_switch_us = now_us;
+
+    <i>/* Select highest-priority ready task in 1 ARM Thumb-2 instruction: CLZ */</i>
+    <b>uint32_t</b> highest_prio = <span class="n">31U</span> - (<b>uint32_t</b>)__builtin_clz(ready_bitmap);
+    <b>os_tcb_t</b> *next = ready_heads[highest_prio];
+    next-&gt;state = OS_TASK_STATE_RUNNING;
+    currentTCB = next;
+}</code></pre></figure>
+
+<p>La funzione è eseguita da <code>PendSV</code> e svolge tre compiti: attribuisce al task uscente il tempo trascorso, fa avanzare la coda dei suoi pari se il turno è finito, sceglie il successivo. Non c'è alcun ciclo: il numero di istruzioni ha un limite che non dipende dal numero di task.</p>
+
+<h3 id="quando"><span class="num">7.6.1</span> Quando interviene</h3>
+<ul>
+<li>un'operazione rende pronto un task <b>più urgente</b> di quello corrente;</li>
+<li>il task corrente si blocca, dorme, termina o cede la CPU;</li>
+<li>scade un tick e nella coda corrente c'è almeno un altro task.</li>
+</ul>
+<p>Se un task meno urgente diventa pronto non accade nulla: entra in coda e attende. Evitare un cambio inutile è la prima ottimizzazione di uno scheduler.</p>
+
+<h3 id="turno"><span class="num">7.6.2</span> Un caso di studio: turni disuguali</h3>
+
+<p>Fino a poco tempo fa MagentaRTOS ruotava la coda dei pari in un modo più semplice, e scrivendo questo capitolo si è scoperto che non era equo. La versione originale diceva:</p>
+
+<pre class="libero"><code>if (currentTCB-&gt;state == OS_TASK_STATE_RUNNING) {
+    currentTCB-&gt;state = OS_TASK_STATE_READY;
+    if (ready_heads[p] == currentTCB) {
+        ready_heads[p] = currentTCB-&gt;ready_next;   /* sempre, qualunque sia il motivo */
+    }
+}</code></pre>
+
+<p>Due task A e B hanno la stessa priorità e usano sempre la CPU. Ci si attende che ricevano metà del tempo ciascuno. Un terzo task H, più urgente, si sveglia una volta per millisecondo e lavora 100 µs. L'esperimento esegue su un PC il <b>vero</b> scheduler con un orologio simulato, variando il momento in cui H si sveglia:</p>
+
+<div class="scorri" tabindex="0"><table id="tab-turno"><caption><b>Tabella 7.3</b> Tempo ricevuto da A e B in 10 secondi simulati</caption>
+<thead><tr><th>Risveglio di H</th><th>A, versione originale</th><th>B, versione originale</th><th>A e B, versione attuale</th></tr></thead>
+<tbody>
+<tr><td>dal tick stesso</td><td>50,0%</td><td>50,0%</td><td>50,0%</td></tr>
+<tr><td>100 µs dopo il tick</td><td>88,9%</td><td>11,1%</td><td>50,0%</td></tr>
+<tr><td>300 µs dopo il tick</td><td>66,7%</td><td>33,3%</td><td>50,0%</td></tr>
+<tr><td>500 µs dopo il tick</td><td>44,4%</td><td>55,6%</td><td>50,0%</td></tr>
+<tr><td>700 µs dopo il tick</td><td>22,2%</td><td>77,8%</td><td>50,0%</td></tr>
+</tbody></table></div>
+
+<figure id="fig-turno"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 230" role="img" aria-label="Versione originale: H si sveglia 100 µs dopo il tick. La coda ruota due volte in ogni periodo, sempre negli stessi punti."><defs><marker id="pi33" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph33" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk33" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="20" y="60" text-anchor="start">H</text><line class="lg" x1="60" y1="70" x2="840" y2="70"/><text class="tb" x="20" y="110" text-anchor="start">A</text><line class="lg" x1="60" y1="120" x2="840" y2="120"/><text class="tb" x="20" y="160" text-anchor="start">B</text><line class="lg" x1="60" y1="170" x2="840" y2="170"/><rect class="kr" x="60" y="142" width="38" height="28" rx="0"/><rect class="hw" x="98" y="42" width="38" height="28" rx="0"/><rect class="us" x="136" y="92" width="304" height="28" rx="0"/><text class="tp" x="288.0" y="110.5" text-anchor="middle">A conserva la CPU fino al tick</text><line class="lt" x1="60" y1="30" x2="60" y2="186"/><text class="tp" x="64" y="22" text-anchor="start">tick: ruota, tocca a B</text><text class="tp" x="142" y="60" text-anchor="start">H finisce: B è in fondo, tocca ad A</text><text class="tp" x="104" y="160" text-anchor="start">B interrotto dopo 100 µs</text><rect class="kr" x="440" y="142" width="38" height="28" rx="0"/><rect class="hw" x="478" y="42" width="38" height="28" rx="0"/><rect class="us" x="516" y="92" width="304" height="28" rx="0"/><text class="tp" x="668.0" y="110.5" text-anchor="middle">A conserva la CPU fino al tick</text><line class="lt" x1="440" y1="30" x2="440" y2="186"/><text class="tp" x="444" y="22" text-anchor="start">tick: ruota, tocca a B</text><text class="tp" x="522" y="60" text-anchor="start">H finisce: B è in fondo, tocca ad A</text><text class="tp" x="484" y="160" text-anchor="start">B interrotto dopo 100 µs</text><line class="lt" x1="820" y1="30" x2="820" y2="186"/><text class="tp" x="60" y="206" text-anchor="middle">0 ms</text><text class="tp" x="440" y="206" text-anchor="middle">1 ms</text><text class="tp" x="820" y="206" text-anchor="middle">2 ms</text></svg></div><figcaption><b>Figura 7.4</b> Versione originale: H si sveglia 100 µs dopo il tick. La coda ruota due volte in ogni periodo, sempre negli stessi punti.</figcaption></figure>
+
+<p>Al tick tocca a B. Dopo 100 µs arriva H: B perde la CPU e anche il resto del turno, perché finisce in fondo. Quando H termina riparte A, che la conserva fino al tick successivo. Poi tutto si ripete, in fase. Se H si sveglia proprio con il tick, i due motivi di cambio coincidono, la rotazione è una sola e l'equità ritorna. Il difetto dipendeva quindi dalla <b>fase</b> tra due eventi periodici: una prova con la fase sbagliata non lo rivela.</p>
+
+<p>POSIX prescrive un comportamento diverso: un task <code>SCHED_RR</code> interrotto da uno più urgente resta in testa alla sua coda e, quando riprende, completa la parte restante del quanto. Non basterebbe però ruotare la coda solo all'arrivo del tick: se in quell'istante fosse sempre in esecuzione H, la coda di A e B non ruoterebbe <b>mai</b>. La versione attuale misura perciò il tempo davvero ricevuto da ciascuno:</p>
+
+<figure class="codice"><figcaption>Il turno termina quando il tempo è stato davvero usato <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_kernel.c#L520-L535">os_kernel.c, righe 520–535</a></figcaption><pre tabindex="0"><code><b>static</b> <b>bool</b> rr_turn_expired(<b>os_tcb_t</b> *tcb, <b>uint32_t</b> ran_us) {
+    <b>if</b> (tcb-&gt;slice_us == OS_RR_YIELD || tcb-&gt;ready_next == tcb) {
+        tcb-&gt;slice_us = <span class="n">0U</span>; <i>/* Voluntary yield, or no peer to share with */</i>
+        <b>return</b> <b>true</b>;
+    }
+    <b>if</b> (ran_us &gt; <span class="n">2U</span> * OS_RR_QUANTUM_US) {
+        ran_us = <span class="n">2U</span> * OS_RR_QUANTUM_US;
+    }
+    tcb-&gt;slice_us += ran_us;
+    <b>if</b> (tcb-&gt;slice_us + OS_RR_SLACK_US &lt; OS_RR_QUANTUM_US) {
+        <b>return</b> <b>false</b>;
+    }
+    <b>uint32_t</b> excess = (tcb-&gt;slice_us &gt; OS_RR_QUANTUM_US) ? (tcb-&gt;slice_us - OS_RR_QUANTUM_US) : <span class="n">0U</span>;
+    tcb-&gt;slice_us = (excess &gt; OS_RR_QUANTUM_US) ? OS_RR_QUANTUM_US : excess;
+    <b>return</b> <b>true</b>;
+}</code></pre></figure>
+
+<p>Il tempo che supera il quanto viene addebitato al turno successivo, con un tetto: chi ha ecceduto riceverà meno la volta dopo. La tolleranza di 20 µs evita che un tick misurato come 999 µs conceda un turno doppio. <code>OS_Yield</code> e <code>OS_Delay(0)</code> dichiarano invece concluso il turno, perché il task ha rinunciato di propria volontà.</p>
+
+<p>Il difetto non toccava la garanzia principale: il task più urgente veniva comunque eseguito per primo. Mostra però una regola generale: <b>una proprietà che nessuno ha enunciato, di solito nessuno l'ha verificata</b>. Ora un test del kernel la controlla per sei valori della fase.</p>
+
+<h2 id="multicore"><span class="num">7.7</span> Più processori</h2>
+
+<p>Con più core si aggiungono due decisioni. Una coda unica bilancia il carico da sola, ma tutti i core si contendono lo stesso lock. Una coda per core elimina la contesa e mantiene i dati nella cache del core, ma richiede di <b>spostare</b> i task quando il carico diventa disuguale. Linux usa code separate con bilanciamento periodico, e un core inattivo può prelevare lavoro dagli altri.</p>
+
+<p>MagentaRTOS usa uno solo dei due core dell'RP2350. Le sue sezioni critiche mascherano le interruzioni del core corrente, il che non impedisce all'altro di accedere agli stessi dati. Usare entrambi richiederebbe di sostituire quel meccanismo in tutto il kernel (capitolo 10).</p>
+
+<h2 id="errori"><span class="num">7.8</span> Errori tipici e compromessi</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 7.4</b> Errori frequenti nell'uso delle priorità</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Dare priorità alta alle attività «importanti» anziché a quelle urgenti</td><td>un calcolo lungo blocca le risposte brevi</td><td>decidere in base ai tempi richiesti</td></tr>
+<tr><td>Attendere con un ciclo in un task urgente</td><td>gli altri non vengono mai eseguiti</td><td>bloccarsi su un evento</td></tr>
+<tr><td>Usare le priorità per proteggere dati condivisi</td><td>errori quando cambia una priorità o si aggiunge un core</td><td>usare un mutex</td></tr>
+<tr><td>Assegnare a tutti una priorità diversa</td><td>più cambi di contesto, comportamento difficile da analizzare</td><td>pochi livelli motivati</td></tr>
+<tr><td>Ridurre il quanto per «accelerare»</td><td>più tempo speso nei cambi</td><td>misurare prima il costo di un cambio</td></tr>
+</tbody></table></div>
+
+<h2 id="riepilogo"><span class="num">7.9</span> Riepilogo</h2>
+<ul>
+<li>Completamento, risposta ed equità sono obiettivi in conflitto. Una politica si giudica rispetto a un obiettivo dichiarato.</li>
+<li>SJF è ottimo per il completamento medio, ma richiede di conoscere le durate. MLFQ le deduce dal comportamento.</li>
+<li>Round Robin limita la risposta a circa <math display="inline"><mrow><mo>(</mo><mi>n</mi><mo>−</mo><mn>1</mn><mo>)</mo><mi>q</mi></mrow></math>, ma spesso peggiora il completamento.</li>
+<li>Linux ripartisce la CPU in proporzione ai pesi e usa scadenze virtuali per la latenza.</li>
+<li>Un RTOS esegue sempre il task pronto più urgente. Mappa di bit e <code>CLZ</code> rendono la scelta indipendente dal numero di task.</li>
+<li>Per essere equo, un turno va misurato sul tempo davvero ricevuto, non sul numero di interruzioni.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">7.10</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">7.10.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Tre task: A arriva a 0 e dura 5, B arriva a 1 e dura 3, C arriva a 2 e dura 1. Disegnare lo scheduling con FIFO, SRTF e Round Robin con <math display="inline"><mrow><mi>q</mi><mo>=</mo><mn>2</mn></mrow></math>, e calcolare il completamento medio. Chi arriva nell'istante in cui scade un quanto precede il task interrotto.</li>
+<li>La mappa dei pronti vale <code>0x00010409</code>. Quali priorità hanno task pronti? Quanto vale <code>CLZ</code> e quale priorità viene scelta?</li>
+<li>Con un cambio di contesto di 2 µs, calcolare la frazione di tempo sprecata per quanti di 10 µs, 100 µs, 1 ms e 10 ms.</li>
+</ol>
+<h3 id="es-medio"><span class="num">7.10.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Su un solo core, due programmi con <i>nice</i> 0 e uno con <i>nice</i> 5 usano sempre la CPU. Calcolare la quota di ciascuno. Che cosa cambia se i valori diventano 10, 10 e 15?</li>
+<li>Nella <a href="#teo-sjf">proposizione 7.1</a> si elimini l'ipotesi che tutti i task arrivino insieme. Trovare un controesempio con due task in cui, senza prelazione, conviene lasciare la CPU <b>inattiva</b> per un po'.</li>
+<li>Ricavare in forma chiusa i valori della versione originale nella <a href="#tab-turno">tabella 7.3</a> in funzione del ritardo <math display="inline"><mrow><mi>d</mi></mrow></math>, per <math display="inline"><mrow><mn>0</mn><mo>&lt;</mo><mi>d</mi><mo>&lt;</mo><mn>900</mn></mrow></math> µs. Per quale <math display="inline"><mrow><mi>d</mi></mrow></math> la ripartizione è equa?</li>
+</ol>
+<h3 id="es-alto"><span class="num">7.10.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>In <code>rr_turn_expired</code> si azzeri il contatore a fine turno invece di riportare l'eccedenza. Ripetere l'esperimento della <a href="#tab-turno">tabella 7.3</a> e spiegare il risultato. Perché l'eccedenza riportata ha un tetto?</li>
+<li>Estendere la struttura a 1024 priorità mantenendo il tempo costante. Quante parole servono e quante operazioni <code>CLZ</code>? Generalizzare a <math display="inline"><mrow><msup><mn>32</mn><mi>k</mi></msup></mrow></math> livelli.</li>
+<li><i>Laboratorio.</i> Eseguire <code>docs/libro/src/misure/cap07_turno.c</code> con la versione originale dello scheduler (commit <code>8bc8866</code>), facendo svegliare H ogni 1001 µs invece che una volta per tick. Prevedere il risultato, verificarlo e spiegare perché una piccola differenza di periodo cambia tutto.</li>
+</ol>
+
+<h2 id="letture"><span class="num">7.11</span> Letture consigliate</h2>
+<ul>
+<li>I capitoli di Arpaci-Dusseau su scheduling, MLFQ e ripartizione proporzionale, con simulatori <span class="cita">[<a href="bibliografia.html#ostep">OSTEP</a>]</span>.</li>
+<li>Il rapporto originale su EEVDF, per la dimostrazione dei limiti di errore <span class="cita">[<a href="bibliografia.html#stoica95">Stoica 1995</a>]</span>.</li>
+<li>Il codice di <code>pick_eevdf</code> in Linux, preceduto da un lungo commento che ne riassume la teoria <span class="cita">[<a href="bibliografia.html#linuxfair">Linux fair</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="prec" href="cap06.html">Capitolo precedente: System call e confine tra utente e kernel</a><a class="succ" href="cap08.html">Capitolo successivo: Scheduling real-time</a></nav>
+</main>
+</body>
+</html>

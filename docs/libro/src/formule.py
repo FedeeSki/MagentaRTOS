@@ -6,8 +6,8 @@ SIMB = {"le": "≤", "ge": "≥", "ne": "≠", "cdot": "·", "times": "×", "in"
         "approx": "≈", "forall": "∀", "exists": "∃", "land": "∧", "lor": "∨", "neg": "¬", "subseteq": "⊆", "cup": "∪",
         "cap": "∩", "setminus": "∖", "ldots": "…", "pm": "±", "equiv": "≡", "Rightarrow": "⇒", "iff": "⇔", "emptyset": "∅",
         "lceil": "⌈", "rceil": "⌉", "lfloor": "⌊", "rfloor": "⌋", "{": "{", "}": "}", "%": "%", "mid": "|", "ll": "≪", "gg": "≫"}
-GRECHE = dict(zip("alpha beta gamma delta epsilon eta theta lambda mu pi rho sigma tau phi omega Delta Sigma Omega Phi Pi".split(),
-                  "αβγδεηθλμπρστφωΔΣΩΦΠ"))
+GRECHE = dict(zip("alpha beta gamma delta epsilon eta theta lambda mu pi rho sigma tau phi omega Delta Sigma Omega Phi Pi Theta varphi".split(),
+                  "αβγδεηθλμπρστφωΔΣΩΦΠΘφ"))
 GRANDI = {"sum": "∑", "prod": "∏", "max": "max", "min": "min", "lim": "lim"}
 TOK = re.compile(r"\\[A-Za-z]+|\\[{},; %]|\d+(?:,\d+)?|[A-Za-z]|\S")
 
@@ -50,6 +50,10 @@ class _Lettore:
                 return f'<mo movablelimits="{"false" if self.blocco else "true"}">{GRANDI[n]}</mo>'
             if n in GRECHE:
                 return f"<mi>{GRECHE[n]}</mi>"
+            if n == "bmod":
+                return '<mo lspace=".25em" rspace=".25em">mod</mo>'
+            if n in ("log", "ln"):
+                return f'<mi>{n}</mi><mspace width=".17em"/>'
             if n in SIMB:
                 return f"<mo>{SIMB[n]}</mo>"
             raise ValueError(f"comando sconosciuto {t} in: {self.s}")

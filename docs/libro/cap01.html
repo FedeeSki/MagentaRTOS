@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1. Che cos'è un sistema operativo</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html" aria-current=page><span class="num">1</span>Che cos'è un sistema operativo</a><ol class=sez><li><a href="#problema">1.1 Il problema: due programmi, una macchina</a></li><li><a href="#definizione">1.2 Che cosa fa un sistema operativo</a></li><li><a href="#storia">1.3 Come ci si è arrivati</a></li><li><a href="#strutture">1.4 Come si costruisce un kernel</a></li><li><a href="#realtime">1.5 Quando il tempo fa parte della correttezza</a></li><li><a href="#unix">1.6 L'impostazione di Unix e Linux</a></li><li><a href="#magenta">1.7 L'architettura di MagentaRTOS</a></li><li><a href="#errori">1.8 Errori tipici e compromessi</a></li><li><a href="#riepilogo">1.9 Riepilogo</a></li><li><a href="#esercizi">1.10 Esercizi</a></li><li><a href="#letture">1.11 Letture consigliate</a></li></ol></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li class="futuro"><span class="num">10</span>Corse critiche e sezioni critiche</li><li class="futuro"><span class="num">11</span>Semafori, mutex, monitor, eventi</li><li class="futuro"><span class="num">12</span>Inversione di priorità e deadlock</li><li class="futuro"><span class="num">13</span>Comunicazione tra processi</li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li class="futuro"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</li><li class="futuro"><span class="num">15</span>MMU e MPU</li><li class="futuro"><span class="num">16</span>Capability e modello di sicurezza</li><li class="futuro"><span class="num">17</span>Guasti: contenimento e recupero</li></ol><h2>Parte V. I/O e persistenza</h2><ol><li class="futuro"><span class="num">18</span>Driver, DMA e buffering</li><li class="futuro"><span class="num">19</span>File system</li><li class="futuro"><span class="num">20</span>Rete: dal driver ai socket</li><li class="futuro"><span class="num">21</span>Accesso remoto sicuro</li></ol><h2>Parte VI. Spazio utente</h2><ol><li class="futuro"><span class="num">22</span>Shell, terminali e programmi</li><li class="futuro"><span class="num">23</span>Compilatori e macchine virtuali</li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte I. Fondamenti</p><h1><span>1</span> Che cos'è un sistema operativo</h1><p>Perché tra un programma e la macchina serve un intermediario, quali compiti svolge e in quanti modi si può costruire. E che cosa cambia quando anche il tempo fa parte della correttezza.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi6" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph6" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk6" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><path class="ap2" d="M20 50h70"/><path class="ap3" d="M55 62V112"/><path class="ap2" d="M120 50h70"/><path class="ap3" d="M155 62V112"/><path class="ap2" d="M220 50h70"/><path class="ap3" d="M255 62V112"/><path class="ap2" d="M320 50h70"/><path class="ap3" d="M355 62V112"/><path class="ap2" d="M420 50h70"/><path class="ap3" d="M455 62V112"/><path class="ap2" d="M20 125H490"/><path class="ap3" d="M105 138V188"/><path class="ap3" d="M255 138V188"/><path class="ap3" d="M405 138V188"/><path class="ap2" d="M60 201H450"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>definire un sistema operativo attraverso i suoi due ruoli, astrazione e gestione delle risorse;</li>
+<li>distinguere meccanismi e politiche, e riconoscerli in un sistema esistente;</li>
+<li>confrontare kernel monolitico, microkernel e altre strutture, stimandone i costi;</li>
+<li>definire un sistema real-time e spiegare perché «veloce» non basta;</li>
+<li>descrivere l'architettura di MagentaRTOS, compresi i punti in cui si allontana dal modello.</li>
+</ul>
+<p><b>Prerequisiti:</b> linguaggio C, nozioni elementari di architettura.</p>
+</div>
+
+<h2 id="problema"><span class="num">1.1</span> Il problema: due programmi, una macchina</h2>
+
+<p>Un programma può funzionare senza sistema operativo. Su un microcontrollore basta scrivere nei registri giusti:</p>
+
+<pre class="libero"><code>int main(void) {
+    configura_pin(LED);
+    for (;;) {
+        accendi(LED);  attendi_ms(100);   /* ciclo di attesa: occupa la CPU */
+        spegni(LED);   attendi_ms(100);
+    }
+}</code></pre>
+
+<p>Il programma è semplice perché suppone di essere <b>solo</b>. Si aggiunga ora un secondo programma, scritto da un'altra persona, che riceve dati dalla rete. Sorgono quattro problemi:</p>
+<ol>
+<li><b>Tempo.</b> Mentre il primo attende, il secondo non può lavorare.</li>
+<li><b>Spazio.</b> Entrambi credono di poter usare tutta la memoria. Un errore nell'uno può alterare i dati dell'altro.</li>
+<li><b>Dispositivi.</b> Se tutti e due configurano lo stesso pin o la stessa porta seriale, nessuno ottiene ciò che voleva.</li>
+<li><b>Portabilità.</b> Entrambi contengono indirizzi validi solo per quella scheda.</li>
+</ol>
+<p>Accordarsi in anticipo funziona finché i programmi sono pochi, corretti e scritti dallo stesso gruppo. Un sistema operativo sostituisce l'accordo con un <b>arbitro</b>.</p>
+
+<h2 id="definizione"><span class="num">1.2</span> Che cosa fa un sistema operativo</h2>
+
+<div class="riq def" id="def-so"><p class="testa"><b>Definizione 1.1</b> Sistema operativo</p>
+<p>Un <b>sistema operativo</b> è il software che gestisce le risorse di un calcolatore per conto dei programmi e offre loro astrazioni più semplici e più sicure dell'hardware sottostante.</p>
+</div>
+
+<div class="riq def" id="def-kernel"><p class="testa"><b>Definizione 1.2</b> Kernel</p>
+<p>Il <b>kernel</b> è la parte del sistema operativo che viene eseguita con i privilegi più alti del processore. Tutto il resto, compresi shell, librerie e servizi, può essere un programma ordinario.</p>
+</div>
+
+<figure id="fig-strati"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 330" role="img" aria-label="Posizione del sistema operativo. Il confine importante è quello tra codice non privilegiato e kernel: lo fa rispettare l&#x27;hardware."><defs><marker id="pi1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><rect class="us" x="0" y="20" width="148" height="44" rx="0"/><text class="tb" x="74.0" y="46.5" text-anchor="middle">Shell</text><rect class="us" x="160" y="20" width="148" height="44" rx="0"/><text class="tb" x="234.0" y="46.5" text-anchor="middle">Editor</text><rect class="us" x="320" y="20" width="148" height="44" rx="0"/><text class="tb" x="394.0" y="46.5" text-anchor="middle">Programma A</text><rect class="us" x="480" y="20" width="148" height="44" rx="0"/><text class="tb" x="554.0" y="46.5" text-anchor="middle">Programma B</text><rect class="us" x="0" y="78" width="628" height="40" rx="0"/><text class="tb" x="314.0" y="102.5" text-anchor="middle">Librerie</text><line class="lt" x1="0" y1="146" x2="640" y2="146"/><rect class="kr" x="0" y="174" width="628" height="54" rx="0"/><text class="tb" x="314.0" y="197.0" text-anchor="middle">Kernel</text><text class="tp" x="314.0" y="214.0" text-anchor="middle">CPU, memoria, file, rete, dispositivi</text><rect class="hw" x="0" y="266" width="628" height="44" rx="0"/><text class="tb" x="314.0" y="292.5" text-anchor="middle">Processore, memoria, periferiche</text><path class="l" d="M200 120L200 170" marker-end="url(#pi1)"/><text class="tp" x="210" y="138" text-anchor="start">system call</text><path class="lk" d="M200 230L200 262" marker-end="url(#pk1)"/><text class="tp" x="210" y="251" text-anchor="start">istruzioni privilegiate</text><path class="lh" d="M440 264L440 232" marker-end="url(#ph1)"/><text class="tp" x="450" y="251" text-anchor="start">interruzioni, guasti</text><path class="l" d="M650 20h6V118h-6"/><text class="t" x="663" y="65.0" text-anchor="start">codice non</text><text class="t" x="663" y="82.0" text-anchor="start">privilegiato</text><path class="l" d="M650 174h6V228h-6"/><text class="t" x="663" y="197.0" text-anchor="start">codice</text><text class="t" x="663" y="214.0" text-anchor="start">privilegiato</text><text class="tb" x="660" y="151" text-anchor="start">confine di protezione</text></svg></div><figcaption><b>Figura 1.1</b> Posizione del sistema operativo. Il confine importante è quello tra codice non privilegiato e kernel: lo fa rispettare l'hardware.</figcaption></figure>
+
+<h3 id="macchina-estesa"><span class="num">1.2.1</span> Primo ruolo: la macchina estesa</h3>
+
+<p>L'hardware offre settori di Flash, registri e indirizzi fisici. Un programma ha bisogno di file, messaggi e memoria propria. Il sistema operativo costruisce i secondi con i primi. Una buona astrazione nasconde i dettagli che non contano, ma <b>non</b> quelli che contano. Un file nasconde il settore in cui si trovano i dati; non può nascondere che la scrittura può fallire o richiedere tempo.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-astrazioni"><caption><b>Tabella 1.1</b> Risorsa fisica e astrazione corrispondente</caption>
+<thead><tr><th>Risorsa</th><th>Unix</th><th>MagentaRTOS</th><th>Capitolo</th></tr></thead>
+<tbody>
+<tr><td>CPU</td><td>processo, thread</td><td>task</td><td>4, 7</td></tr>
+<tr><td>Memoria</td><td>spazio di indirizzamento virtuale</td><td>regioni protette, indirizzi fisici</td><td>14, 15</td></tr>
+<tr><td>Disco o Flash</td><td>file e directory</td><td>file e directory, in un solo volume</td><td>19</td></tr>
+<tr><td>Rete</td><td>socket</td><td>socket solo per i servizi privilegiati</td><td>20</td></tr>
+<tr><td>Orologio</td><td>timer, <code>nanosleep</code></td><td><code>OS_Delay</code>, <code>OS_DelayUntil</code></td><td>9</td></tr>
+<tr><td>Collaborazione</td><td>pipe, segnali, memoria condivisa</td><td>code, semafori, mutex, eventi</td><td>11, 13</td></tr>
+</tbody></table></div>
+
+<h3 id="gestore"><span class="num">1.2.2</span> Secondo ruolo: il gestore delle risorse</h3>
+
+<p>Una risorsa si può dividere in due modi:</p>
+<ul>
+<li>nel <b>tempo</b> (<i>time multiplexing</i>): gli utenti la usano a turno. È il caso della CPU;</li>
+<li>nello <b>spazio</b> (<i>space multiplexing</i>): ciascuno ne riceve una parte. È il caso della memoria.</li>
+</ul>
+<p>Dividere non basta: occorre anche <b>proteggere</b>, cioè impedire che un programma usi più di ciò che gli è stato assegnato, per errore o di proposito. Senza protezione l'assegnazione è solo una raccomandazione.</p>
+
+<h3 id="politiche"><span class="num">1.2.3</span> Meccanismi e politiche</h3>
+
+<div class="riq def" id="def-politica"><p class="testa"><b>Definizione 1.3</b> Meccanismo e politica</p>
+<p>Un <b>meccanismo</b> stabilisce <i>come</i> si compie un'operazione. Una <b>politica</b> stabilisce <i>quale</i> operazione compiere e quando.</p>
+</div>
+
+<p>Il cambio di contesto è un meccanismo; scegliere il task a cui cedere la CPU è una politica. Il controllo dei permessi su un file è un meccanismo; l'elenco di chi può leggerlo è una politica. Tenerli separati permette di cambiare una scelta senza riscrivere il codice che la realizza <span class="cita">[<a href="bibliografia.html#ostep">OSTEP</a>]</span>. Il principio tornerà in quasi ogni capitolo.</p>
+
+<h2 id="storia"><span class="num">1.3</span> Come ci si è arrivati</h2>
+
+<h3 id="multiprogrammazione"><span class="num">1.3.1</span> Dalla coda di schede alla multiprogrammazione</h3>
+
+<p>I primi sistemi eseguivano un lavoro alla volta. Durante la lettura di un nastro la CPU, la parte più costosa, restava ferma. La <dfn>multiprogrammazione</dfn> tiene in memoria più programmi e, quando uno attende una periferica, ne esegue un altro.</p>
+
+<figure id="fig-multi"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 330" role="img" aria-label="Lo stesso lavoro senza e con multiprogrammazione. Le attese di un programma diventano tempo utile per l&#x27;altro."><defs><marker id="pi2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="0" y="18" text-anchor="start">Un programma alla volta</text><text class="t" x="0" y="50" text-anchor="start">Programma A</text><rect class="us" x="110" y="32" width="60" height="26" rx="0"/><text class="tp" x="140.0" y="49.5" text-anchor="middle">CPU</text><rect class="vu" x="170" y="32" width="110" height="26" rx="0"/><text class="tp" x="225.0" y="49.5" text-anchor="middle">attesa</text><rect class="us" x="280" y="32" width="60" height="26" rx="0"/><text class="tp" x="310.0" y="49.5" text-anchor="middle">CPU</text><rect class="vu" x="340" y="32" width="110" height="26" rx="0"/><text class="tp" x="395.0" y="49.5" text-anchor="middle">attesa</text><text class="t" x="0" y="84" text-anchor="start">Programma B</text><rect class="us" x="450" y="66" width="60" height="26" rx="0"/><text class="tp" x="480.0" y="83.5" text-anchor="middle">CPU</text><rect class="vu" x="510" y="66" width="110" height="26" rx="0"/><text class="tp" x="565.0" y="83.5" text-anchor="middle">attesa</text><rect class="us" x="620" y="66" width="60" height="26" rx="0"/><text class="tp" x="650.0" y="83.5" text-anchor="middle">CPU</text><rect class="vu" x="680" y="66" width="110" height="26" rx="0"/><text class="tp" x="735.0" y="83.5" text-anchor="middle">attesa</text><text class="t" x="0" y="118" text-anchor="start">CPU</text><rect class="us" x="110" y="100" width="60" height="26" rx="0"/><rect class="us" x="280" y="100" width="60" height="26" rx="0"/><rect class="us" x="450" y="100" width="60" height="26" rx="0"/><rect class="us" x="620" y="100" width="60" height="26" rx="0"/><text class="tp" x="700" y="150" text-anchor="end">occupata per 240 unità su 680</text><text class="tb" x="0" y="186" text-anchor="start">Multiprogrammazione</text><text class="t" x="0" y="218" text-anchor="start">Programma A</text><rect class="us" x="110" y="200" width="60" height="26" rx="0"/><text class="tp" x="140.0" y="217.5" text-anchor="middle">CPU</text><rect class="vu" x="170" y="200" width="110" height="26" rx="0"/><text class="tp" x="225.0" y="217.5" text-anchor="middle">attesa</text><rect class="us" x="280" y="200" width="60" height="26" rx="0"/><text class="tp" x="310.0" y="217.5" text-anchor="middle">CPU</text><rect class="vu" x="340" y="200" width="110" height="26" rx="0"/><text class="tp" x="395.0" y="217.5" text-anchor="middle">attesa</text><text class="t" x="0" y="252" text-anchor="start">Programma B</text><rect class="us" x="170" y="234" width="60" height="26" rx="0"/><text class="tp" x="200.0" y="251.5" text-anchor="middle">CPU</text><rect class="vu" x="230" y="234" width="110" height="26" rx="0"/><text class="tp" x="285.0" y="251.5" text-anchor="middle">attesa</text><rect class="us" x="340" y="234" width="60" height="26" rx="0"/><text class="tp" x="370.0" y="251.5" text-anchor="middle">CPU</text><rect class="vu" x="400" y="234" width="110" height="26" rx="0"/><text class="tp" x="455.0" y="251.5" text-anchor="middle">attesa</text><text class="t" x="0" y="286" text-anchor="start">CPU</text><rect class="us" x="110" y="268" width="60" height="26" rx="0"/><rect class="us" x="170" y="268" width="60" height="26" rx="0"/><rect class="us" x="280" y="268" width="60" height="26" rx="0"/><rect class="us" x="340" y="268" width="60" height="26" rx="0"/><text class="tp" x="520" y="286" text-anchor="start">occupata per 240 unità su 400</text><path class="l" d="M110 310L850 310" marker-end="url(#pi2)"/><text class="tp" x="850" y="328" text-anchor="end">tempo</text></svg></div><figcaption><b>Figura 1.2</b> Lo stesso lavoro senza e con multiprogrammazione. Le attese di un programma diventano tempo utile per l'altro.</figcaption></figure>
+
+<p>Il vantaggio si può stimare. Se ogni programma trascorre in attesa una frazione <math display="inline"><mrow><mi>p</mi></mrow></math> del proprio tempo e le attese sono indipendenti, tutti gli <math display="inline"><mrow><mi>n</mi></mrow></math> programmi attendono insieme con probabilità <math display="inline"><mrow><msup><mi>p</mi><mi>n</mi></msup></mrow></math>. L'utilizzazione della CPU è quindi</p>
+<div class="formula"><math display="block"><mrow><mi>U</mi><mo>(</mo><mi>n</mi><mo>)</mo><mo>=</mo><mn>1</mn><mo>−</mo><msup><mi>p</mi><mi>n</mi></msup></mrow></math></div>
+
+<div class="riq ese" id="ese-multi"><p class="testa"><b>Esempio 1.1</b> Quanti programmi servono</p>
+<p>Con <math display="inline"><mrow><mi>p</mi><mo>=</mo><mn>0,8</mn></mrow></math> un solo programma usa il 20% della CPU. Con due si sale al 36%, con quattro al 59%, con dieci all'89%. Il modello è approssimato, perché i programmi pronti si contendono la CPU e le attese non sono davvero indipendenti, ma mostra bene l'andamento: ogni programma aggiunto rende meno del precedente.</p>
+</div>
+
+<p>La multiprogrammazione rese necessari gli altri meccanismi. Più programmi in memoria richiedono protezione; decidere chi prosegue richiede uno scheduler; riprendere la CPU a chi non la cede richiede un'interruzione del timer. Quest'ultimo passo produsse il <dfn>time-sharing</dfn>, in cui molti utenti dialogano con la stessa macchina.</p>
+
+<h3 id="tappe"><span class="num">1.3.2</span> Alcune tappe</h3>
+
+<div class="scorri" tabindex="0"><table id="tab-storia"><caption><b>Tabella 1.2</b> Sistemi che hanno lasciato un'idea ancora in uso</caption>
+<thead><tr><th>Periodo</th><th>Sistema</th><th>Idea</th></tr></thead>
+<tbody>
+<tr><td>Anni '60</td><td>CTSS, Multics</td><td>time-sharing; anelli di protezione e file system gerarchico in Multics</td></tr>
+<tr><td>1968</td><td>THE</td><td>struttura a strati e semafori</td></tr>
+<tr><td>1969–1974</td><td>Unix</td><td>poche astrazioni componibili: file, processo, pipe</td></tr>
+<tr><td>Anni '80</td><td>Mach</td><td>servizi del sistema fuori dal kernel, comunicazione a messaggi</td></tr>
+<tr><td>1991</td><td>Linux</td><td>kernel Unix-like sviluppato in modo aperto</td></tr>
+<tr><td>Anni '90</td><td>L4</td><td>microkernel minimo con comunicazione veloce</td></tr>
+<tr><td>2009</td><td>seL4</td><td>correttezza del kernel dimostrata formalmente</td></tr>
+</tbody></table></div>
+
+<p>L'articolo del 1974 che presentò Unix alla comunità scientifica insiste sulla semplicità: il kernel occupava 42 KB e trattava file, dispositivi e comunicazione tra processi con la stessa interfaccia <span class="cita">[<a href="bibliografia.html#unix74">Ritchie 1974</a>]</span>. Un microcontrollore odierno ha più memoria di quella macchina. Le idee di allora sono quindi applicabili quasi alla lettera, ed è uno dei motivi per cui un sistema piccolo è un buon laboratorio.</p>
+
+<h2 id="strutture"><span class="num">1.4</span> Come si costruisce un kernel</h2>
+
+<p>Stabiliti i compiti, resta da decidere <b>quali</b> debbano svolgersi con pieni privilegi. È la scelta di progetto con le conseguenze più ampie.</p>
+
+<figure id="fig-strutture"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 330" role="img" aria-label="Tre strutture a confronto. In magenta il codice privilegiato, in grigio quello che non lo è."><defs><marker id="pi3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="125" y="18" text-anchor="middle">Libreria</text><rect class="kr" x="0" y="34" width="250" height="220" rx="0"/><rect class="vu" x="16" y="50" width="218" height="52" rx="0"/><text class="tb" x="125.0" y="80.5" text-anchor="middle">Applicazione</text><text class="t" x="125" y="138" text-anchor="middle">scheduler</text><text class="t" x="125" y="164" text-anchor="middle">driver</text><text class="t" x="125" y="190" text-anchor="middle">rete e file</text><text class="tp" x="125" y="236" text-anchor="middle">tutto nello stesso spazio</text><text class="tb" x="430" y="18" text-anchor="middle">Monolitico</text><rect class="us" x="305" y="34" width="118" height="60" rx="0"/><text class="tb" x="364.0" y="68.5" text-anchor="middle">App A</text><rect class="us" x="437" y="34" width="118" height="60" rx="0"/><text class="tb" x="496.0" y="68.5" text-anchor="middle">App B</text><rect class="kr" x="305" y="134" width="250" height="120" rx="0"/><text class="t" x="430" y="162" text-anchor="middle">scheduler, memoria</text><text class="t" x="430" y="190" text-anchor="middle">file system, rete</text><text class="t" x="430" y="218" text-anchor="middle">driver</text><path class="l" d="M364 96L364 130" marker-end="url(#pi3)"/><path class="l" d="M496 96L496 130" marker-end="url(#pi3)"/><text class="tb" x="735" y="18" text-anchor="middle">Microkernel</text><rect class="us" x="610" y="34" width="78" height="60" rx="0"/><text class="tb" x="649.0" y="68.5" text-anchor="middle">App</text><rect class="us" x="696" y="34" width="78" height="60" rx="0"/><text class="tb" x="735.0" y="68.5" text-anchor="middle">File</text><rect class="us" x="782" y="34" width="78" height="60" rx="0"/><text class="tb" x="821.0" y="68.5" text-anchor="middle">Driver</text><rect class="kr" x="610" y="174" width="250" height="80" rx="0"/><text class="tb" x="735.0" y="210.0" text-anchor="middle">scheduler, memoria,</text><text class="tp" x="735.0" y="227.0" text-anchor="middle">messaggi</text><path class="l" d="M649 96V136H735V98" marker-end="url(#pi3)"/><path class="l" d="M752 96V136H821V98" marker-end="url(#pi3)"/><text class="tp" x="735" y="158" text-anchor="middle">messaggi attraverso il kernel</text><rect class="hw" x="0" y="276" width="860" height="40" rx="0"/><text class="tb" x="430.0" y="300.5" text-anchor="middle">Hardware</text></svg></div><figcaption><b>Figura 1.3</b> Tre strutture a confronto. In magenta il codice privilegiato, in grigio quello che non lo è.</figcaption></figure>
+
+<h3 id="libreria"><span class="num">1.4.1</span> Sistema come libreria</h3>
+<p>Il sistema operativo è un insieme di funzioni collegate all'applicazione. Non esiste confine: ogni parte può leggere e scrivere tutto. Molti RTOS per microcontrollori adottano questa forma, soprattutto quando il processore non offre protezione della memoria. Il costo di una chiamata è minimo, ma un puntatore errato in un punto qualsiasi può fermare l'intero sistema.</p>
+
+<h3 id="monolitico"><span class="num">1.4.2</span> Kernel monolitico</h3>
+<p>Scheduler, memoria, file system, rete e driver sono un solo programma privilegiato, separato dalle applicazioni. È la struttura di Unix e di Linux. I componenti si chiamano tra loro con normali funzioni, quindi il sistema è efficiente. In compenso un errore in un driver ha gli stessi effetti di un errore nello scheduler. Linux può caricare moduli durante l'esecuzione, ma un modulo caricato entra a far parte del kernel: la modularità riguarda lo sviluppo, non l'isolamento.</p>
+
+<h3 id="microkernel"><span class="num">1.4.3</span> Microkernel</h3>
+<p>Nel kernel resta solo ciò che non può stare altrove. Liedtke ne diede un criterio preciso: un concetto è ammesso nel microkernel solo se spostarlo all'esterno, permettendo realizzazioni in concorrenza tra loro, impedirebbe di ottenere le funzionalità richieste al sistema <span class="cita">[<a href="bibliografia.html#liedtke95">Liedtke 1995</a>]</span>. Rimangono in genere tre meccanismi: spazi di memoria, flussi di esecuzione e comunicazione. Driver, file system e rete diventano processi che scambiano messaggi.</p>
+
+<p>Esistono altre soluzioni. L'<dfn>exokernel</dfn> si limita a suddividere l'hardware in modo sicuro e lascia le astrazioni a librerie nello spazio utente <span class="cita">[<a href="bibliografia.html#exokernel">Engler 1995</a>]</span>. Molti sistemi commerciali sono <dfn>ibridi</dfn>: hanno una struttura a servizi, ma ne eseguono una parte con privilegi pieni per ragioni di prestazioni.</p>
+
+<h3 id="costo-struttura"><span class="num">1.4.4</span> Quanto costa il confine</h3>
+
+<p>Si consideri un programma che chiede un dato a un servizio. In un kernel monolitico basta una system call, di costo <math display="inline"><mrow><msub><mi>c</mi><mi>s</mi></msub></mrow></math>. In un microkernel il servizio è un altro processo: occorre passare a esso e tornare, quindi due passaggi completi, ciascuno di costo <math display="inline"><mrow><msub><mi>c</mi><mi>x</mi></msub></mrow></math>. Se il lavoro utile dura <math display="inline"><mrow><mi>w</mi></mrow></math>, il tempo totale è</p>
+<div class="formula"><math display="block"><mrow><msub><mi>T</mi><mrow><mtext>mono</mtext></mrow></msub><mo>=</mo><msub><mi>c</mi><mi>s</mi></msub><mo>+</mo><mi>w</mi><mspace width="2em"/><msub><mi>T</mi><mrow><mtext>micro</mtext></mrow></msub><mo>=</mo><mn>2</mn><msub><mi>c</mi><mi>x</mi></msub><mo>+</mo><mi>w</mi></mrow></math></div>
+
+<div class="riq ese" id="ese-confine"><p class="testa"><b>Esempio 1.2</b> Il confine su MagentaRTOS</p>
+<p>Sulla scheda usata in questo libro una system call minima richiede 116 cicli e una <code>OS_Yield</code>, cioè una system call seguita da un cambio di task, 351 (misure del <a href="cap05.html">capitolo 5</a>). Per un servizio che lavora 100 cicli si ha <math display="inline"><mrow><msub><mi>T</mi><mrow><mtext>mono</mtext></mrow></msub><mo>=</mo><mn>216</mn></mrow></math> e <math display="inline"><mrow><msub><mi>T</mi><mrow><mtext>micro</mtext></mrow></msub><mo>=</mo><mn>802</mn></mrow></math>: quasi quattro volte tanto. Se il servizio ne lavora 10.000, i valori sono 10.116 e 10.702, e la differenza scende al 6%. Il calcolo trascura la copia dei dati, e la misura riguarda task privilegiati: con servizi isolati dalla MPU il passaggio costerebbe di più.</p>
+</div>
+
+<p>Conta quindi il rapporto tra lavoro e attraversamenti, non il solo numero di confini. I primi microkernel erano lenti, ma Liedtke mostrò che la causa era soprattutto la realizzazione, non il principio <span class="cita">[<a href="bibliografia.html#liedtke95">Liedtke 1995</a>]</span>. La conseguenza pratica vale per ogni interfaccia: <b>meglio poche richieste grandi che molte piccole</b>.</p>
+
+<h3 id="tcb"><span class="num">1.4.5</span> La base di fiducia</h3>
+
+<div class="riq def" id="def-tcb"><p class="testa"><b>Definizione 1.4</b> Trusted Computing Base</p>
+<p>La <b>Trusted Computing Base</b> (TCB) è l'insieme dei componenti hardware e software da cui dipende la sicurezza del sistema: se uno di essi è difettoso, le garanzie possono venire meno.</p>
+</div>
+
+<p>Un kernel monolitico pone nella TCB milioni di righe di codice. In prima approssimazione, con una densità di difetti costante, il numero atteso di errori cresce in proporzione alle righe. Ridurre il codice privilegiato non rende corretto quello rimasto, ma lo rende <b>esaminabile</b>. All'estremo opposto, seL4 è composto da circa 10.000 righe di C, un numero abbastanza piccolo da averne permesso la verifica formale <span class="cita">[<a href="bibliografia.html#sel4">Klein 2014</a>]</span>. L'acronimo TCB indica anche il <i>Task Control Block</i> del <a href="cap04.html">capitolo 4</a>; il contesto chiarisce sempre di quale si tratta.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-strutture"><caption><b>Tabella 1.3</b> Confronto tra le strutture</caption>
+<thead><tr><th></th><th>Libreria</th><th>Monolitico</th><th>Microkernel</th></tr></thead>
+<tbody>
+<tr><td>Chiamata a un servizio</td><td>funzione</td><td>system call</td><td>messaggio e cambio di contesto</td></tr>
+<tr><td>Errore in un driver</td><td>può fermare tutto</td><td>può fermare tutto</td><td>resta confinato, se il driver è isolato</td></tr>
+<tr><td>Codice privilegiato</td><td>tutto</td><td>l'intero kernel</td><td>poche migliaia di righe</td></tr>
+<tr><td>Difficoltà principale</td><td>disciplina di chi programma</td><td>dimensione e complessità</td><td>progetto dei protocolli tra servizi</td></tr>
+<tr><td>Esempi</td><td>FreeRTOS senza MPU</td><td>Unix, Linux</td><td>L4, seL4, QNX</td></tr>
+</tbody></table></div>
+
+<h2 id="realtime"><span class="num">1.5</span> Quando il tempo fa parte della correttezza</h2>
+
+<h3 id="def-rt"><span class="num">1.5.1</span> Che cosa significa real-time</h3>
+
+<div class="riq def" id="def-realtime"><p class="testa"><b>Definizione 1.5</b> Sistema real-time</p>
+<p>Un sistema è <b>real-time</b> se la sua correttezza dipende non solo dal valore dei risultati, ma anche dall'istante in cui sono prodotti. L'istante entro cui un risultato è richiesto si chiama <b>deadline</b>.</p>
+</div>
+
+<p>Un airbag che si apre correttamente ma con un secondo di ritardo non è lento: è <b>guasto</b>. La definizione non parla di velocità. Una deadline può essere di un microsecondo o di un'ora: ciò che conta è poterla garantire <span class="cita">[<a href="bibliografia.html#stankovic88">Stankovic 1988</a>]</span>.</p>
+
+<p>Le deadline si classificano in base alle conseguenze di un ritardo:</p>
+<ul>
+<li><b>hard</b>: un solo ritardo può avere conseguenze inaccettabili. Esempio: controllo di un freno;</li>
+<li><b>firm</b>: un risultato in ritardo è inutile, ma non dannoso. Esempio: un fotogramma arrivato dopo la sua visualizzazione;</li>
+<li><b>soft</b>: il valore del risultato diminuisce gradualmente. Esempio: la risposta di un'interfaccia.</li>
+</ul>
+
+<figure id="fig-utilita"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 240" role="img" aria-label="Valore di un risultato in funzione dell&#x27;istante in cui arriva. D è la deadline."><defs><marker id="pi4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="135" y="18" text-anchor="middle">Hard</text><path class="l" d="M30 190L30 34" marker-end="url(#pi4)"/><path class="l" d="M30 140L265 140" marker-end="url(#pi4)"/><path class="lk" d="M30 50H140V186H245"/><line class="lt" x1="140" y1="44" x2="140" y2="196"/><text class="tb" x="140" y="214" text-anchor="middle">D</text><text class="tp" x="265" y="158" text-anchor="end">tempo</text><text class="tp" x="38" y="44" text-anchor="start">valore</text><text class="tp" x="152" y="180" text-anchor="start">danno</text><text class="tb" x="420" y="18" text-anchor="middle">Firm</text><path class="l" d="M315 190L315 34" marker-end="url(#pi4)"/><path class="l" d="M315 140L550 140" marker-end="url(#pi4)"/><path class="lk" d="M315 50H425V140H530"/><line class="lt" x1="425" y1="44" x2="425" y2="196"/><text class="tb" x="425" y="214" text-anchor="middle">D</text><text class="tp" x="550" y="158" text-anchor="end">tempo</text><text class="tp" x="323" y="44" text-anchor="start">valore</text><text class="tp" x="437" y="132" text-anchor="start">nessun valore</text><text class="tb" x="705" y="18" text-anchor="middle">Soft</text><path class="l" d="M600 190L600 34" marker-end="url(#pi4)"/><path class="l" d="M600 140L835 140" marker-end="url(#pi4)"/><path class="lk" d="M600 50H710C740 50 760 130 815 134"/><line class="lt" x1="710" y1="44" x2="710" y2="196"/><text class="tb" x="710" y="214" text-anchor="middle">D</text><text class="tp" x="835" y="158" text-anchor="end">tempo</text><text class="tp" x="608" y="44" text-anchor="start">valore</text><text class="tp" x="758" y="84" text-anchor="start">degrada</text></svg></div><figcaption><b>Figura 1.4</b> Valore di un risultato in funzione dell'istante in cui arriva. D è la deadline.</figcaption></figure>
+
+<h3 id="prevedibilita"><span class="num">1.5.2</span> Prevedibile, non veloce</h3>
+
+<p>Per una garanzia non serve il tempo medio di esecuzione, ma il massimo.</p>
+
+<div class="riq def" id="def-wcet"><p class="testa"><b>Definizione 1.6</b> Worst-Case Execution Time</p>
+<p>Il <b>WCET</b> di un frammento di codice è il massimo tempo di esecuzione su un dato processore, tra tutti gli ingressi e gli stati iniziali possibili, in assenza di interruzioni e prelazioni.</p>
+</div>
+
+<div class="riq ese" id="ese-medio"><p class="testa"><b>Esempio 1.3</b> Il sistema più veloce perde</p>
+<p>Un controllo ha una deadline di 200 µs. Il sistema A risponde di norma in 10 µs, ma una volta su mille ne impiega 900. Il sistema B risponde sempre in 100 µs. La media di A è <math display="inline"><mrow><mn>0,999</mn><mo>·</mo><mn>10</mn><mo>+</mo><mn>0,001</mn><mo>·</mo><mn>900</mn><mo>≈</mo><mn>10,9</mn></mrow></math> µs, nove volte migliore. Con mille cicli di controllo al secondo, però, A manca in media una deadline al secondo e B nessuna. Per questo compito il sistema giusto è B.</p>
+</div>
+
+<p>Ne derivano scelte opposte a quelle di un sistema generale. Una cache riduce il tempo medio e complica la stima del massimo (<a href="cap02.html">capitolo 2</a>). L'allocazione dinamica è comoda e ha tempi variabili (capitolo 14). Un algoritmo <math display="inline"><mrow><mi>O</mi><mo>(</mo><mi>n</mi><mo>)</mo></mrow></math> con <math display="inline"><mrow><mi>n</mi></mrow></math> limitato è accettabile, uno <math display="inline"><mrow><mi>O</mi><mo>(</mo><mn>1</mn><mo>)</mo></mrow></math> in media ma <math display="inline"><mrow><mi>O</mi><mo>(</mo><mi>n</mi><mo>)</mo></mrow></math> nel caso peggiore va trattato come <math display="inline"><mrow><mi>O</mi><mo>(</mo><mi>n</mi><mo>)</mo></mrow></math>.</p>
+
+<h3 id="gpos-rtos"><span class="num">1.5.3</span> GPOS e RTOS</h3>
+
+<p>Un <dfn>GPOS</dfn> (<i>General Purpose Operating System</i>) distribuisce le risorse in modo equo ed efficiente. Un <dfn>RTOS</dfn> (<i>Real-Time Operating System</i>) fornisce tempi massimi noti e lascia al progettista le decisioni di priorità.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-gpos"><caption><b>Tabella 1.4</b> Differenze di impostazione</caption>
+<thead><tr><th></th><th>GPOS</th><th>RTOS</th></tr></thead>
+<tbody>
+<tr><td>Obiettivo</td><td>rendimento medio ed equità</td><td>caso peggiore noto</td></tr>
+<tr><td>Programmi</td><td>sconosciuti, caricati dall'utente</td><td>spesso fissati in fase di progetto</td></tr>
+<tr><td>Scheduling tipico</td><td>equo, con pesi</td><td>a priorità fissa, con prelazione</td></tr>
+<tr><td>Memoria</td><td>virtuale, a pagine</td><td>fisica, spesso statica</td></tr>
+<tr><td>Se il carico è eccessivo</td><td>rallentano tutti</td><td>i task meno importanti cedono per primi</td></tr>
+</tbody></table></div>
+
+<p>La distinzione non è netta. Dalla versione 6.12 Linux comprende l'opzione <code>PREEMPT_RT</code>, che rende prelazionabile quasi tutto il kernel <span class="cita">[<a href="bibliografia.html#linuxrt">Linux RT</a>]</span>. Il sistema resta grande e il caso peggiore si stabilisce soprattutto misurando, ma per molte applicazioni è sufficiente. Un RTOS, viceversa, non rende real-time un'applicazione: offre i mezzi per dimostrarlo (<a href="cap08.html">capitolo 8</a>).</p>
+
+<h2 id="unix"><span class="num">1.6</span> L'impostazione di Unix e Linux</h2>
+
+<p>Unix si fonda su poche idee, che conviene fissare perché ricorreranno come termine di paragone:</p>
+<ul>
+<li>un <b>processo</b> è un programma in esecuzione con il proprio spazio di memoria. Si crea copiandone un altro (<code>fork</code>) e sostituendone il programma (<code>exec</code>);</li>
+<li>quasi ogni risorsa si usa attraverso un <b>descrittore di file</b>, con le stesse operazioni <code>read</code> e <code>write</code>;</li>
+<li>i programmi sono piccoli e si compongono con le <b>pipe</b>;</li>
+<li>la shell è un programma ordinario, sostituibile.</li>
+</ul>
+<p>La terza e la quarta idea dipendono dalle prime due. Il comando seguente funziona perché <code>grep</code> e <code>wc</code> non sanno da dove provengano i loro dati:</p>
+<pre class="libero"><code>cat registro.txt | grep errore | wc -l</code></pre>
+<p>Lo standard POSIX ha fissato queste interfacce in modo indipendente dalla realizzazione. Per questo si parla di sistemi <dfn>Unix-like</dfn>: Linux non contiene codice dello Unix originale, ma ne offre il modello.</p>
+
+<h2 id="magenta"><span class="num">1.7</span> L'architettura di MagentaRTOS</h2>
+
+<h3 id="visione"><span class="num">1.7.1</span> I componenti</h3>
+
+<p>MagentaRTOS è un sistema real-time per il Raspberry Pi Pico 2 W, che monta un microcontrollore RP2350 con 520 KB di SRAM. I task ordinari vengono eseguiti <b>senza privilegi</b> e raggiungono il kernel solo con le 52 system call numerate da 0 a 51.</p>
+
+<figure id="fig-magenta"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 400" role="img" aria-label="Componenti di MagentaRTOS nella configurazione con rete. I task privilegiati sono fuori dal kernel, ma appartengono alla base di fiducia."><defs><marker id="pi5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="0" y="18" text-anchor="start">Task non privilegiati</text><rect class="us" x="0" y="32" width="148" height="60" rx="0"/><text class="tb" x="74.0" y="58.0" text-anchor="middle">Shell</text><text class="tp" x="74.0" y="75.0" text-anchor="middle">USB e SSH</text><rect class="us" x="158" y="32" width="148" height="60" rx="0"/><text class="tb" x="232.0" y="58.0" text-anchor="middle">Editor</text><text class="tp" x="232.0" y="75.0" text-anchor="middle">nel task della shell</text><rect class="us" x="316" y="32" width="148" height="60" rx="0"/><text class="tb" x="390.0" y="58.0" text-anchor="middle">Programmi C</text><text class="tp" x="390.0" y="75.0" text-anchor="middle">macchina virtuale</text><text class="tb" x="500" y="18" text-anchor="start">Task privilegiati</text><rect class="kr" x="500" y="32" width="112" height="60" rx="0"/><text class="tb" x="556.0" y="58.0" text-anchor="middle">SSH</text><text class="tp" x="556.0" y="75.0" text-anchor="middle">server</text><rect class="kr" x="622" y="32" width="112" height="60" rx="0"/><text class="tb" x="678.0" y="58.0" text-anchor="middle">Rete</text><text class="tp" x="678.0" y="75.0" text-anchor="middle">TCP/IP</text><rect class="kr" x="744" y="32" width="112" height="60" rx="0"/><text class="tb" x="800.0" y="58.0" text-anchor="middle">Wi-Fi</text><text class="tp" x="800.0" y="75.0" text-anchor="middle">driver</text><path class="l" d="M230 96L230 148" marker-end="url(#pi5)"/><text class="tp" x="240" y="126" text-anchor="start">SVC: 52 system call</text><path class="l" d="M610 96L610 148" marker-end="url(#pi5)"/><text class="tp" x="620" y="126" text-anchor="start">system call e accesso diretto</text><rect class="kr" x="0" y="152" width="854" height="128" rx="0"/><text class="tb" x="16" y="176" text-anchor="start">Kernel (Handler mode, sempre privilegiato)</text><rect class="vu" x="16" y="196" width="130" height="62" rx="0"/><text class="t" x="81.0" y="231.5" text-anchor="middle">Scheduler</text><rect class="vu" x="154" y="196" width="130" height="62" rx="0"/><text class="t" x="219.0" y="231.5" text-anchor="middle">Comunicazione</text><rect class="vu" x="292" y="196" width="130" height="62" rx="0"/><text class="t" x="357.0" y="231.5" text-anchor="middle">Tempo</text><rect class="vu" x="430" y="196" width="130" height="62" rx="0"/><text class="t" x="495.0" y="231.5" text-anchor="middle">Protezione</text><rect class="vu" x="568" y="196" width="130" height="62" rx="0"/><text class="t" x="633.0" y="231.5" text-anchor="middle">File system</text><rect class="vu" x="706" y="196" width="130" height="62" rx="0"/><text class="t" x="771.0" y="231.5" text-anchor="middle">Console</text><path class="lk" d="M200 284L200 318" marker-end="url(#pk5)"/><path class="lh" d="M660 318L660 284" marker-end="url(#ph5)"/><text class="tp" x="210" y="306" text-anchor="start">registri</text><text class="tp" x="670" y="306" text-anchor="start">eccezioni</text><rect class="hw" x="0" y="322" width="854" height="56" rx="0"/><text class="tb" x="427.0" y="346.0" text-anchor="middle">RP2350</text><text class="tp" x="427.0" y="363.0" text-anchor="middle">Cortex-M33, MPU, 520 KB di SRAM, Flash, periferiche</text></svg></div><figcaption><b>Figura 1.5</b> Componenti di MagentaRTOS nella configurazione con rete. I task privilegiati sono fuori dal kernel, ma appartengono alla base di fiducia.</figcaption></figure>
+
+<p>Un task ha l'aspetto di un programma che possiede la macchina. Questo fa lampeggiare un LED e segnala la propria attività:</p>
+
+<figure class="codice"><figcaption>Un task ordinario <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/tests/main.c#L16-L26">main.c, righe 16–26</a></figcaption><pre tabindex="0"><code><b>void</b> Task_Heart_Func(<b>void</b>) {
+    <b>os_handle_t</b> sys_evt = OS_IpcFind(<span class="n">"sys_evt"</span>);
+    <b>while</b> (<span class="n">1</span>) {
+        (<b>void</b>)OS_GpioSet(BLUE_LED, <span class="n">1U</span>);
+        <b>if</b> (sys_evt &gt; <span class="n">0</span>) (<b>void</b>)OS_EventSet(sys_evt, <span class="n">1UL</span>);
+        OS_Delay(<span class="n">100U</span>);
+        (<b>void</b>)OS_GpioSet(BLUE_LED, <span class="n">0U</span>);
+        <b>if</b> (sys_evt &gt; <span class="n">0</span>) (<b>void</b>)OS_EventClear(sys_evt, <span class="n">1UL</span>);
+        OS_Delay(<span class="n">100U</span>);
+    }
+}</code></pre></figure>
+
+<p>Si confronti con il programma iniziale. <code>OS_Delay</code> non occupa la CPU, ma la cede fino alla scadenza. <code>OS_GpioSet</code> non scrive nel registro del pin: lo chiede al kernel, che prima verifica i permessi.</p>
+
+<figure class="codice"><figcaption>Il controllo nel kernel <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1092-L1100">os_syscall.c, righe 1092–1100</a></figcaption><pre tabindex="0"><code><b>case</b> SYSCALL_GPIO_SET: {
+    <b>uint32_t</b> pin = frame[<span class="n">0</span>];
+    <b>uint32_t</b> val = frame[<span class="n">1</span>];
+    <i>/* Per-task capability + GPIO pin bitmask (never allows CYW43 23/24/25/29 by default) */</i>
+    <b>if</b> (currentTCB == <b>NULL</b> ||
+        (currentTCB-&gt;caps &amp; OS_CAP_GPIO) == <span class="n">0U</span> ||
+        pin &gt;= <span class="n">32U</span> ||
+        ((currentTCB-&gt;allowed_gpio_mask &amp; (<span class="n">1UL</span> &lt;&lt; pin)) == <span class="n">0U</span>)) {
+        frame[<span class="n">0</span>] = (<b>uint32_t</b>)OS_ERR_PERM;</code></pre></figure>
+
+<p>In queste righe sono visibili meccanismo e politica. La politica è contenuta nei campi <code>caps</code> e <code>allowed_gpio_mask</code> del task; il meccanismo si limita a confrontarli con la richiesta. Autorizzare un task a usare un altro pin non richiede di modificare il kernel.</p>
+
+<h3 id="quanto-micro"><span class="num">1.7.2</span> Quanto è micro</h3>
+
+<p>MagentaRTOS segue il modello del microkernel nel nucleo, che comprende scheduling, comunicazione, tempo e protezione. Se ne allontana in due punti, che è corretto dichiarare:</p>
+<ul>
+<li>il <b>file system</b> e le code della console sono serviti all'interno del kernel, attraverso system call;</li>
+<li>il driver Wi-Fi, lo stack di rete e il server SSH sono task separati, ma <b>privilegiati</b>: la MPU non li confina.</li>
+</ul>
+<p>Con il criterio di Liedtke nessuno dei due casi sarebbe giustificato: un file system può funzionare fuori dal kernel. La struttura effettiva è dunque <b>ibrida</b>. La ragione è pratica: un task non privilegiato dispone di poche regioni di memoria, mentre lo stack di rete ne attraversa molte. Il capitolo 15 esamina questo limite.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-righe"><caption><b>Tabella 1.5</b> Dimensione dei componenti, in righe di C e assembly compresi commenti e intestazioni</caption>
+<thead><tr><th>Componente</th><th>Righe</th><th>Esecuzione</th></tr></thead>
+<tbody>
+<tr><td>Nucleo (<code>rtos/</code>)</td><td>8.227</td><td>kernel</td></tr>
+<tr><td>File system (<code>fs/</code>)</td><td>2.287</td><td>kernel</td></tr>
+<tr><td>Rete e SSH (<code>net/</code>), librerie esterne escluse</td><td>5.573</td><td>task privilegiati</td></tr>
+<tr><td>Avvio e servizio SSH (<code>test_net_ssh.c</code>)</td><td>671</td><td>avvio e task privilegiato</td></tr>
+<tr><td>Shell (<code>shell/</code>)</td><td>1.946</td><td>task non privilegiati</td></tr>
+<tr><td>Editor, compilatore e macchina virtuale (<code>user/</code>)</td><td>4.080</td><td>task non privilegiati</td></tr>
+</tbody></table></div>
+
+<p>La base di fiducia comprende le prime quattro righe della tabella, più le librerie di terze parti per rete e crittografia. Contarla con onestà è più utile che sceglierne il nome.</p>
+
+<h3 id="assenze"><span class="num">1.7.3</span> Che cosa manca</h3>
+<p>MagentaRTOS non ha memoria virtuale, processi creati con <code>fork</code>, utenti multipli, pipe o caricamento di codice macchina durante l'esecuzione. Usa un solo core dei due disponibili. I programmi scritti dall'utente sono in un sottoinsieme del C, compilato in un codice intermedio ed eseguito da una macchina virtuale (capitolo 23). In ciascun caso il libro descrive prima la soluzione generale, poi le ragioni dell'assenza.</p>
+
+<h2 id="errori"><span class="num">1.8</span> Errori tipici e compromessi</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-equivoci"><caption><b>Tabella 1.6</b> Equivoci frequenti</caption>
+<thead><tr><th>Affermazione</th><th>Perché è imprecisa</th></tr></thead>
+<tbody>
+<tr><td>«Il sistema operativo è l'interfaccia grafica»</td><td>è un programma utente; molti sistemi non ne hanno alcuna</td></tr>
+<tr><td>«Il kernel è un processo sempre in esecuzione»</td><td>viene eseguito soprattutto in risposta a system call, interruzioni e guasti</td></tr>
+<tr><td>«Real-time significa veloce»</td><td>significa con tempi massimi garantiti</td></tr>
+<tr><td>«Un microkernel è sicuro perché è piccolo»</td><td>lo è solo se i servizi esterni sono davvero isolati e con pochi diritti</td></tr>
+<tr><td>«Con un RTOS le deadline sono rispettate»</td><td>solo se l'analisi del carico lo dimostra</td></tr>
+</tbody></table></div>
+
+<p>Anche l'assenza di un sistema operativo è una scelta legittima. Un dispositivo con una sola attività, nessun codice esterno e un ciclo breve può essere più semplice e più verificabile senza. Il sistema operativo conviene quando le attività sono indipendenti, hanno urgenze diverse o provengono da autori diversi.</p>
+
+<h2 id="riepilogo"><span class="num">1.9</span> Riepilogo</h2>
+<ul>
+<li>Un sistema operativo offre astrazioni e gestisce le risorse; la protezione rende effettiva la gestione.</li>
+<li>I meccanismi dicono come, le politiche dicono che cosa. Separarli rende il sistema modificabile.</li>
+<li>La struttura del kernel stabilisce quanto codice è privilegiato. Il monolitico riduce gli attraversamenti, il microkernel riduce la base di fiducia.</li>
+<li>Un sistema è real-time se la correttezza dipende dal tempo. Conta il caso peggiore, non la media.</li>
+<li>MagentaRTOS ha un nucleo da microkernel e una struttura complessiva ibrida: il file system è nel kernel, la rete in task privilegiati.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">1.10</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">1.10.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Per ciascuna voce indicare se è meccanismo o politica: l'interruzione periodica del timer; la durata del quanto; la tabella dei permessi di un file; la verifica di quei permessi; la scelta del task da terminare quando la memoria è esaurita.</li>
+<li>Classificare come hard, firm o soft: il controllo di stabilità di un drone; la riproduzione di musica in streaming; l'invio di una lettura a un pannello di statistiche; la decodifica di un fotogramma in una videochiamata.</li>
+<li>Con <math display="inline"><mrow><mi>p</mi><mo>=</mo><mn>0,6</mn></mrow></math>, calcolare il numero minimo di programmi in memoria per ottenere un'utilizzazione della CPU di almeno il 90%.</li>
+</ol>
+<h3 id="es-medio"><span class="num">1.10.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Con <math display="inline"><mrow><msub><mi>c</mi><mi>s</mi></msub><mo>=</mo><mn>116</mn></mrow></math> e <math display="inline"><mrow><msub><mi>c</mi><mi>x</mi></msub><mo>=</mo><mn>351</mn></mrow></math> cicli, calcolare la durata minima <math display="inline"><mrow><mi>w</mi></mrow></math> del lavoro affinché il servizio in un microkernel costi al più il 10% in più rispetto al kernel monolitico.</li>
+<li>Un'applicazione legge un file di 64 KB a blocchi di 64 byte, con una system call per blocco. Determinare i cicli spesi nel solo attraversamento del confine, a 116 cicli ciascuno. Come cambia il risultato con blocchi da 512 byte? Quale svantaggio si introduce?</li>
+<li>Un sistema ha un tempo di risposta di 50 µs nel 99,99% dei casi e di 3 ms negli altri. È adatto a un anello di controllo a 1 kHz con deadline pari al periodo? Quante deadline si prevede che vengano mancate in un'ora?</li>
+</ol>
+<h3 id="es-alto"><span class="num">1.10.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Applicare il criterio di Liedtke a: scheduler, gestore dei nomi dei file, gestione delle interruzioni, driver seriale, orologio di sistema. Indicare per ciascuno se <i>deve</i> stare nel kernel e quale parte potrebbe uscirne.</li>
+<li>Progettare lo spostamento del file system di MagentaRTOS in un task non privilegiato. Elencare le regioni di memoria di cui avrebbe bisogno, i messaggi del protocollo e il nuovo costo di una lettura. Quali garanzie si acquistano e quali problemi compaiono se il task si blocca?</li>
+<li><i>Laboratorio.</i> Modificare <code>Task_Heart_Func</code> affinché usi un pin non autorizzato e osservare il valore restituito. Poi tentare di scrivere direttamente nel registro del pin. Descrivere la differenza tra i due rifiuti: chi li produce e quando.</li>
+</ol>
+
+<h2 id="letture"><span class="num">1.11</span> Letture consigliate</h2>
+<ul>
+<li>L'articolo originale su Unix: undici pagine, ancora attuali <span class="cita">[<a href="bibliografia.html#unix74">Ritchie 1974</a>]</span>.</li>
+<li>Il criterio di minimalità e la difesa delle prestazioni dei microkernel <span class="cita">[<a href="bibliografia.html#liedtke95">Liedtke 1995</a>]</span>.</li>
+<li>I primi capitoli di <i>Operating Systems: Three Easy Pieces</i>, per l'idea di virtualizzazione delle risorse <span class="cita">[<a href="bibliografia.html#ostep">OSTEP</a>]</span>.</li>
+<li>Gli equivoci sul significato di real-time, in un articolo del 1988 che li elenca uno per uno <span class="cita">[<a href="bibliografia.html#stankovic88">Stankovic 1988</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="succ" href="cap02.html">Capitolo successivo: Il calcolatore visto dal kernel</a></nav>
+</main>
+</body>
+</html>

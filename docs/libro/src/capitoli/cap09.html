@@ -1,0 +1,253 @@
+<div class="sommario"><p>Un kernel non percepisce il tempo: conta impulsi. Come da un oscillatore imperfetto si ottengono orologi, attese e scadenze, e perché «aspetta 10 ms» è una richiesta meno semplice di quanto sembri.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>distinguere risoluzione, accuratezza, deriva e jitter;</li>
+<li>scrivere attività periodiche che non accumulano ritardo;</li>
+<li>confrontare e leggere correttamente contatori che ripartono da zero;</li>
+<li>scegliere una struttura dati per molti timer;</li>
+<li>spiegare perché esistono orologi monotoni e orologi civili.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:4]] e [[cap:5]]; utile il [[cap:8]].</p>
+</div>
+
+<h2 id="problema">Il problema: due LED che si separano</h2>
+
+<p>Due task fanno lampeggiare un LED ciascuno: accendi, attendi 250 ms, spegni, attendi 250 ms. Uno dei due, ogni quattro giri, stampa anche alcuni messaggi. Partono insieme. Dopo qualche minuto i due LED non sono più sincronizzati. È accaduto durante lo sviluppo di MagentaRTOS.</p>
+
+<p>Nessun timer era difettoso. Ogni attesa comincia quando viene <b>richiesta</b>, quindi il tempo della stampa si aggiunge ai 250 ms. Sono ritardi piccoli, ma si sommano sempre nella stessa direzione.</p>
+
+<p>Lo stesso effetto misurato su un PC con Linux, chiedendo 5000 attese da 1 ms:</p>
+
+<table id="tab-attese">
+<caption>5000 periodi da 1 ms su Linux 7.0, due esecuzioni</caption>
+<thead><tr><th>Tipo di attesa</th><th>Ritardo mediano del risveglio</th><th>Ritardo massimo</th><th>Scarto dopo 5 s</th></tr></thead>
+<tbody>
+<tr><td>relativa: «tra 1 ms»</td><td>67 µs</td><td>194–274 µs</td><td><b>313–316 ms</b></td></tr>
+<tr><td>assoluta: «all'istante $t_0 + k$ ms»</td><td>53–68 µs</td><td>177–3157 µs</td><td><b>0,05 ms</b></td></tr>
+</tbody></table>
+
+<p>I singoli risvegli hanno ritardi simili, dovuti in gran parte a una tolleranza di 50 µs che Linux aggiunge ai timer dei task ordinari per raggruppare i risvegli. In un caso però gli errori si accumulano, nell'altro no. In una delle prove assolute un risveglio è arrivato persino con 3 ms di ritardo, senza conseguenze sullo scarto finale.</p>
+
+<h2 id="orologi">Contare impulsi</h2>
+
+<h3 id="hardware">L'hardware</h3>
+
+<p>Un <dfn>oscillatore</dfn> produce impulsi a frequenza quasi costante e un <dfn>contatore</dfn> li conta. Aggiungendo un <dfn>comparatore</dfn>, che genera un'interruzione quando il contatore raggiunge un valore, si ottiene un timer. Ogni nozione di tempo del sistema deriva da questi tre elementi.</p>
+
+<div class="def" id="def-qualita" data-titolo="Qualità di un orologio">
+<p>La <b>risoluzione</b> è la minima differenza rappresentabile. L'<b>accuratezza</b> è lo scarto rispetto al tempo vero. La <b>deriva</b> è la velocità con cui lo scarto cresce, spesso espressa in parti per milione (ppm). Il <b>jitter</b> è la variabilità della distanza tra eventi che dovrebbero essere regolari.</p>
+</div>
+
+<p>Sono proprietà indipendenti. Un contatore al nanosecondo può sbagliare di un minuto al giorno. Un quarzo con un errore di 30 ppm accumula fino a $30 \cdot 10^{-6} \cdot 86400 = 2{,}6$ secondi al giorno: irrilevante per un LED, inaccettabile per un registro di eventi distribuito.</p>
+
+<table id="tab-sorgenti">
+<caption>Sorgenti di tempo usate da MagentaRTOS sull'RP2350</caption>
+<thead><tr><th>Sorgente</th><th>Ampiezza</th><th>Unità</th><th>Riparte dopo</th><th>Uso</th></tr></thead>
+<tbody>
+<tr><td>SysTick</td><td>24 bit</td><td>ciclo, 6,7 ns</td><td>al massimo 112 ms</td><td>interruzione periodica di 1 ms</td></tr>
+<tr><td>TIMER0</td><td>64 bit</td><td>1 µs</td><td>oltre 500.000 anni</td><td>uso della CPU, misure, verifica del tick</td></tr>
+<tr><td>TIMER0, parola bassa</td><td>32 bit</td><td>1 µs</td><td>71,6 minuti</td><td>intervalli brevi</td></tr>
+<tr><td>CYCCNT</td><td>32 bit</td><td>ciclo, 6,7 ns</td><td>28,6 secondi</td><td>misure di questo libro</td></tr>
+</tbody></table>
+
+<h3 id="lettura">Leggere 64 bit con un bus a 32</h3>
+
+<p>Il contatore di TIMER0 occupa due registri. Leggendoli uno dopo l'altro si rischia un errore enorme. Se la parola bassa passa da <code>0xFFFFFFFF</code> a 0 tra le due letture, si combinano metà di due istanti diversi, con un errore di oltre un'ora. Il kernel rilegge la parola alta e ripete se è cambiata:</p>
+
+{{codice file="Magenta/rtos/port/os_port.h" da="static inline uint64_t OS_Port_GetTimeUs64" a="^}" titolo="Lettura coerente di un contatore a 64 bit"}}
+
+<div class="teo" id="teo-lettura" data-titolo="Coerenza della lettura">
+<p>Se il contatore a 64 bit non riparte da zero durante la sequenza alta, bassa, alta e le due letture della parola alta coincidono, il valore composto è stato assunto dal contatore durante la sequenza.</p>
+</div>
+
+<p><i>Dimostrazione.</i> La parola alta può solo aumentare, quindi non torna mai a un valore precedente. Se le due letture coincidono, la parola alta è rimasta costante per tutta la sequenza, compreso l'istante in cui è stata letta la bassa. I due valori appartengono perciò allo stesso istante. ∎</p>
+
+<p>L'RP2350 offre anche una coppia di registri che «congela» la parola alta quando si legge la bassa. Sarebbe comoda, ma non è sicura se due flussi di esecuzione la usano nello stesso momento: il secondo altererebbe il valore del primo. Il ciclo precedente non modifica nulla, quindi può essere eseguito ovunque.</p>
+
+<h3 id="confronto">Contatori che ripartono</h3>
+
+<p>Un contatore di millisecondi a 32 bit riparte da zero dopo 49,7 giorni. Il confronto spontaneo <code>adesso &gt;= scadenza</code> funziona per sette settimane, poi fallisce. È un errore classico, perché nessuna prova dura tanto.</p>
+
+<div class="teo" id="teo-giro" data-titolo="Confronto con contatori ciclici">
+<p>Siano $x$ e $y$ istanti reali e $a = x \bmod 2^w$, $b = y \bmod 2^w$ i valori letti. Se $|x - y| < 2^{w-1}$, la differenza $a - b$ calcolata a $w$ bit e interpretata con segno vale esattamente $x - y$.</p>
+</div>
+
+<p><i>Dimostrazione.</i> La differenza a $w$ bit è congrua a $x - y$ modulo $2^w$. In complemento a due i valori con segno formano l'intervallo $[-2^{w-1}, 2^{w-1})$, che contiene un solo rappresentante di ogni classe. Per ipotesi $x - y$ appartiene all'intervallo, dunque è quel rappresentante. ∎</p>
+
+<pre class="libero"><code>if ((int32_t)(adesso - scadenza) &gt;= 0)  { /* scaduto: corretto anche al giro */ }</code></pre>
+
+<p>Linux usa questa tecnica nelle macro <code>time_after</code> e <code>time_before</code>. MagentaRTOS sceglie una strada diversa per il tick di sistema: 64 bit di millisecondi non ripartono in alcun tempo utile, e il confronto ordinario è corretto. Il costo è una lettura non più indivisibile su un processore a 32 bit, da proteggere con una sezione critica. Per gli intervalli in microsecondi usa invece sottrazioni a 32 bit, valide se la durata è inferiore a 71 minuti.</p>
+
+<h2 id="tick">Il tick</h2>
+
+<p>Il modo più semplice di gestire il tempo è un'interruzione periodica, il <dfn>tick</dfn>. A ogni tick il kernel incrementa un contatore, risveglia chi ha terminato l'attesa e, se necessario, cambia task.</p>
+
+{{codice file="Magenta/rtos/src/os_time.c" da="^    os_tick_t now = system_ticks \+ 1ULL;" a="^    }" titolo="La parte centrale del tick"}}
+
+<p>La frequenza è un compromesso. Un tick più frequente migliora la risoluzione delle attese ma consuma CPU anche quando non serve. MagentaRTOS usa 1000 Hz; Linux da 100 a 1000 Hz, secondo la configurazione.</p>
+
+<h3 id="attesa">Quanto dura un'attesa di <i>n</i> tick</h3>
+
+<p>Un task chiama <code>OS_Delay(n)</code> in un punto qualsiasi del periodo corrente, quando è già trascorsa una frazione $\varphi$ di tick. Verrà risvegliato dal tick numero $n$ a partire da quel momento, quindi dopo $n - \varphi$ periodi:</p>
+
+$$n - 1 < \text{durata} \le n \quad \text{(in tick, fino al risveglio)}$$
+
+<figure id="fig-attesa" data-fig="attesa">Due chiamate a OS_Delay(2) in punti diversi del periodo. La durata effettiva differisce di quasi un tick.</figure>
+
+<p>In particolare <code>OS_Delay(1)</code> può terminare quasi subito. Se serve un'attesa <b>di almeno</b> $n$ tick, bisogna chiederne $n + 1$. POSIX prescrive il comportamento opposto: <code>nanosleep</code> non termina prima del tempo richiesto, salvo interruzioni da parte di un segnale.</p>
+
+<p>Al risveglio si aggiunge poi il tempo per ottenere la CPU, che dipende dai task più urgenti ([[cap:8]]).</p>
+
+<h2 id="deriva">Attività periodiche senza deriva</h2>
+
+<div class="teo" id="teo-deriva" data-titolo="Accumulo dell'errore">
+<p>Sia $e_k \ge 0$ il ritardo dal termine teorico dell'attesa $k$ alla richiesta dell'attesa successiva. Con attese relative che durano almeno $T$ dall'istante della richiesta, l'attivazione $k$ avviene con uno scarto pari ad almeno $e_1 + \ldots + e_{k-1}$. Con attese assolute lo scarto dipende solo dal ritardo dell'attivazione $k$, purché ogni ciclo termini entro il proprio periodo.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Nel caso relativo ogni attesa parte dal momento della richiesta: se la precedente doveva terminare a $s$, la nuova termina teoricamente a $s + e_k + T$. Iterando, i ritardi si sommano. Nel caso assoluto il termine $k$ è fissato a $t_0 + kT$, un valore che non contiene alcun ritardo precedente. Se la richiesta avviene prima di quell'istante, il risveglio ha soltanto il ritardo proprio. ∎</p>
+
+<p>La proposizione descrive <code>nanosleep</code>. Con <code>OS_Delay</code> l'attesa si conta invece in tick interi: un lavoro che termina entro lo stesso tick <b>non</b> produce deriva, uno che ne attraversa il confine allunga il ciclo di un tick intero. Nel caso dei due LED era la stampa ad attraversarlo, ogni tanto.</p>
+
+<p>L'attesa assoluta di MagentaRTOS è breve:</p>
+
+{{codice file="Magenta/rtos/src/os_time.c" da="os_tick_t target = \*last_wake_tick \+" a="return OS_OK;" titolo="OS_DelayUntil: il termine si calcola dal precedente, non dall'istante attuale"}}
+
+<p>Si noti il caso di ritardo. Se il termine è già passato, la funzione non attende e segnala <code>OS_ERR_OVERRUN</code>, ma aggiorna <b>comunque</b> il riferimento. Il task può così recuperare: esegue subito i cicli arretrati finché non raggiunge il tempo corrente. È la scelta giusta per contare eventi, sbagliata per un controllo fisico, dove una raffica di comandi tardivi può fare danni. In quel caso si legge l'ora attuale e si riparte da lì.</p>
+
+<h2 id="strutture">Molti timer</h2>
+
+<p>Un server di rete può avere centinaia di migliaia di attese aperte, quasi tutte destinate a essere <b>annullate</b>: il timeout di una connessione scade solo se qualcosa va storto. Contano quindi il costo di inserire, annullare e trovare il prossimo a scadere.</p>
+
+<table id="tab-strutture">
+<caption>Strutture per n timer: costo nel caso peggiore, avendo il riferimento all'elemento</caption>
+<thead><tr><th>Struttura</th><th>Inserire</th><th>Annullare</th><th>Prossimo</th><th>Impiego</th></tr></thead>
+<tbody>
+<tr><td>Lista non ordinata</td><td>$O(1)$</td><td>$O(1)$</td><td>$O(n)$</td><td>pochissimi timer</td></tr>
+<tr><td>Lista ordinata</td><td>$O(n)$</td><td>$O(1)$</td><td>$O(1)$</td><td>MagentaRTOS</td></tr>
+<tr><td>Heap binario</td><td>$O(\log n)$</td><td>$O(\log n)$</td><td>$O(1)$</td><td>librerie, server</td></tr>
+<tr><td>Albero bilanciato</td><td>$O(\log n)$</td><td>$O(\log n)$</td><td>$O(1)$, conservando il minimo</td><td>timer precisi di Linux</td></tr>
+<tr><td>Ruota dei timer</td><td>$O(1)$</td><td>$O(1)$</td><td>$O(N)$, scorrendo le $N$ posizioni</td><td>timeout di Linux</td></tr>
+</tbody></table>
+
+<p>MagentaRTOS usa una lista ordinata e doppiamente concatenata, con al massimo un elemento per task. Con una decina di task la scansione all'inserimento è trascurabile, e in cambio il tick controlla di norma <b>un solo</b> elemento. È un buon esempio di struttura asintoticamente peggiore e adatta al caso.</p>
+
+<h3 id="ruota">La ruota dei timer</h3>
+
+<p>Una <dfn>ruota dei timer</dfn> [@varghese87] è un vettore circolare di liste, una per istante. Un timer che scade tra $d$ tick si inserisce nella posizione $(\text{adesso} + d) \bmod N$. A ogni tick si avanza di una posizione e si serve la lista corrispondente. Tutto avviene in tempo costante, ma solo per scadenze inferiori a $N$ tick.</p>
+
+<p>Per scadenze lontane si usano più ruote, come le lancette di un orologio. Con tick a 1000 Hz Linux ne ha 9, da 64 posizioni ciascuna, con granularità crescente [@linuxtimer]. I limiti della tabella sono quelli nominali; nel codice il passaggio al livello successivo avviene poco prima.</p>
+
+<table id="tab-ruota">
+<caption>Primi livelli della ruota di Linux con tick a 1000 Hz</caption>
+<thead><tr><th>Livello</th><th>Granularità</th><th>Scadenze</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>1 ms</td><td>da 0 a 63 ms</td></tr>
+<tr><td>1</td><td>8 ms</td><td>da 64 a 511 ms</td></tr>
+<tr><td>2</td><td>64 ms</td><td>da 512 ms a circa 4 s</td></tr>
+<tr><td>3</td><td>512 ms</td><td>da circa 4 a 32 s</td></tr>
+</tbody></table>
+
+<p>Una soluzione classica sposta i timer lontani nei livelli inferiori man mano che si avvicinano. Linux rinuncia a farlo dal 2016: un timer resta dove è stato inserito e scade con la precisione di quel livello, in ritardo al massimo di circa un ottavo dell'attesa. Per un timeout di 30 secondi, mezzo secondo di ritardo non conta. I timer che richiedono precisione, come quelli di <code>nanosleep</code>, usano una struttura distinta basata su un albero.</p>
+
+<figure id="sim-ruota" data-sim="sim09">Una ruota a due livelli. Inserire timer con attese diverse e far avanzare il tempo. Con sole 8 posizioni il ritardo relativo è molto maggiore che in Linux.</figure>
+
+<h2 id="tickless">Senza tick</h2>
+
+<p>Un tick ogni millisecondo sveglia il processore mille volte al secondo, anche se nessuno ha lavoro. Per un dispositivo a batteria è uno spreco decisivo: il processore non raggiunge mai gli stati di risparmio profondo, che richiedono tempo per entrare e uscire.</p>
+
+<p>Un kernel <dfn>tickless</dfn> programma il timer sulla <b>prossima scadenza reale</b>:</p>
+
+<div class="alg" id="alg-tickless" data-titolo="Inattività senza tick">
+<pre><code>IDLE:
+  1  maschera tutte le interruzioni (PRIMASK)
+  2  se esiste un task pronto oltre a Idle: riabilita ed esci
+  3  d ← prossima scadenza − adesso
+  4  se d è troppo breve per convenire: attendi un'interruzione, riabilita ed esci
+  5  ferma il tick; programma il timer tra d
+  6  attendi un'interruzione            // si risveglia anche a interruzioni mascherate
+  7  misura il tempo trascorso e correggi il contatore
+  8  riavvia il tick; riabilita le interruzioni</code></pre>
+</div>
+
+<p>Il passo 1 evita una corsa critica: un'interruzione tra il controllo e l'attesa potrebbe rendere pronto un task, che resterebbe fermo fino alla scadenza. Su Cortex-M la scelta del registro è decisiva: <code>WFI</code> si risveglia per un'interruzione mascherata con <code>PRIMASK</code>, non per una mascherata con <code>BASEPRI</code>, il registro usato dalle sezioni critiche di MagentaRTOS. Il passo 7 richiede un contatore che funzioni anche durante il risparmio energetico. Linux sospende il tick sui core inattivi nella maggior parte delle configurazioni, e su richiesta anche su core che eseguono un solo task. <b>MagentaRTOS non lo fa</b>: il suo task Idle attende con <code>WFI</code>, ma il tick lo risveglia ogni millisecondo.</p>
+
+<h2 id="civile">Tempo monotono e tempo civile</h2>
+
+<p>Alla domanda «che ore sono?» e alla domanda «quanto tempo è passato?» rispondono orologi diversi.</p>
+
+<table id="tab-posix">
+<caption>Due orologi POSIX</caption>
+<thead><tr><th></th><th><code>CLOCK_REALTIME</code></th><th><code>CLOCK_MONOTONIC</code></th></tr></thead>
+<tbody>
+<tr><td>Origine</td><td>1° gennaio 1970, UTC</td><td>non specificata, in Linux vicina all'avvio</td></tr>
+<tr><td>Può tornare indietro</td><td>sì, se viene corretto</td><td>no</td></tr>
+<tr><td>Uso</td><td>date, registri</td><td>durate, scadenze, periodi</td></tr>
+</tbody></table>
+
+<p>L'orologio civile si sincronizza con altri computer, di solito tramite il protocollo NTP. Le piccole correzioni si applicano <b>variando la velocità</b> dell'orologio, così il tempo non torna indietro; quelle grandi con un salto. Un programma che misura una durata con <code>CLOCK_REALTIME</code> può perciò ottenere un valore negativo.</p>
+
+<p>MagentaRTOS possiede solo un tempo monotono, dall'avvio. Non conosce la data: la scheda non ha un orologio alimentato in modo permanente e il kernel non realizza NTP. Un registro degli eventi può dire «dopo 3 ore dall'avvio», non «alle 14:30».</p>
+
+<h2 id="magenta">Quando il tick si ferma</h2>
+
+<p>Un kernel che conta interruzioni presume di riceverle tutte. Se restano mascherate per più di un periodo, più tick si fondono in uno: l'hardware ricorda che <b>almeno uno</b> è in sospeso, non quanti. L'orologio resta indietro in modo permanente.</p>
+
+<p>In MagentaRTOS accade durante la scrittura della Flash, che dura millisecondi ed esige che nessun codice venga letto da essa. Il rimedio consiste nel possedere una seconda sorgente indipendente. Dopo ogni scrittura il kernel confronta il contatore dei tick con TIMER0, che non si è mai fermato, e recupera la differenza:</p>
+
+{{codice file="Magenta/rtos/src/os_time.c" da="scb_hw->icsr = M33_ICSR_PENDSTCLR_BITS;" a="system_ticks = hw_ms;" titolo="Recupero dei tick perduti"}}
+
+<p>Tre dettagli meritano attenzione. Il tick in sospeso viene cancellato, altrimenti sarebbe contato due volte. La correzione avviene solo in avanti, quindi il tempo resta monotono. Dopo il salto il kernel risveglia <b>tutti</b> i task la cui scadenza è passata, non solo il primo.</p>
+
+<p>Confrontare due orologi serve anche come diagnosi. Se tick e TIMER0 non coincidono dopo minuti di funzionamento, da qualche parte le interruzioni restano mascherate troppo a lungo.</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nella gestione del tempo</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Attese relative in un ciclo periodico</td><td>deriva</td><td>attese assolute</td></tr>
+<tr><td><code>adesso &gt;= scadenza</code> con contatori a 32 bit</td><td>blocco dopo settimane</td><td>differenza con segno, oppure 64 bit</td></tr>
+<tr><td>Leggere due metà di un contatore senza controllo</td><td>errore raro di oltre un'ora</td><td>rileggere la parte alta</td></tr>
+<tr><td>Misurare durate con l'orologio civile</td><td>durate negative o enormi</td><td>orologio monotono</td></tr>
+<tr><td>Considerare <code>OS_Delay(1)</code> un'attesa di 1 ms</td><td>attesa quasi nulla</td><td>chiedere un tick in più</td></tr>
+<tr><td>Attendere con un ciclo di istruzioni</td><td>dipende dal clock e dal compilatore, spreca CPU</td><td>timer hardware</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Il tempo di un kernel è un conteggio. Risoluzione, accuratezza, deriva e jitter vanno valutati separatamente.</li>
+<li>Con attese relative gli errori si sommano; con attese assolute ogni ritardo resta isolato.</li>
+<li>La differenza con segno permette di confrontare contatori ciclici, se gli istanti distano meno di metà del giro.</li>
+<li>La struttura per i timer dipende dal carico: lista ordinata per pochi task, ruota per molti timeout.</li>
+<li>Le durate si misurano con un orologio monotono. Una seconda sorgente indipendente permette di accorgersi dei tick perduti.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Un oscillatore ha un errore di 50 ppm. Quanto può sbagliare in un'ora, in un giorno, in un anno?</li>
+<li>Con contatori a 8 bit, <code>adesso = 5</code> e <code>scadenza = 250</code>. La scadenza è passata? Applicare entrambi i confronti, quello spontaneo e quello con segno.</li>
+<li>Un task chiama <code>OS_Delay(5)</code> 0,3 ms dopo un tick da 1 ms. Dopo quanto viene risvegliato? E chiamandolo 0,9 ms dopo il tick?</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Un ciclo con attesa relativa di 250 tick esegue 0,2 ms di lavoro per giro, con un tick di 1 ms e nessun altro task. Calcolare la durata media di un giro. Cambia qualcosa se il lavoro dura 1,2 ms?</li>
+<li>Nella lettura a 64 bit si elimini il ciclo, leggendo prima la parola bassa e poi l'alta. Quale errore è possibile, e con quale probabilità, se la lettura avviene in un istante casuale e tra le due passano 20 ns?</li>
+<li>Calcolare in quale livello della ruota di Linux finiscono timer da 50 ms, 300 ms e 10 s, e il massimo ritardo dovuto alla granularità.</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Due dispositivi scambiano messaggi e vogliono stimare la differenza tra i propri orologi. A registra $t_1$ all'invio, B registra $t_2$ alla ricezione e $t_3$ alla risposta, A registra $t_4$ all'arrivo. Ricavare la stima dello scarto, dichiarare l'ipotesi necessaria e il massimo errore se l'ipotesi è falsa.</li>
+<li>Progettare il funzionamento tickless per MagentaRTOS. Tenere conto del limite di SysTick, del turno tra task di pari priorità, della misura dell'uso della CPU e delle interruzioni che arrivano durante l'attesa.</li>
+<li><i>Laboratorio.</i> Compilare <code>docs/libro/src/misure/cap09_linux_attese.c</code> e ripetere la prova mentre il computer è sotto carico, poi con <code>chrt -f 50</code>. Rappresentare la distribuzione dei ritardi e spiegare quale parte dipende dal timer e quale dallo scheduler.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>L'articolo di Varghese e Lauck sulle ruote dei timer: un'analisi esemplare di strutture dati guidata dall'uso [@varghese87].</li>
+<li>Il commento iniziale di <code>timer.c</code> in Linux, che motiva la rinuncia alla precisione [@linuxtimer].</li>
+<li>Il capitolo del datasheet dell'RP2350 sui timer, comprese le avvertenze sulla lettura dei registri [@rp2350].</li>
+</ul>

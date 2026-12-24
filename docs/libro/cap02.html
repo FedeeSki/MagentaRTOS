@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>2. Il calcolatore visto dal kernel</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html" aria-current=page><span class="num">2</span>Il calcolatore visto dal kernel</a><ol class=sez><li><a href="#problema">2.1 Il problema: la stessa istruzione, tempi diversi</a></li><li><a href="#processore">2.2 Il processore come macchina a stati</a></li><li><a href="#gerarchia">2.3 La gerarchia di memoria</a></li><li><a href="#mappa">2.4 Un solo spazio di indirizzi</a></li><li><a href="#ordine">2.5 L'ordine degli accessi</a></li><li><a href="#io">2.6 Parlare con i dispositivi</a></li><li><a href="#requisiti">2.7 Che cosa il kernel chiede all'hardware</a></li><li><a href="#unix">2.8 Il calcolatore di un sistema Unix-like</a></li><li><a href="#magenta">2.9 La macchina di MagentaRTOS</a></li><li><a href="#metodo">2.10 Come sono state eseguite le misure</a></li><li><a href="#errori">2.11 Errori tipici e compromessi</a></li><li><a href="#riepilogo">2.12 Riepilogo</a></li><li><a href="#esercizi">2.13 Esercizi</a></li><li><a href="#letture">2.14 Letture consigliate</a></li></ol></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li class="futuro"><span class="num">10</span>Corse critiche e sezioni critiche</li><li class="futuro"><span class="num">11</span>Semafori, mutex, monitor, eventi</li><li class="futuro"><span class="num">12</span>Inversione di priorità e deadlock</li><li class="futuro"><span class="num">13</span>Comunicazione tra processi</li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li class="futuro"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</li><li class="futuro"><span class="num">15</span>MMU e MPU</li><li class="futuro"><span class="num">16</span>Capability e modello di sicurezza</li><li class="futuro"><span class="num">17</span>Guasti: contenimento e recupero</li></ol><h2>Parte V. I/O e persistenza</h2><ol><li class="futuro"><span class="num">18</span>Driver, DMA e buffering</li><li class="futuro"><span class="num">19</span>File system</li><li class="futuro"><span class="num">20</span>Rete: dal driver ai socket</li><li class="futuro"><span class="num">21</span>Accesso remoto sicuro</li></ol><h2>Parte VI. Spazio utente</h2><ol><li class="futuro"><span class="num">22</span>Shell, terminali e programmi</li><li class="futuro"><span class="num">23</span>Compilatori e macchine virtuali</li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte I. Fondamenti</p><h1><span>2</span> Il calcolatore visto dal kernel</h1><p>Il kernel è l'unico programma che vede la macchina senza intermediari. Processore, memoria, bus e periferiche, studiati per ciò che impongono a chi scrive un sistema operativo.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi11" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph11" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk11" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><path class="ap2" d="M0 40H90"/><line class="ap3" x1="110" y1="40" x2="390" y2="40"/><line class="ap1" x1="110" y1="40" x2="390" y2="97"/><line class="ap1" x1="110" y1="40" x2="390" y2="154"/><line class="ap3" x1="110" y1="40" x2="390" y2="211"/><path class="ap2" d="M410 40H510"/><path class="ap2" d="M0 97H90"/><line class="ap1" x1="110" y1="97" x2="390" y2="40"/><line class="ap1" x1="110" y1="97" x2="390" y2="97"/><line class="ap3" x1="110" y1="97" x2="390" y2="154"/><line class="ap1" x1="110" y1="97" x2="390" y2="211"/><path class="ap2" d="M410 97H510"/><path class="ap2" d="M0 154H90"/><line class="ap1" x1="110" y1="154" x2="390" y2="40"/><line class="ap3" x1="110" y1="154" x2="390" y2="97"/><line class="ap1" x1="110" y1="154" x2="390" y2="154"/><line class="ap1" x1="110" y1="154" x2="390" y2="211"/><path class="ap2" d="M410 154H510"/><path class="ap2" d="M0 211H90"/><line class="ap3" x1="110" y1="211" x2="390" y2="40"/><line class="ap1" x1="110" y1="211" x2="390" y2="97"/><line class="ap1" x1="110" y1="211" x2="390" y2="154"/><line class="ap3" x1="110" y1="211" x2="390" y2="211"/><path class="ap2" d="M410 211H510"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>descrivere il processore come macchina a stati e indicare dove si inserisce un'interruzione;</li>
+<li>calcolare il tempo medio di accesso alla memoria e prevedere quando una cache non serve;</li>
+<li>usare correttamente i registri delle periferiche e le barriere di memoria;</li>
+<li>scegliere tra polling, interruzioni e DMA con un calcolo;</li>
+<li>elencare ciò che un kernel richiede all'hardware, e dimostrare perché.</li>
+</ul>
+<p><b>Prerequisiti:</b> <a href="cap01.html">capitolo 1</a>, rappresentazione binaria, puntatori in C.</p>
+</div>
+
+<h2 id="problema"><span class="num">2.1</span> Il problema: la stessa istruzione, tempi diversi</h2>
+
+<p>In C la riga seguente legge una parola di memoria:</p>
+<pre class="libero"><code>uint32_t x = *p;</code></pre>
+<p>Il linguaggio non dice nulla sul suo costo né sui suoi effetti. Sulla scheda di questo libro, la stessa istruzione macchina ha prodotto questi risultati:</p>
+
+<div class="scorri" tabindex="0"><table id="tab-latenze"><caption><b>Tabella 2.1</b> Costo di una lettura di 32 bit a 150 MHz</caption>
+<thead><tr><th>Dove punta <code>p</code></th><th>Cicli</th><th>Tempo</th></tr></thead>
+<tbody>
+<tr><td>SRAM interna</td><td>2</td><td>13 ns</td></tr>
+<tr><td>Flash, dato presente in cache</td><td>2</td><td>13 ns</td></tr>
+<tr><td>Registro GPIO veloce (SIO)</td><td>2</td><td>13 ns</td></tr>
+<tr><td>Registro di una periferica (bus APB)</td><td>4</td><td>27 ns</td></tr>
+<tr><td>Flash, cache esclusa</td><td>98</td><td>653 ns</td></tr>
+<tr><td>Flash, dato assente dalla cache, lettura isolata</td><td>122</td><td>813 ns</td></tr>
+</tbody></table></div>
+
+<p>Tra il primo e l'ultimo valore c'è un fattore 61. Inoltre, se <code>p</code> indica un registro, leggerlo può cancellare un dato ricevuto o confermare un'interruzione. E se <code>p</code> appartiene a un altro task, la lettura potrebbe non avvenire affatto. Un'applicazione può spesso ignorare queste differenze. Il kernel no, perché è lui a costruire l'illusione che non esistano.</p>
+
+<h2 id="processore"><span class="num">2.2</span> Il processore come macchina a stati</h2>
+
+<h3 id="stato"><span class="num">2.2.1</span> Stato e istruzioni</h3>
+
+<p>Per il kernel un processore è uno <b>stato</b> e una regola per passare allo stato successivo. Lo stato comprende:</p>
+<ul>
+<li>i <b>registri generali</b>, che contengono i dati in uso;</li>
+<li>il <b>program counter</b> (PC), l'indirizzo della prossima istruzione;</li>
+<li>il <b>puntatore allo stack</b> (SP);</li>
+<li>i <b>registri di stato e controllo</b>, tra cui il livello di privilegio e la maschera delle interruzioni.</li>
+</ul>
+
+<div class="riq alg" id="alg-ciclo"><p class="testa"><b>Algoritmo 2.1</b> Ciclo del processore, visto dal software</p>
+<pre><code>ripeti per sempre:
+  1  se c'è un'interruzione pendente e non mascherata:
+  2      salva lo stato necessario
+  3      privilegio ← massimo;  PC ← indirizzo del gestore
+  4  istruzione ← memoria[PC]
+  5  se l'istruzione o i suoi accessi sono vietati:
+  6      genera un guasto                 // stessa sequenza dei passi 2 e 3
+  7  altrimenti: esegui e aggiorna lo stato</code></pre>
+</div>
+
+<p>I processori reali sovrappongono, anticipano e riordinano queste fasi, ma si impegnano a far apparire il risultato come se il ciclo fosse questo. I passi 1–3 e 5–6 sono gli unici punti in cui il controllo passa al kernel <b>senza</b> che il programma lo voglia. Tutto il resto del sistema operativo poggia su di essi.</p>
+
+<h3 id="privilegi"><span class="num">2.2.2</span> Privilegi</h3>
+
+<p>Alcune istruzioni non possono essere lasciate a chiunque: mascherare le interruzioni, cambiare la protezione della memoria, modificare il livello di privilegio. Il processore distingue perciò almeno due livelli.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-privilegi"><caption><b>Tabella 2.2</b> Livelli di privilegio in tre architetture</caption>
+<thead><tr><th>Architettura</th><th>Applicazioni</th><th>Kernel</th><th>Altri livelli</th></tr></thead>
+<tbody>
+<tr><td>x86-64</td><td>ring 3</td><td>ring 0</td><td>ring 1 e 2, quasi inutilizzati; modalità per hypervisor</td></tr>
+<tr><td>Arm A-profile (64 bit)</td><td>EL0</td><td>EL1</td><td>EL2 hypervisor, EL3 firmware sicuro</td></tr>
+<tr><td>Arm M-profile</td><td>Thread non privilegiato</td><td>Handler, Thread privilegiato</td><td>stato Secure e Non-secure</td></tr>
+</tbody></table></div>
+
+<h2 id="gerarchia"><span class="num">2.3</span> La gerarchia di memoria</h2>
+
+<h3 id="localita"><span class="num">2.3.1</span> Perché esiste</h3>
+
+<p>Una memoria può essere veloce, capiente o economica, non le tre cose insieme. La soluzione è usarne più d'una e tenere vicino al processore ciò che serve più spesso. Funziona perché i programmi hanno <dfn>località</dfn>:</p>
+<ul>
+<li><b>temporale</b>: un dato usato ora sarà probabilmente riusato presto;</li>
+<li><b>spaziale</b>: dopo un dato si useranno probabilmente quelli vicini.</li>
+</ul>
+
+<figure id="fig-gerarchia"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 330" role="img" aria-label="Ordini di grandezza in un PC e valori misurati sull&#x27;RP2350. Le latenze del PC sono indicative e variano da modello a modello."><defs><marker id="pi7" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph7" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk7" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="0" y="18" text-anchor="start">PC: dal nanosecondo ai microsecondi</text><rect class="hw" x="0" y="34" width="90" height="40" rx="0"/><text class="t" x="102" y="59" text-anchor="start">Registri: &lt; 1 ns</text><rect class="hw" x="0" y="86" width="140" height="40" rx="0"/><text class="t" x="152" y="111" text-anchor="start">Cache L1: ~1 ns</text><rect class="hw" x="0" y="138" width="215" height="40" rx="0"/><text class="tb" x="12" y="163" text-anchor="start">Cache L2, L3</text><text class="t" x="205" y="163" text-anchor="end">~4–40 ns</text><rect class="hw" x="0" y="190" width="300" height="40" rx="0"/><text class="tb" x="12" y="215" text-anchor="start">DRAM</text><text class="t" x="290" y="215" text-anchor="end">~100 ns</text><rect class="hw" x="0" y="242" width="390" height="40" rx="0"/><text class="tb" x="12" y="267" text-anchor="start">SSD</text><text class="t" x="380" y="267" text-anchor="end">~50–100 µs</text><text class="tb" x="460" y="18" text-anchor="start">RP2350: valori misurati</text><rect class="hw" x="460" y="34" width="90" height="40" rx="0"/><text class="t" x="562" y="59" text-anchor="start">Registri: 0 cicli in più</text><rect class="hw" x="460" y="86" width="170" height="40" rx="0"/><text class="tb" x="472" y="111" text-anchor="start">SRAM, 520 KB</text><text class="t" x="642" y="111" text-anchor="start">2 cicli</text><rect class="hw" x="460" y="138" width="260" height="40" rx="0"/><text class="tb" x="472" y="163" text-anchor="start">Cache della Flash, 16 KB</text><text class="t" x="732" y="163" text-anchor="start">2 cicli</text><rect class="hw" x="460" y="190" width="390" height="40" rx="0"/><text class="tb" x="472" y="215" text-anchor="start">Flash, 4 MB</text><text class="t" x="840" y="215" text-anchor="end">122 cicli</text><text class="tp" x="460" y="262" text-anchor="start">SRAM e Flash sono affiancate, non sovrapposte:</text><text class="tp" x="460" y="279" text-anchor="start">la SRAM non è una cache della Flash.</text><text class="tp" x="0" y="318" text-anchor="start">Più in basso: più capienza, più tempo</text></svg></div><figcaption><b>Figura 2.1</b> Ordini di grandezza in un PC e valori misurati sull'RP2350. Le latenze del PC sono indicative e variano da modello a modello.</figcaption></figure>
+
+<h3 id="cache"><span class="num">2.3.2</span> Come funziona una cache</h3>
+
+<p>Una <dfn>cache</dfn> conserva copie di blocchi di memoria, detti <dfn>linee</dfn>. L'indirizzo si divide in tre campi: lo <b>scostamento</b> all'interno della linea, l'<b>insieme</b> in cui la linea può trovarsi e l'<b>etichetta</b>, che la distingue dalle altre dello stesso insieme. In una cache a <math display="inline"><mrow><mi>k</mi></mrow></math> vie ogni insieme contiene <math display="inline"><mrow><mi>k</mi></mrow></math> linee. Se la capacità è <math display="inline"><mrow><mi>S</mi></mrow></math> e la linea è di <math display="inline"><mrow><mi>B</mi></mrow></math> byte, il numero di insiemi è</p>
+<div class="formula"><math display="block"><mrow><mi>N</mi><mo>=</mo><mfrac><mrow><mi>S</mi></mrow><mrow><mi>k</mi><mo>·</mo><mi>B</mi></mrow></mfrac></mrow></math></div>
+
+<figure id="fig-indirizzo"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 230" role="img" aria-label="Scomposizione di un indirizzo nella cache XIP dell&#x27;RP2350: 16 KB, due vie, linee di 8 byte."><defs><marker id="pi8" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph8" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk8" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><rect class="hw" x="60" y="40" width="370" height="46" rx="0"/><text class="tb" x="245.0" y="59.0" text-anchor="middle">etichetta</text><text class="tp" x="245.0" y="76.0" text-anchor="middle">13 bit</text><rect class="hw" x="430" y="40" width="280" height="46" rx="0"/><text class="tb" x="570.0" y="59.0" text-anchor="middle">insieme</text><text class="tp" x="570.0" y="76.0" text-anchor="middle">10 bit</text><rect class="hw" x="710" y="40" width="110" height="46" rx="0"/><text class="tb" x="765.0" y="59.0" text-anchor="middle">scost.</text><text class="tp" x="765.0" y="76.0" text-anchor="middle">3 bit</text><text class="tm" x="64" y="30" text-anchor="start">25</text><text class="tm" x="426" y="30" text-anchor="end">13</text><text class="tm" x="434" y="30" text-anchor="start">12</text><text class="tm" x="706" y="30" text-anchor="end">3</text><text class="tm" x="714" y="30" text-anchor="start">2</text><text class="tm" x="816" y="30" text-anchor="end">0</text><path class="l" d="M245 90L245 140" marker-end="url(#pi8)"/><text class="tp" x="245" y="160" text-anchor="middle">confrontata con le etichette</text><text class="tp" x="245" y="177" text-anchor="middle">delle due vie</text><path class="l" d="M570 90L570 140" marker-end="url(#pi8)"/><text class="tp" x="570" y="160" text-anchor="middle">sceglie uno dei 1024 insiemi</text><path class="l" d="M765 90L765 140" marker-end="url(#pi8)"/><text class="tp" x="765" y="160" text-anchor="middle">sceglie il byte</text><text class="tm" x="60" y="215" text-anchor="start">0x10000124 → etichetta 0, insieme 36, scostamento 4</text></svg></div><figcaption><b>Figura 2.2</b> Scomposizione di un indirizzo nella cache XIP dell'RP2350: 16 KB, due vie, linee di 8 byte.</figcaption></figure>
+
+<div class="riq alg" id="alg-cache"><p class="testa"><b>Algoritmo 2.2</b> Lettura attraverso una cache a k vie</p>
+<pre><code>LEGGI(indirizzo):
+  1  scostamento ← indirizzo mod B
+  2  linea ← indirizzo div B
+  3  insieme ← linea mod N;  etichetta ← linea div N
+  4  per ogni via dell'insieme, in parallelo nell'hardware:
+  5      se valida e con la stessa etichetta: restituisci il dato    // hit
+  6  scegli una via da liberare                                      // miss
+  7  carica la linea dalla memoria inferiore
+  8  restituisci il dato</code></pre>
+</div>
+
+<p>La cache dell'RP2350 ha <math display="inline"><mrow><mn>16384</mn><mo>/</mo><mo>(</mo><mn>2</mn><mo>·</mo><mn>8</mn><mo>)</mo><mo>=</mo><mn>1024</mn></mrow></math> insiemi <span class="cita">[<a href="bibliografia.html#rp2350">RP2350</a>]</span>. Due indirizzi distanti un multiplo di 8 KB cadono quindi nello stesso insieme. Se un programma ne usa tre a rotazione, le due vie non bastano: molti accessi espellono una linea che servirà tra poco, anche se il resto della cache è vuoto. È un <dfn>conflitto</dfn>.</p>
+
+<p>Il passo 6 dell'<a href="#alg-cache">algoritmo 2.2</a> richiede una politica. La più nota è <b>LRU</b> (<i>Least Recently Used</i>), che libera la linea usata meno di recente. La cache dell'RP2350 sceglie invece <b>a caso</b> <span class="cita">[<a href="bibliografia.html#rp2350">RP2350</a>]</span>: serve meno hardware e nessuna sequenza la mette sempre in difficoltà, ma il comportamento diventa meno prevedibile. Nel conflitto appena descritto LRU fallisce ogni volta, la scelta casuale circa due volte su tre.</p>
+
+<figure id="sim-cache"><div class="sim" id="sim-sim02"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim02.js" defer></script><figcaption><b>Figura 2.3</b> Una cache in miniatura: 8 insiemi, due vie, linee di 8 byte. Provare i passi 4, 8 e 64, poi confrontare le due politiche con passo 64 e quattro letture per giro.</figcaption></figure>
+
+<h3 id="amat"><span class="num">2.3.3</span> Il tempo medio di accesso</h3>
+
+<div class="riq def" id="def-amat"><p class="testa"><b>Definizione 2.1</b> Tempo medio di accesso</p>
+<p>Sia <math display="inline"><mrow><mi>h</mi></mrow></math> la frazione di accessi trovati in cache, <math display="inline"><mrow><msub><mi>t</mi><mi>h</mi></msub></mrow></math> il tempo di un hit e <math display="inline"><mrow><msub><mi>t</mi><mi>m</mi></msub></mrow></math> il tempo totale di un miss. Il tempo medio di accesso è <math display="inline"><mrow><mi>T</mi><mo>=</mo><mi>h</mi><mspace width=".17em"/><msub><mi>t</mi><mi>h</mi></msub><mo>+</mo><mo>(</mo><mn>1</mn><mo>−</mo><mi>h</mi><mo>)</mo><mspace width=".17em"/><msub><mi>t</mi><mi>m</mi></msub></mrow></math>.</p>
+</div>
+
+<div class="riq ese" id="ese-passo"><p class="testa"><b>Esempio 2.1</b> Mille letture, due passi</p>
+<p>Un programma legge 1000 parole dalla Flash, a distanza costante l'una dall'altra, più volte di seguito. Con passo di <b>72 byte</b> visita linee che cadono in 1000 insiemi diversi: dal secondo giro in poi sono tutte in cache. Con passo di <b>1024 byte</b> le linee cadono in soli 8 insiemi, che contengono 16 linee in tutto: nessuna sopravvive fino al giro seguente. Le misure sulla scheda danno <b>2</b> e <b>122</b> cicli per lettura. Il numero di dati è lo stesso: cambia solo la loro disposizione.</p>
+</div>
+
+<p>La località spaziale ha un effetto altrettanto visibile. Una matrice di 32 KB in Flash, più grande della cache, è stata sommata per righe, cioè nell'ordine in cui si trova in memoria, e per colonne:</p>
+
+<div class="scorri" tabindex="0"><table id="tab-matrice"><caption><b>Tabella 2.3</b> Somma di 8192 parole (cicli totali, arrotondati alle migliaia)</caption>
+<thead><tr><th>Posizione</th><th>Per righe</th><th>Per colonne</th><th>Rapporto</th></tr></thead>
+<tbody>
+<tr><td>Flash con cache</td><td>253.000</td><td>891.000</td><td>3,5</td></tr>
+<tr><td>SRAM</td><td>41.000</td><td>52.000</td><td>1,3</td></tr>
+</tbody></table></div>
+
+<p>Per righe, ogni linea caricata serve due letture. Per colonne ne serve quasi sempre una sola, perché di solito viene espulsa prima di essere riusata. Il rapporto supera 2 perché anche i miss costano meno quando sono consecutivi: l'interfaccia della Flash può proseguire il trasferimento precedente senza inviare di nuovo l'indirizzo <span class="cita">[<a href="bibliografia.html#rp2350">RP2350</a>]</span>. In SRAM non c'è cache, e la piccola differenza dipende dalle istruzioni prodotte dal compilatore nei due cicli.</p>
+
+<h3 id="cache-rt"><span class="num">2.3.4</span> Cache e tempo reale</h3>
+
+<p>Se il codice di un gestore di interruzione si trova in Flash, la sua durata dipende da ciò che è stato eseguito prima. Una sequenza di 20 istruzioni di 32 bit occupa 10 linee: al primo passaggio può richiedere alcune centinaia di cicli in più che al secondo, e oltre mille se le letture della Flash vengono interrotte e non sono più consecutive. Per un sistema real-time esistono tre rimedi:</p>
+<ol>
+<li>collocare in <b>SRAM</b> il codice con vincoli stretti, dove il tempo non dipende dalla storia;</li>
+<li><b>bloccare</b> alcune linee nella cache, se l'hardware lo permette;</li>
+<li>accettare la variabilità e usare nell'analisi il <b>caso peggiore</b>, cioè tutti miss.</li>
+</ol>
+<p>Il terzo è il più semplice e il più pessimistico. I sistemi reali combinano i primi due per il codice critico con il terzo per tutto il resto.</p>
+
+<h2 id="mappa"><span class="num">2.4</span> Un solo spazio di indirizzi</h2>
+
+<h3 id="mmio"><span class="num">2.4.1</span> I dispositivi come memoria</h3>
+
+<p>Memorie e periferiche condividono lo stesso spazio di indirizzi fisici. Il bus esamina i bit più significativi e inoltra la richiesta al componente giusto. Questa tecnica si chiama <dfn>memory-mapped I/O</dfn> (MMIO): per comandare un dispositivo si scrive a un indirizzo.</p>
+
+<figure id="fig-mappa"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 470" role="img" aria-label="Mappa degli indirizzi dell&#x27;RP2350 e uso della SRAM nella configurazione con rete di MagentaRTOS. Le altezze non sono in scala."><defs><marker id="pi9" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph9" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk9" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="100" y="18" text-anchor="start">Spazio di indirizzi</text><rect class="hw" x="100" y="34" width="250" height="44" rx="0"/><text class="tb" x="225.0" y="52.0" text-anchor="middle">SIO</text><text class="tp" x="225.0" y="69.0" text-anchor="middle">GPIO veloci, un ciclo</text><text class="tm" x="90" y="76" text-anchor="end">0xD0000000</text><rect class="hw" x="100" y="86" width="250" height="44" rx="0"/><text class="tb" x="225.0" y="104.0" text-anchor="middle">Periferiche AHB</text><text class="tp" x="225.0" y="121.0" text-anchor="middle">DMA, USB, PIO</text><text class="tm" x="90" y="128" text-anchor="end">0x50000000</text><rect class="hw" x="100" y="138" width="250" height="44" rx="0"/><text class="tb" x="225.0" y="156.0" text-anchor="middle">Periferiche APB</text><text class="tp" x="225.0" y="173.0" text-anchor="middle">timer, UART, reset, clock</text><text class="tm" x="90" y="180" text-anchor="end">0x40000000</text><rect class="us" x="100" y="190" width="250" height="76" rx="0"/><text class="tb" x="225.0" y="224.0" text-anchor="middle">SRAM</text><text class="tp" x="225.0" y="241.0" text-anchor="middle">520 KB</text><text class="tm" x="90" y="264" text-anchor="end">0x20000000</text><rect class="us" x="100" y="274" width="250" height="60" rx="0"/><text class="tb" x="225.0" y="300.0" text-anchor="middle">Flash (XIP)</text><text class="tp" x="225.0" y="317.0" text-anchor="middle">4 MB: codice, costanti, file</text><text class="tm" x="90" y="332" text-anchor="end">0x10000000</text><rect class="hw" x="100" y="342" width="250" height="44" rx="0"/><text class="tb" x="225.0" y="360.0" text-anchor="middle">ROM di avvio</text><text class="tp" x="225.0" y="377.0" text-anchor="middle">32 KB</text><text class="tm" x="90" y="384" text-anchor="end">0x00000000</text><rect class="vu" x="100" y="394" width="250" height="34" rx="0"/><text class="tp" x="225.0" y="415.5" text-anchor="middle">Registri del core: 0xE0000000</text><text class="tb" x="530" y="18" text-anchor="start">Uso della SRAM</text><rect class="kr" x="530" y="60" width="320" height="36" rx="0"/><text class="tb" x="690.0" y="74.0" text-anchor="middle">Stack del kernel</text><text class="tp" x="690.0" y="91.0" text-anchor="middle">2 KB</text><rect class="vu" x="530" y="96" width="320" height="60" rx="0"/><text class="tb" x="690.0" y="122.0" text-anchor="middle">Non assegnata</text><text class="tp" x="690.0" y="139.0" text-anchor="middle">circa 258 KB</text><rect class="us" x="530" y="156" width="320" height="44" rx="0"/><text class="tb" x="690.0" y="174.0" text-anchor="middle">Domini utente (MPU)</text><text class="tp" x="690.0" y="191.0" text-anchor="middle">28 KB</text><rect class="kr" x="530" y="200" width="320" height="96" rx="0"/><text class="tb" x="690.0" y="244.0" text-anchor="middle">Dati del kernel, dei task e della rete</text><text class="tp" x="690.0" y="261.0" text-anchor="middle">circa 232 KB</text><rect class="hw" x="530" y="296" width="320" height="36" rx="0"/><text class="tb" x="690.0" y="310.0" text-anchor="middle">Tabella dei vettori</text><text class="tp" x="690.0" y="327.0" text-anchor="middle">272 byte</text><line class="lt" x1="350" y1="190" x2="530" y2="60"/><line class="lt" x1="350" y1="266" x2="530" y2="332"/><text class="tm" x="530" y="52" text-anchor="start">0x20082000</text><text class="tm" x="530" y="350" text-anchor="start">0x20000000</text></svg></div><figcaption><b>Figura 2.4</b> Mappa degli indirizzi dell'RP2350 e uso della SRAM nella configurazione con rete di MagentaRTOS. Le altezze non sono in scala.</figcaption></figure>
+
+<p>L'uniformità ha una conseguenza importante: chi può scrivere a un indirizzo qualsiasi può anche comandare qualsiasi dispositivo, compreso quello che riavvia il sistema. <b>Proteggere la memoria significa proteggere anche l'I/O.</b></p>
+
+<h3 id="volatile"><span class="num">2.4.2</span> Un registro non è una variabile</h3>
+
+<p>Una variabile conserva l'ultimo valore scritto e leggerla non ha effetti. Per un registro non vale nessuna delle due proprietà. Il compilatore non lo sa. In questo ciclo può leggere il registro una sola volta e riusare il valore per sempre:</p>
+<pre class="libero"><code>uint32_t *stato = (uint32_t *)0x40070018;
+while ((*stato &amp; PRONTO) == 0) { }        /* può diventare un ciclo infinito */</code></pre>
+<p>Il qualificatore <code>volatile</code> impone che ogni accesso scritto nel programma avvenga davvero, e nell'ordine in cui compare rispetto agli altri accessi <code>volatile</code>. <b>Non</b> rende l'accesso indivisibile, e <b>non</b> ordina gli accessi dal punto di vista dell'hardware. Sono due problemi distinti, trattati qui di seguito.</p>
+
+<h3 id="rmw"><span class="num">2.4.3</span> Modificare un solo bit</h3>
+
+<p>L'istruzione C <code>*reg |= BIT</code> si traduce in tre operazioni: lettura, modifica, scrittura. Se tra la prima e l'ultima un'interruzione modifica un altro bit dello stesso registro, quella modifica viene persa. L'RP2350 offre una soluzione nell'hardware. La maggior parte dei registri compare a quattro indirizzi: quello normale e tre <i>alias</i>, a distanza <code>0x1000</code>, <code>0x2000</code> e <code>0x3000</code>, che eseguono in un'unica scrittura XOR, impostazione e azzeramento dei bit indicati <span class="cita">[<a href="bibliografia.html#rp2350">RP2350</a>]</span>. Quando manca un simile aiuto servono le tecniche del capitolo 10.</p>
+
+<h2 id="ordine"><span class="num">2.5</span> L'ordine degli accessi</h2>
+
+<h3 id="riordino"><span class="num">2.5.1</span> Chi riordina</h3>
+
+<p>Un core che scrive il dato <i>A</i> e poi il dato <i>B</i> non garantisce, in generale, che altri li vedano comparire in quest'ordine. Possono intervenire:</p>
+<ul>
+<li>il <b>compilatore</b>, che sposta istruzioni prive di dipendenze visibili;</li>
+<li>il <b>processore</b>, che può completare gli accessi in un ordine diverso;</li>
+<li>i <b>buffer di scrittura</b>, in cui un dato attende mentre il programma prosegue.</li>
+</ul>
+<p>All'interno di un singolo flusso di esecuzione non si nota nulla, perché le dipendenze sono rispettate. Il problema emerge quando qualcun altro osserva la memoria: un secondo core, un controller DMA, una periferica.</p>
+
+<div class="riq ese" id="ese-messaggio"><p class="testa"><b>Esempio 2.2</b> Consegnare un messaggio</p>
+<p>Un produttore prepara un dato e poi alza un indicatore. Un consumatore, su un altro core, attende l'indicatore e legge il dato.</p>
+<pre><code>PRODUTTORE                      CONSUMATORE
+dato = 42;                      while (pronto == 0) { }
+BARRIERA                        BARRIERA
+pronto = 1;                     usa(dato);</code></pre>
+<p>Senza la prima barriera, <code>pronto</code> può diventare visibile prima di <code>dato</code>. Senza la seconda, il consumatore può aver letto <code>dato</code> in anticipo. In entrambi i casi usa un valore vecchio. Servono <b>tutte e due</b>.</p>
+</div>
+
+<h3 id="barriere"><span class="num">2.5.2</span> Barriere</h3>
+
+<div class="scorri" tabindex="0"><table id="tab-barriere"><caption><b>Tabella 2.4</b> Le tre barriere dell'architettura Arm</caption>
+<thead><tr><th>Istruzione</th><th>Garanzia</th><th>Uso tipico</th></tr></thead>
+<tbody>
+<tr><td><code>DMB</code></td><td>gli accessi precedenti sono osservati prima dei successivi</td><td>messaggi tra core o con il DMA</td></tr>
+<tr><td><code>DSB</code></td><td>nessuna istruzione successiva procede finché gli accessi precedenti non sono completati</td><td>prima di <code>WFI</code> o dopo aver modificato registri di sistema</td></tr>
+<tr><td><code>ISB</code></td><td>le istruzioni successive sono prelevate di nuovo, nel nuovo contesto</td><td>dopo aver modificato MPU o <code>CONTROL</code></td></tr>
+</tbody></table></div>
+
+<p>MagentaRTOS usa la coppia <code>DSB</code> e <code>ISB</code> quando riconfigura la MPU <span class="cita">[<a href="bibliografia.html#armv8m">Arm DDI 0553</a>]</span>. <code>DSB</code> attende che la scrittura nel registro sia completata; <code>ISB</code> scarta le istruzioni già prelevate, che altrimenti potrebbero procedere con le regole vecchie:</p>
+
+<figure class="codice"><figcaption>Una barriera dopo la modifica dei registri di sistema <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_mpu.c#L183-L185">os_mpu.c, righe 183–185</a></figcaption><pre tabindex="0"><code><i>/* 1. Disable MPU before reconfiguring */</i>
+mpu_hw-&gt;ctrl = <span class="n">0U</span>;
+__asm <b>volatile</b> (<span class="n">"dsb\n\tisb\n"</span> ::: <span class="n">"memory"</span>);</code></pre></figure>
+
+<p>L'ordinamento è il primo problema della concorrenza, l'<b>indivisibilità</b> il secondo. Anche con gli accessi in ordine, incrementare un contatore condiviso da due flussi può perdere un incremento. I processori offrono per questo istruzioni apposite, come <code>LDREX</code> e <code>STREX</code>: ne tratta il capitolo 10.</p>
+
+<h2 id="io"><span class="num">2.6</span> Parlare con i dispositivi</h2>
+
+<p>Un dispositivo è quasi sempre molto più lento del processore. Esistono tre modi di attenderlo.</p>
+
+<figure id="fig-io"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 330" role="img" aria-label="Tre modi di ricevere quattro byte. In grigio il lavoro utile, in magenta il tempo della CPU speso per il dispositivo."><defs><marker id="pi10" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph10" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk10" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="t" x="0" y="26" text-anchor="start">Dati in arrivo</text><path class="lh" d="M220 10L220 40" marker-end="url(#ph10)"/><path class="lh" d="M380 10L380 40" marker-end="url(#ph10)"/><path class="lh" d="M540 10L540 40" marker-end="url(#ph10)"/><path class="lh" d="M700 10L700 40" marker-end="url(#ph10)"/><text class="tb" x="0" y="78" text-anchor="start">Polling</text><rect class="kr" x="110" y="58" width="610" height="32" rx="0"/><text class="tp" x="415.0" y="78.5" text-anchor="middle">interroga di continuo</text><rect class="us" x="720" y="58" width="130" height="32" rx="0"/><text class="tp" x="785.0" y="78.5" text-anchor="middle">lavoro utile</text><text class="tb" x="0" y="148" text-anchor="start">Interruzioni</text><rect class="us" x="110" y="128" width="110" height="32" rx="0"/><text class="tp" x="165.0" y="148.5" text-anchor="middle">lavoro</text><rect class="kr" x="220" y="128" width="26" height="32" rx="0"/><rect class="us" x="246" y="128" width="134" height="32" rx="0"/><text class="tp" x="313.0" y="148.5" text-anchor="middle">lavoro</text><rect class="kr" x="380" y="128" width="26" height="32" rx="0"/><rect class="us" x="406" y="128" width="134" height="32" rx="0"/><text class="tp" x="473.0" y="148.5" text-anchor="middle">lavoro</text><rect class="kr" x="540" y="128" width="26" height="32" rx="0"/><rect class="us" x="566" y="128" width="134" height="32" rx="0"/><text class="tp" x="633.0" y="148.5" text-anchor="middle">lavoro</text><rect class="kr" x="700" y="128" width="26" height="32" rx="0"/><rect class="us" x="726" y="128" width="124" height="32" rx="0"/><text class="tp" x="788.0" y="148.5" text-anchor="middle">lavoro</text><text class="tb" x="0" y="218" text-anchor="start">DMA</text><rect class="kr" x="110" y="198" width="34" height="32" rx="0"/><rect class="us" x="144" y="198" width="556" height="32" rx="0"/><text class="tp" x="422.0" y="218.5" text-anchor="middle">lavoro utile</text><rect class="kr" x="700" y="198" width="26" height="32" rx="0"/><rect class="us" x="726" y="198" width="124" height="32" rx="0"/><text class="tp" x="788.0" y="218.5" text-anchor="middle">lavoro</text><text class="t" x="0" y="258" text-anchor="start">Controller</text><rect class="hw" x="208" y="240" width="24" height="26" rx="0"/><rect class="hw" x="368" y="240" width="24" height="26" rx="0"/><rect class="hw" x="528" y="240" width="24" height="26" rx="0"/><rect class="hw" x="688" y="240" width="24" height="26" rx="0"/><text class="tp" x="110" y="290" text-anchor="start">prepara il trasferimento</text><text class="tp" x="713" y="290" text-anchor="middle">blocco completo</text><path class="l" d="M110 306L850 306" marker-end="url(#pi10)"/><text class="tp" x="850" y="325" text-anchor="end">tempo</text></svg></div><figcaption><b>Figura 2.5</b> Tre modi di ricevere quattro byte. In grigio il lavoro utile, in magenta il tempo della CPU speso per il dispositivo.</figcaption></figure>
+
+<ul>
+<li><b>Polling</b>: la CPU interroga il dispositivo finché non è pronto. È semplice e ha la latenza più bassa, ma consuma tempo anche quando non succede nulla.</li>
+<li><b>Interruzioni</b>: il dispositivo avvisa la CPU. Il costo si paga solo quando serve, ma ogni evento ha un prezzo fisso per ingresso e uscita.</li>
+<li><b>DMA</b> (<i>Direct Memory Access</i>): un controller separato copia i dati e avvisa alla fine del blocco. Il costo fisso si divide su molti dati.</li>
+</ul>
+
+<h3 id="scelta-io"><span class="num">2.6.1</span> Una scelta che si calcola</h3>
+
+<p>Sia <math display="inline"><mrow><mi>λ</mi></mrow></math> la frequenza degli eventi, <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub></mrow></math> il costo di un'interruzione, <math display="inline"><mrow><mi>f</mi></mrow></math> la frequenza di interrogazione, <math display="inline"><mrow><msub><mi>c</mi><mi>p</mi></msub></mrow></math> il costo di una interrogazione, <math display="inline"><mrow><mi>n</mi></mrow></math> i dati per blocco e <math display="inline"><mrow><msub><mi>c</mi><mi>d</mi></msub></mrow></math> il costo di preparazione di un trasferimento DMA. Le frazioni di CPU occupate sono</p>
+<div class="formula"><math display="block"><mrow><msub><mi>U</mi><mrow><mtext>poll</mtext></mrow></msub><mo>=</mo><mi>f</mi><mspace width=".17em"/><msub><mi>c</mi><mi>p</mi></msub><mspace width="2em"/><msub><mi>U</mi><mrow><mtext>int</mtext></mrow></msub><mo>=</mo><mi>λ</mi><mspace width=".17em"/><msub><mi>c</mi><mi>i</mi></msub><mspace width="2em"/><msub><mi>U</mi><mrow><mtext>dma</mtext></mrow></msub><mo>=</mo><mfrac><mrow><mi>λ</mi></mrow><mrow><mi>n</mi></mrow></mfrac><mo>(</mo><msub><mi>c</mi><mi>i</mi></msub><mo>+</mo><msub><mi>c</mi><mi>d</mi></msub><mo>)</mo></mrow></math></div>
+<p>Il polling non dipende da <math display="inline"><mrow><mi>λ</mi></mrow></math>: conviene quando la frazione di interrogazioni che trova un dato, <math display="inline"><mrow><mi>λ</mi><mo>/</mo><mi>f</mi></mrow></math>, supera <math display="inline"><mrow><msub><mi>c</mi><mi>p</mi></msub><mo>/</mo><msub><mi>c</mi><mi>i</mi></msub></mrow></math>. Se il DMA scrive un blocco alla volta, conviene rispetto alle interruzioni appena <math display="inline"><mrow><mi>n</mi><mo>&gt;</mo><mn>1</mn><mo>+</mo><msub><mi>c</mi><mi>d</mi></msub><mo>/</mo><msub><mi>c</mi><mi>i</mi></msub></mrow></math>.</p>
+
+<div class="riq ese" id="ese-uart"><p class="testa"><b>Esempio 2.3</b> Una porta seriale a 1 Mbit/s</p>
+<p>Ogni byte richiede 10 bit sulla linea, quindi arrivano 100.000 byte al secondo, uno ogni 10 µs. Si supponga <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub><mo>=</mo><mn>1</mn></mrow></math> µs e <math display="inline"><mrow><msub><mi>c</mi><mi>d</mi></msub><mo>=</mo><mn>2</mn></mrow></math> µs. Con le interruzioni la CPU è occupata al 10%. Con blocchi DMA di 64 byte si scende a <math display="inline"><mrow><mn>100000</mn><mo>/</mo><mn>64</mn><mo>·</mo><mn>3</mn></mrow></math> µs, cioè allo 0,47%. In cambio il primo byte di un blocco attende l'arrivo degli altri 63, circa 630 µs: il DMA migliora il rendimento e <b>peggiora la latenza</b>.</p>
+</div>
+
+<p>Il DMA pone anche un problema di sicurezza. Il controller accede alla memoria senza passare dalla MPU o dalla MMU del processore. Un task che potesse programmarlo liberamente leggerebbe qualsiasi indirizzo. I sistemi di fascia alta interpongono una <dfn>IOMMU</dfn>; in quelli piccoli il kernel deve riservare a sé la programmazione del DMA (capitolo 18).</p>
+
+<h2 id="requisiti"><span class="num">2.7</span> Che cosa il kernel chiede all'hardware</h2>
+
+<p>Non ogni processore può ospitare un sistema operativo che isoli programmi non fidati. Servono quattro elementi:</p>
+<ol>
+<li>almeno <b>due livelli di privilegio</b>;</li>
+<li>una <b>protezione della memoria</b> configurabile solo dal livello più alto;</li>
+<li>un <b>ingresso controllato</b> nel kernel, a indirizzi scelti dal kernel;</li>
+<li>un <b>timer</b> che generi un'interruzione non mascherabile dai programmi.</li>
+</ol>
+
+<div class="riq teo" id="teo-timer"><p class="testa"><b>Proposizione 2.1</b> Necessità di un evento asincrono</p>
+<p>Se nessun evento esterno può interrompere un programma in esecuzione, nessun kernel può garantire di riottenere la CPU entro un tempo finito da un programma arbitrario.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Si consideri il programma formato dalla sola istruzione «salta a questa stessa istruzione». L'istruzione è lecita per ogni livello di privilegio, non accede ad alcun dato e non genera guasti. Senza eventi esterni, il passo 1 dell'<a href="#alg-ciclo">algoritmo 2.1</a> non si attiva mai; il passo 5 non si attiva perché nulla è vietato. Lo stato successivo è identico al precedente, quindi per induzione il program counter non lascia mai quell'indirizzo e il kernel non viene più eseguito. ∎</p>
+
+<p>Il kernel non può neppure evitare il problema esaminando in anticipo i programmi: stabilire se un programma arbitrario terminerà è indecidibile. La cooperazione volontaria, in cui ogni programma cede la CPU con regolarità, funziona solo tra programmi fidati e corretti. Tutti gli altri requisiti si giustificano nello stesso modo: tolto uno qualsiasi, esiste un programma che lo sfrutta. Gli esercizi ne propongono la dimostrazione.</p>
+
+<h2 id="unix"><span class="num">2.8</span> Il calcolatore di un sistema Unix-like</h2>
+
+<p>Linux funziona su macchine molto diverse, ma si aspetta di norma una <b>MMU</b>, che traduce gli indirizzi usati dai programmi in indirizzi fisici. Ne derivano la memoria virtuale, la condivisione delle pagine dopo una <code>fork</code> e i file mappati in memoria (capitolo 14).</p>
+
+<div class="scorri" tabindex="0"><table id="tab-confronto"><caption><b>Tabella 2.5</b> Due macchine, due famiglie di sistemi</caption>
+<thead><tr><th></th><th>PC o server</th><th>RP2350</th></tr></thead>
+<tbody>
+<tr><td>Core</td><td>da pochi a oltre cento, con esecuzione fuori ordine</td><td>due Cortex-M33</td></tr>
+<tr><td>Frequenza</td><td>alcuni GHz</td><td>150 MHz</td></tr>
+<tr><td>Memoria principale</td><td>gigabyte di DRAM</td><td>520 KB di SRAM</td></tr>
+<tr><td>Cache</td><td>più livelli, coerenti tra i core</td><td>una, solo per la Flash</td></tr>
+<tr><td>Protezione</td><td>MMU, pagine da 4 KB</td><td>MPU, 8 regioni per core e per stato di sicurezza</td></tr>
+<tr><td>Costo di un accesso</td><td>da circa 1 a centinaia di nanosecondi</td><td>costante in SRAM, salvo contesa</td></tr>
+</tbody></table></div>
+
+<p>Nel kernel Linux i registri si leggono con funzioni come <code>readl</code> e <code>writel</code>, che incorporano le barriere richieste da ciascuna architettura, e la coerenza con il DMA si ottiene con un'interfaccia dedicata <span class="cita">[<a href="bibliografia.html#linuxdma">Linux DMA</a>]</span>. Il driver resta così indipendente dal processore. È lo stesso principio del <a href="cap01.html">capitolo 1</a>: nascondere <i>come</i> si ordina un accesso, non il fatto che vada ordinato.</p>
+
+<h2 id="magenta"><span class="num">2.9</span> La macchina di MagentaRTOS</h2>
+
+<h3 id="bus"><span class="num">2.9.1</span> Un bus con più strade</h3>
+
+<p>Nell'RP2350 sei porte possono avviare trasferimenti nello stesso momento: istruzioni e dati di ciascun core, lettura e scrittura del DMA. Possono raggiungere tutte la SRAM, divisa in dieci banchi indipendenti, la Flash e la ROM <span class="cita">[<a href="bibliografia.html#rp2350">RP2350</a>]</span>. Due richieste si ostacolano solo se raggiungono la stessa destinazione nello stesso ciclo. Nella parte principale della SRAM le parole consecutive si trovano su banchi diversi, in modo che flussi contemporanei si distribuiscano da soli. Il tempo di accesso è quindi costante per un flusso isolato, e quasi costante sotto carico.</p>
+
+<h3 id="disposizione"><span class="num">2.9.2</span> Dove si trova ogni cosa</h3>
+
+<p>Codice e costanti restano in Flash e vengono eseguiti sul posto, tecnica detta <dfn>XIP</dfn> (<i>eXecute In Place</i>). In SRAM si trovano i dati modificabili. La <a href="#fig-mappa">figura 2.4</a> riporta le dimensioni effettive. Due aree meritano attenzione:</p>
+<ul>
+<li>i <b>domini utente</b> sono raccolti in una sezione separata, allineata a 32 byte: è la granularità della MPU;</li>
+<li>i <b>segreti del kernel</b> si trovano in Flash dopo l'ultimo indirizzo leggibile dai task non privilegiati. La posizione, decisa dal linker, diventa così una proprietà di sicurezza.</li>
+</ul>
+
+<figure class="codice"><figcaption>La sezione dei dati utente nel file del linker <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/linker/section_extra_post_data.incl#L5-L11">section_extra_post_data.incl, righe 5–11</a></figcaption><pre tabindex="0"><code>.magenta_user_domains (NOLOAD) : ALIGN(<span class="n">32</span>) {
+    __magenta_user_domains_start__ = .;
+    *(.magenta_user_domains)
+    *(.magenta_user_domains.*)
+    . = ALIGN(<span class="n">32</span>);
+    __magenta_user_domains_end__ = .;
+} &gt; RAM</code></pre></figure>
+
+<h3 id="dormire"><span class="num">2.9.3</span> Non fare nulla, bene</h3>
+
+<p>Quando nessun task è pronto, la CPU deve comunque eseguire qualcosa. Il task <i>Idle</i> esegue <code>WFI</code> (<i>Wait For Interrupt</i>), che ferma il processore fino all'interruzione successiva:</p>
+
+<figure class="codice"><figcaption>Il task a priorità minima <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_kernel.c#L60-L68">os_kernel.c, righe 60–68</a></figcaption><pre tabindex="0"><code><b>static</b> <b>void</b> OS_IdleTask(<b>void</b>) {
+    <b>while</b> (<span class="n">1</span>) {
+#ifndef MAGENTA_HOST_TEST
+        __asm <b>volatile</b> (<span class="n">"wfi"</span>);
+#<b>else</b>
+        <b>break</b>;
+#endif
+    }
+}</code></pre></figure>
+
+<p>È un piccolo esempio della collaborazione tra hardware e kernel. Un ciclo vuoto darebbe lo stesso risultato logico, consumando energia. La latenza resta bassa perché il risveglio è compito dell'hardware.</p>
+
+<h3 id="un-core"><span class="num">2.9.4</span> Un solo core</h3>
+
+<p>MagentaRTOS usa un core e lascia l'altro inattivo. La scelta semplifica molto il kernel: per rendere indivisibile una sequenza basta impedire le interruzioni che potrebbero interferire, senza meccanismi di blocco tra core. Il prezzo è rinunciare a metà della capacità di calcolo. Il capitolo 10 mostra che cosa servirebbe per usarli entrambi.</p>
+
+<h2 id="metodo"><span class="num">2.10</span> Come sono state eseguite le misure</h2>
+
+<p>Per misurare una singola lettura occorre evitare tre trappole. La prima è la sovrapposizione: letture indipendenti possono procedere in parte insieme. Nel programma ogni indirizzo dipende dal valore letto prima, quindi ogni lettura deve terminare. La seconda è il costo del ciclo: un ciclo identico ma privo della lettura viene misurato a parte e sottratto. La terza è il codice stesso, che se fosse in Flash userebbe la cache in esame; è stato collocato in SRAM. Le interruzioni erano disattivate, ma il controller USB era attivo.</p>
+
+<div class="riq nota" id="nota-errore"><p class="testa"><b>Nota</b> Un miss che non c'era</p>
+<p>Nella prima versione della prova il «passo che provoca miss» era di 72 byte, scelto a caso purché più grande di una linea. Risultato: 2 cicli, come un hit. La misura era giusta e l'ipotesi sbagliata. Le 1000 linee cadevano in insiemi tutti diversi e la cache le conteneva tutte. Provocare un miss richiede di conoscere la <b>struttura</b> della cache, non solo la sua dimensione.</p>
+</div>
+
+<p>Il programma è <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/docs/libro/src/misure/cap02_gerarchia_memoria.c">cap02_gerarchia_memoria.c</a>; le istruzioni per compilarlo si trovano nel commento iniziale.</p>
+
+<h2 id="errori"><span class="num">2.11</span> Errori tipici e compromessi</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 2.6</b> Errori frequenti nel codice vicino all'hardware</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Registro letto senza <code>volatile</code></td><td>funziona senza ottimizzazioni, si blocca con <code>-O2</code></td><td>usare sempre tipi <code>volatile</code> per l'MMIO</td></tr>
+<tr><td><code>volatile</code> usato come sincronizzazione</td><td>dati vecchi, in modo raro e non riproducibile</td><td>barriere o primitive del kernel</td></tr>
+<tr><td>Lettura, modifica e scrittura di un registro condiviso</td><td>bit persi quando arriva un'interruzione</td><td>alias atomici o sezione critica</td></tr>
+<tr><td>Barriera mancante dopo la modifica della MPU</td><td>alcune istruzioni procedono con le regole vecchie</td><td><code>DSB</code> seguita da <code>ISB</code></td></tr>
+<tr><td>Tempi misurati una sola volta</td><td>si misura la cache, non il codice</td><td>ripetere e riportare anche il massimo</td></tr>
+<tr><td>Codice critico in Flash</td><td>ritardi occasionali</td><td>collocarlo in SRAM</td></tr>
+</tbody></table></div>
+
+<p>Le scelte di fondo sono compromessi tra media e massimo. Cache, DMA e buffer di scrittura migliorano la prima e complicano il secondo. Un sistema generale li usa ovunque. Un sistema real-time li usa dove il tempo non è critico, e li evita o li limita dove lo è.</p>
+
+<h2 id="riepilogo"><span class="num">2.12</span> Riepilogo</h2>
+<ul>
+<li>Il processore cede il controllo al kernel contro la volontà del programma solo in due casi: interruzioni e guasti.</li>
+<li>La gerarchia di memoria sfrutta la località. Il costo di un accesso dipende dalla storia, non solo dall'indirizzo.</li>
+<li>Le periferiche condividono lo spazio di indirizzi con la memoria: proteggere l'uno protegge anche le altre.</li>
+<li><code>volatile</code>, barriere e operazioni indivisibili risolvono tre problemi diversi.</li>
+<li>Polling, interruzioni e DMA scambiano latenza e tempo di CPU; la scelta si può calcolare.</li>
+<li>Senza privilegi, protezione della memoria, ingressi controllati e timer, l'isolamento tra programmi non è possibile.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">2.13</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">2.13.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Per la cache XIP dell'RP2350 calcolare scostamento, insieme ed etichetta degli indirizzi <code>0x10000124</code> e <code>0x10002120</code>, considerando i 26 bit meno significativi. Le due parole possono trovarsi in cache insieme?</li>
+<li>Con <math display="inline"><mrow><msub><mi>t</mi><mi>h</mi></msub><mo>=</mo><mn>2</mn></mrow></math> e <math display="inline"><mrow><msub><mi>t</mi><mi>m</mi></msub><mo>=</mo><mn>122</mn></mrow></math> cicli, calcolare il tempo medio per <math display="inline"><mrow><mi>h</mi><mo>=</mo><mn>0,9</mn></mrow></math> e <math display="inline"><mrow><mi>h</mi><mo>=</mo><mn>0,99</mn></mrow></math>. Quale valore di <math display="inline"><mrow><mi>h</mi></mrow></math> serve per una media di 3 cicli?</li>
+<li>Per ciascuna situazione indicare se serve <code>volatile</code>, una barriera, un'operazione indivisibile o più di una: attendere un bit di stato in un registro; incrementare un contatore usato anche da un gestore di interruzione; consegnare un buffer al DMA.</li>
+</ol>
+<h3 id="es-medio"><span class="num">2.13.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Un sensore produce 2000 campioni al secondo. Il polling costa 0,2 µs per interrogazione e deve avvenire almeno ogni 100 µs; un'interruzione costa 1,5 µs. Quale tecnica occupa meno CPU? Oltre quale frequenza di campioni il risultato si inverte, a parità di intervallo di interrogazione?</li>
+<li>Nella prova con passo 1024 si legge la Flash attraverso la cache a 122 cicli, mentre escludendo la cache se ne impiegano 98. Spiegare perché la cache può <i>peggiorare</i> le prestazioni e proporre un caso d'uso in cui convenga escluderla.</li>
+<li>Un gestore di interruzione è composto da 40 istruzioni di 16 bit, eseguite in sequenza dalla Flash. Stimare la differenza tra caso migliore e caso peggiore dovuta alla sola lettura delle istruzioni, con 120 cicli aggiuntivi per ogni miss.</li>
+</ol>
+<h3 id="es-alto"><span class="num">2.13.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Dimostrare che senza protezione della memoria un programma non privilegiato può ottenere pieni privilegi, anche se il processore ha due livelli e un timer.</li>
+<li>Si supponga che i programmi possano scegliere l'indirizzo di ingresso nel kernel. Costruire un attacco, usando come bersaglio una funzione che verifica un permesso e poi agisce.</li>
+<li><i>Laboratorio.</i> Modificare il programma di misura per trovare sperimentalmente dimensione della linea, numero di insiemi e numero di vie, senza consultare il datasheet. Descrivere quale curva ci si attende per ciascun parametro.</li>
+</ol>
+
+<h2 id="letture"><span class="num">2.14</span> Letture consigliate</h2>
+<ul>
+<li>Il datasheet dell'RP2350, in particolare i capitoli su bus e memorie: è lungo, ma chiaro <span class="cita">[<a href="bibliografia.html#rp2350">RP2350</a>]</span>.</li>
+<li>Il manuale dell'architettura per la definizione esatta delle barriere e del modello di memoria <span class="cita">[<a href="bibliografia.html#armv8m">Arm DDI 0553</a>]</span>.</li>
+<li>La documentazione di Linux sull'interfaccia per il DMA, per vedere il problema della coerenza in un sistema grande <span class="cita">[<a href="bibliografia.html#linuxdma">Linux DMA</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="prec" href="cap01.html">Capitolo precedente: Che cos'è un sistema operativo</a><a class="succ" href="cap03.html">Capitolo successivo: Dal reset al primo task</a></nav>
+</main>
+</body>
+</html>

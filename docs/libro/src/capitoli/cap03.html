@@ -1,0 +1,248 @@
+<div class="sommario"><p>Un kernel crea i task, ma chi crea il kernel? Il percorso dalla tensione di alimentazione alla prima istruzione di un programma utente, un anello alla volta.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>descrivere lo stato di un processore dopo il reset;</li>
+<li>spiegare come un file sorgente diventa un'immagine in memoria, e la differenza tra indirizzo di caricamento e di esecuzione;</li>
+<li>elencare ciò che deve accadere prima di <code>main</code>, e in quale ordine;</li>
+<li>enunciare e dimostrare la proprietà di una catena di avvio fidata;</li>
+<li>seguire il passaggio dal codice di avvio al primo task, in Linux e in MagentaRTOS.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:2]]; è utile, ma non indispensabile, il [[cap:5]].</p>
+</div>
+
+<h2 id="problema">Il problema: nessuno prima di noi</h2>
+
+<p>Un programma C si aspetta molte cose: uno stack, variabili globali con il valore iniziale corretto, un clock configurato. In un sistema avviato le prepara il sistema operativo. Ma il sistema operativo è a sua volta un programma C. Chi le prepara per lui?</p>
+
+<p>Lo stesso problema si ripresenta poco dopo. Il cambio di contesto salva il task uscente e ripristina quello entrante. Quando il kernel avvia il primo task non esiste alcun task uscente: il meccanismo generale non è ancora applicabile.</p>
+
+<p>In entrambi i casi la soluzione è un <b>innesco</b>: una breve sequenza speciale, eseguita una sola volta, che porta il sistema in uno stato in cui valgono le regole generali. In inglese si chiama <dfn>bootstrap</dfn>, da cui <i>boot</i>.</p>
+
+<h2 id="reset">Che cosa fa il processore al reset</h2>
+
+<p>Il reset porta pochi registri a valori noti e lascia indeterminati gli altri. Il contenuto della SRAM non è affidabile: dopo l'accensione è casuale, dopo un riavvio può contenere i dati precedenti. L'unica cosa certa è <b>da dove</b> si comincia.</p>
+
+<div class="alg" id="alg-reset" data-titolo="Reset di un processore Arm M-profile">
+<pre><code>RESET:
+  1  modo ← Thread;  privilegio ← massimo
+  2  stack attivo ← MSP;  interruzioni con priorità configurabile: nessuna abilitata
+  3  tabella ← indirizzo iniziale dei vettori    // fissato dal produttore
+  4  MSP ← memoria[tabella + 0]
+  5  PC  ← memoria[tabella + 4]                  // gestore di reset</code></pre>
+</div>
+
+<p>La <dfn>tabella dei vettori</dfn> associa a ogni eccezione l'indirizzo del suo gestore. Le prime due voci sono particolari: il valore iniziale dello stack e l'indirizzo del codice di reset [@armv8m]. Grazie alla prima, il processore dispone di uno stack valido <b>prima</b> di eseguire qualsiasi istruzione. Su Cortex-M anche il codice di avvio potrebbe perciò essere scritto in C.</p>
+
+<p>Altre architetture offrono meno. Un processore x86 comincia in una modalità compatibile con il modello del 1978, senza memoria virtuale, e spetta al software portarlo per gradi alla modalità a 64 bit.</p>
+
+<h2 id="immagine">Dal sorgente all'immagine</h2>
+
+<h3 id="sezioni">Sezioni</h3>
+
+<p>Il compilatore distribuisce il risultato in <dfn>sezioni</dfn>, in base all'uso che se ne farà:</p>
+
+<table id="tab-sezioni">
+<caption>Sezioni principali di MagentaRTOS, configurazione con rete</caption>
+<thead><tr><th>Sezione</th><th>Contenuto</th><th>Byte</th><th>Occupa Flash</th><th>Occupa SRAM</th></tr></thead>
+<tbody>
+<tr><td><code>.text</code></td><td>istruzioni</td><td>271.684</td><td>sì</td><td>no</td></tr>
+<tr><td><code>.rodata</code></td><td>costanti e stringhe</td><td>265.524</td><td>sì</td><td>no</td></tr>
+<tr><td><code>.data</code></td><td>variabili con valore iniziale diverso da zero, funzioni da eseguire in SRAM</td><td>7.112</td><td>sì</td><td>sì</td></tr>
+<tr><td><code>.bss</code></td><td>variabili inizializzate a zero</td><td>229.880</td><td>no</td><td>sì</td></tr>
+</tbody></table>
+
+<p>La sezione <code>.data</code> compare in <b>due</b> luoghi. (In MagentaRTOS è formata per circa tre quarti da funzioni: quelle che scrivono la Flash non possono essere eseguite dalla Flash stessa.) Il valore iniziale deve sopravvivere allo spegnimento, quindi sta in Flash; la variabile deve essere modificabile, quindi sta in SRAM. Per <code>.bss</code> basta invece ricordare inizio e fine: conservare in Flash 230 KB di zeri sarebbe uno spreco.</p>
+
+<h3 id="linker">Il linker decide gli indirizzi</h3>
+
+<div class="def" id="def-vma" data-titolo="Indirizzo di caricamento e di esecuzione">
+<p>L'<b>indirizzo di caricamento</b> (LMA, <i>load memory address</i>) è la posizione in cui una sezione si trova nell'immagine. L'<b>indirizzo di esecuzione</b> (VMA, <i>virtual memory address</i>) è quello che il programma usa per accedervi.</p>
+</div>
+
+<p>Il <dfn>linker</dfn> riunisce i file oggetto, assegna i due indirizzi a ogni sezione seguendo uno script e sostituisce ogni nome con il suo indirizzo. Per <code>.text</code> i due coincidono; per <code>.data</code> no.</p>
+
+<figure id="fig-sezioni" data-fig="sezioni">Immagine in Flash e memoria dopo l'avvio. La copia di .data e l'azzeramento di .bss sono compito del software.</figure>
+
+<p>Il risultato è un file in formato <dfn>ELF</dfn> [@elf], che descrive sezioni, indirizzi e simboli. Quello di MagentaRTOS misura 3,6 MB, l'immagine scritta in Flash 545 KB. La differenza è formata quasi solo da informazioni per il debugger, che restano sul PC.</p>
+
+<p>Su Linux è il kernel a leggere il file ELF e a costruire la memoria del processo durante <code>execve</code>. Un microcontrollore non ha un caricatore: il lavoro di posizionamento è svolto per intero dal linker, prima ancora che il programma esista in memoria.</p>
+
+<h2 id="catena">La catena di avvio</h2>
+
+<h3 id="stadi">Perché più stadi</h3>
+
+<p>Raramente si passa dal reset al kernel in un solo passo. Il primo codice eseguito si trova in una ROM interna: è piccolo, non modificabile e scritto prima di sapere quale sistema verrà installato. Ogni stadio conosce appena quanto basta per trovare il successivo.</p>
+
+<figure id="fig-catena" data-fig="catena">Stadi di avvio a confronto. A ogni passaggio aumentano le funzioni disponibili.</figure>
+
+<p>Nell'RP2350 la ROM esamina in ordine diverse possibilità, tra cui un'immagine già in RAM, la memoria programmabile una sola volta (OTP) e la Flash. Se il pulsante BOOTSEL è premuto si presenta invece al PC come disco USB. Nella Flash cerca, nei primi 4 KB, un blocco che dichiari la presenza di un'immagine valida; senza quel blocco ignora la Flash e passa alla modalità USB [@rp2350].</p>
+
+<p>La ROM è anche la rete di sicurezza. Poiché non può essere sovrascritta, un firmware difettoso non rende la scheda irrecuperabile: basta riaccenderla con BOOTSEL premuto. Fa eccezione un programma che scriva la memoria OTP, dove si può disabilitare in modo permanente anche questa via.</p>
+
+<h3 id="fiducia">La catena di fiducia</h3>
+
+<p>Se un attaccante può sostituire il kernel, nessuna protezione del kernel ha più valore. Il controllo deve avvenire prima, e chi controlla deve essere a sua volta controllato.</p>
+
+<div class="teo" id="teo-fiducia" data-titolo="Autenticità di una catena di avvio">
+<p>Siano $s_0, s_1, \ldots, s_n$ gli stadi di avvio. Se (i) $s_0$ è autentico e non modificabile, (ii) ogni stadio autentico verifica il successivo prima di cedergli il controllo e si ferma se la verifica fallisce, (iii) la verifica accetta solo codice autentico e (iv) il codice non può cambiare tra la verifica e l'esecuzione, allora ogni stadio eseguito è autentico.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Per induzione. $s_0$ è autentico per (i). Si supponga autentico $s_k$ e si supponga che $s_{k+1}$ venga eseguito. Per (ii) la verifica è riuscita, per (iii) il codice verificato era autentico, per (iv) è lo stesso che viene eseguito. ∎</p>
+
+<p>Ogni ipotesi indica un attacco. Contro (i) si sostituisce la ROM; contro (iii) si ruba la chiave di firma; contro (iv) si modifica la memoria esterna dopo il controllo. Per l'ultimo motivo i sistemi più prudenti copiano l'immagine in una memoria interna, la verificano <b>lì</b> e la eseguono da lì.</p>
+
+<p>La proposizione garantisce l'autenticità, non l'<b>attualità</b>. Un attaccante può installare una versione vecchia, firmata regolarmente ma con una vulnerabilità nota. Per impedirlo serve un'ipotesi in più: un numero di versione minimo, conservato in una memoria che può solo crescere.</p>
+
+<p>L'RP2350 può verificare la firma dell'immagine. MagentaRTOS non attiva questa funzione: chi ha accesso fisico alla scheda può installare qualunque firmware. È un limite del modello di sicurezza, discusso nel [[cap:16]].</p>
+
+<h2 id="runtime">Prima di <code>main</code></h2>
+
+<p>Il codice che precede <code>main</code> si chiama <dfn>runtime di avvio</dfn>. Deve rendere vere le ipotesi del linguaggio C.</p>
+
+<div class="alg" id="alg-avvio" data-titolo="Preparazione dell'ambiente C">
+<pre><code>AVVIO:
+  1  se non sono il core 0: resta in attesa
+  2  per ogni sezione con dati iniziali:
+  3      copia da LMA a VMA
+  4  azzera la memoria da __bss_start__ a __bss_end__
+  5  configura clock, tabella dei vettori in RAM, coprocessori
+  6  main()
+  7  se main ritorna: fermati</code></pre>
+</div>
+
+<p>Prima del passo 4 una variabile globale può contenere qualsiasi cosa, quindi il codice dei passi 1–4 non deve usarne. Per questo nell'SDK del Pico è scritto in assembly, benché lo stack esista già. L'ordine dei passi non è arbitrario, e un errore qui è insidioso: il programma parte ugualmente, con dati iniziali sbagliati.</p>
+
+<p>Il costo è proporzionale alla memoria da preparare. Con cicli di una parola per volta, MagentaRTOS esegue $7112 / 4 = 1778$ iterazioni di copia e $229880 / 4 = 57470$ di azzeramento. A 150 MHz, con una decina di cicli per iterazione, basterebbero 4 ms. In questa fase però il clock definitivo non è ancora configurato: il processore usa un oscillatore interno poco preciso, con frequenza nominale di 11 MHz, più alta e variabile nelle revisioni recenti del chip [@rp2350]. La stessa operazione richiede allora alcune <b>decine</b> di millisecondi. Chi deve avviarsi in fretta configura il clock prima di preparare la memoria.</p>
+
+<div class="nota" id="nota-bss" data-titolo="Memoria che non va azzerata">
+<p>A volte si desidera che un dato <b>sopravviva</b> a un riavvio. MagentaRTOS colloca la descrizione dell'ultimo guasto in una sezione esclusa sia dalla copia sia dall'azzeramento. Dopo l'accensione quella memoria contiene valori casuali, perciò il kernel la considera valida solo se coincidono un numero riconoscibile e una somma di controllo ([[cap:17]]).</p>
+</div>
+
+<h2 id="linux">L'avvio di Linux</h2>
+
+<p>Su un PC il firmware UEFI inizializza la memoria e i dispositivi necessari, poi carica un <dfn>bootloader</dfn> o direttamente il kernel. Al kernel servono anche informazioni che il codice non può contenere: quanta memoria c'è e quali dispositivi sono presenti. Su PC le fornisce il firmware con tabelle ACPI; su molti sistemi Arm una struttura chiamata <dfn>device tree</dfn>. È la ragione per cui la stessa immagine di Linux funziona su macchine diverse, mentre MagentaRTOS va compilato per la sua scheda.</p>
+
+<p>La funzione <code>start_kernel</code> inizializza i sottosistemi in un ordine preciso. Poi, in <code>rest_init</code>, avviene il passaggio che interessa qui [@linuxinit]:</p>
+<ol>
+<li>crea un primo thread, che riceve il PID 1;</li>
+<li>crea <code>kthreadd</code>, da cui discendono gli altri thread del kernel;</li>
+<li>il flusso di avvio, che ha PID 0, diventa il task <b>idle</b> del primo processore.</li>
+</ol>
+<p>Il thread con PID 1 completa l'inizializzazione, poi esegue un programma ordinario, per esempio <code>/sbin/init</code>. Da quel momento è il primo processo utente, antenato di tutti gli altri processi utente. Se nessun programma adatto viene trovato, il kernel si arresta.</p>
+
+<p>Si noti il punto 3. Linux risolve il problema del «task uscente» trasformando il codice di avvio <b>in un task</b>. Il primo cambio di contesto diventa così un cambio come gli altri.</p>
+
+<h2 id="magenta">L'avvio di MagentaRTOS</h2>
+
+<h3 id="ordine">Un ordine obbligato</h3>
+
+<p>La funzione <code>main</code> configura la console, inizializza il kernel, crea i task e lo avvia:</p>
+
+{{codice file="Magenta/tests/main.c" da="^    OS_Init\(\);" a="OS_Start\(\);" titolo="La parte essenziale di main"}}
+
+<p>All'interno di <code>OS_Init</code> l'ordine è determinato dalle dipendenze:</p>
+
+<table id="tab-init">
+<caption>Passi di OS_Init e loro ragioni</caption>
+<thead><tr><th></th><th>Passo</th><th>Perché in questo punto</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>azzerare liste e mappa dei task pronti</td><td>le funzioni seguenti vi inseriscono elementi</td></tr>
+<tr><td>2</td><td>tempo, comunicazione, system call, registro dei guasti</td><td>strutture dati, senza dipendenze dall'hardware</td></tr>
+<tr><td>3</td><td>limite dello stack del kernel (<code>MSPLIM</code>)</td><td>protegge da qui in avanti anche l'inizializzazione</td></tr>
+<tr><td>4</td><td>azzerare i domini utente</td><td>sono esclusi da <code>.bss</code>; nessun task deve trovarvi dati di altri</td></tr>
+<tr><td>5</td><td>recuperare la descrizione dell'ultimo guasto</td><td>prima che un nuovo guasto la sovrascriva</td></tr>
+<tr><td>6</td><td>regolare l'accesso ai coprocessori, FPU compresa</td><td>prima che esistano task non privilegiati</td></tr>
+<tr><td>7</td><td>creare Idle e Console</td><td>deve esistere sempre almeno un task pronto</td></tr>
+<tr><td>8</td><td>attivare la MPU</td><td>per ultima, a strutture complete</td></tr>
+</tbody></table>
+
+<p>Formalmente le dipendenze formano un grafo orientato, e un ordine di avvio valido è un suo <b>ordinamento topologico</b>. Esiste se e solo se il grafo non contiene cicli. In un kernel grande i cicli compaiono davvero: l'allocatore vuole stampare messaggi, la console vuole allocare memoria. Si spezzano con una versione provvisoria di uno dei due, usata solo durante l'avvio.</p>
+
+<h3 id="start">OS_Start</h3>
+
+{{codice file="Magenta/rtos/src/os_kernel.c" da="g_os_started   = true;" a="^}" titolo="Dal codice di avvio al primo task"}}
+
+<p>La sequenza prepara una condizione riconoscibile e poi chiede un cambio di contesto. <code>PSP = 0</code> è un valore impossibile per un task reale: segnala a <code>PendSV</code> che non c'è nulla da salvare. Il timer parte con il kernel già pronto a riceverne le interruzioni. L'ultima riga, un ciclo infinito, non dovrebbe mai essere raggiunta in modo significativo: appena <code>PendSV</code> viene servita, <code>main</code> è sospesa per sempre.</p>
+
+<h3 id="primo">Il primo cambio di contesto</h3>
+
+<p>Il gestore riconosce la condizione e salta il salvataggio:</p>
+
+{{codice file="Magenta/rtos/port/os_port_asm.s" da="^pendsv_check_psp:" a="BEQ     pendsv_skip_save" titolo="Nessun task uscente"}}
+
+<figure id="fig-primo" data-fig="primo">Il primo cambio di contesto. L'hardware salva main sullo stack del kernel; il kernel ripristina un task che non è mai stato eseguito.</figure>
+
+<p>Tutto ciò che segue è identico a un cambio qualsiasi. Lo scheduler sceglie il task pronto più urgente, la MPU riceve le sue regioni e i registri vengono letti dal suo stack. Quei registri non sono mai stati salvati da nessuno: li ha scritti <code>OS_Port_StackInit</code> alla creazione ([[cap:5]]). Al ritorno dall'eccezione il processore passa in un solo istante da <code>main</code>, privilegiata e su <code>MSP</code>, a un task <b>non privilegiato</b> su <code>PSP</code>.</p>
+
+<p>I due sistemi risolvono dunque lo stesso problema in modi opposti. Linux conserva il flusso di avvio e lo trasforma in un task. MagentaRTOS lo abbandona: il frame di <code>main</code> resta sullo stack del kernel, inutilizzato, fino allo spegnimento. Costa qualche decina di byte e rende evidente un fatto utile: <b>dopo <code>OS_Start</code> nessuna variabile locale di <code>main</code> tornerà a essere usata</b>.</p>
+
+<h2 id="fallire">Quando l'avvio fallisce</h2>
+
+<p>Un errore durante l'avvio è diverso da ogni altro, perché non esiste ancora chi possa gestirlo. Le risposte possibili sono tre.</p>
+<ul>
+<li><b>Proseguire</b> con funzioni ridotte: adatto a un componente facoltativo, come la rete.</li>
+<li><b>Fermarsi</b>: adatto a un componente da cui dipende la sicurezza. È il principio <dfn>fail-closed</dfn>: nel dubbio, meglio nessun servizio che un servizio senza protezione.</li>
+<li><b>Tornare indietro</b> a una versione funzionante: richiede due copie del firmware e un criterio per dichiarare riuscito l'avvio.</li>
+</ul>
+
+{{codice file="Magenta/tests/test_net_ssh.c" da="^static void boot_check_or_halt" a="^}" titolo="Un avvio che si ferma se un componente manca"}}
+
+<p>La funzione controlla anche l'assegnazione delle regioni MPU. Proseguire dopo un errore produrrebbe un sistema che sembra funzionare, con un task privo delle protezioni previste: il caso peggiore, perché nessuno se ne accorge.</p>
+
+<p>Riavviare all'infinito è un altro errore comune. Se la causa è permanente, il sistema entra in un ciclo di avvio che consuma energia e nasconde il messaggio diagnostico. Conviene contare i tentativi in una memoria che sopravviva al reset e fermarsi oltre una soglia.</p>
+
+<h2 id="errori">Errori tipici e compromessi</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nella fase di avvio</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Usare variabili globali prima di preparare <code>.data</code> e <code>.bss</code></td><td>valori casuali, diversi a ogni accensione</td><td>codice iniziale che usa solo registri e stack</td></tr>
+<tr><td>Abilitare un'interruzione prima di inizializzarne le strutture</td><td>guasto occasionale, che dipende dal momento</td><td>abilitarla per ultima</td></tr>
+<tr><td>Supporre che la SRAM sia azzerata</td><td>funziona all'accensione e non dopo un riavvio, o viceversa</td><td>azzerare in modo esplicito</td></tr>
+<tr><td>Passare a un task un puntatore a una variabile locale di <code>main</code></td><td>il dato sta sullo stack del kernel: il task non può leggerlo</td><td>usare memoria statica in un dominio del task</td></tr>
+<tr><td>Ignorare l'esito di un'inizializzazione</td><td>sistema attivo ma non protetto</td><td>verificare e fermarsi</td></tr>
+<tr><td>Far scrivere una prova oltre la fine della SRAM</td><td>stack sovrascritto, blocco prima dell'avvio di USB</td><td>controllare i limiti con i simboli del linker</td></tr>
+</tbody></table>
+
+<p>L'ultima riga descrive un errore commesso preparando le misure di questo libro. Il programma si fermava prima di poter stampare alcunché, e il PC non vedeva più la scheda. La ROM ha permesso di recuperarla: è il vantaggio di uno stadio che nessun programma può alterare.</p>
+
+<p>Il compromesso principale riguarda i tempi. Verificare firme, collaudare la memoria e controllare le configurazioni allunga l'avvio. Un'automobile deve mostrare le spie entro frazioni di secondo; un server può impiegare minuti. I sistemi con vincoli stretti attivano per prime le funzioni indispensabili e completano il resto in un task a bassa priorità.</p>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Al reset è noto solo il punto di partenza. Il software deve costruire tutto il resto, in ordine di dipendenza.</li>
+<li>Il linker assegna a ogni sezione un indirizzo di caricamento e uno di esecuzione; il codice di avvio riconcilia i due.</li>
+<li>Una catena di avvio è fidata solo se lo è ogni anello, compreso il primo.</li>
+<li>Il primo cambio di contesto non ha un task uscente. Linux trasforma l'avvio in un task; MagentaRTOS usa <code>PSP = 0</code> come segnale e abbandona <code>main</code>.</li>
+<li>Un avvio incompleto deve essere visibile. Se manca una protezione, è preferibile fermarsi.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Indicare in quale sezione finisce ciascuna variabile: <code>int a = 5;</code> <code>int b;</code> <code>const int c = 7;</code> <code>static int d = 0;</code>, tutte globali, e una <code>int e = 3;</code> locale a una funzione.</li>
+<li>Le prime due parole dell'immagine di MagentaRTOS sono <code>0x20082000</code> e <code>0x1000015B</code>. Spiegare il significato di ciascuna. Perché la seconda è dispari?</li>
+<li>Un firmware ha <code>.text</code> 100 KB, <code>.rodata</code> 20 KB, <code>.data</code> 4 KB, <code>.bss</code> 60 KB. Calcolare l'occupazione di Flash e SRAM, stack esclusi.</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>In <code>OS_Init</code> si sposti l'attivazione della MPU prima dell'azzeramento dei domini utente. Il sistema funzionerebbe ancora? E se il codice di inizializzazione non fosse privilegiato?</li>
+<li>Un sottosistema A dipende da B e C; B da D; C da D; E da A e D. Determinare tutti gli ordini di avvio validi. Che cosa accade se D richiede E?</li>
+<li>In <code>OS_Start</code> si elimini l'istruzione che azzera <code>PSP</code>, supponendo che contenga un valore casuale. Descrivere che cosa farebbe <code>PendSV</code>, distinguendo i possibili valori.</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Un sistema di avvio verifica la firma dell'immagine in Flash esterna e poi la esegue sul posto. Quale ipotesi della [[teo-fiducia]] è violata? Descrivere l'attacco e proporre due rimedi, con i rispettivi costi sull'RP2350.</li>
+<li>Progettare un aggiornamento del firmware a due copie che resista a un'interruzione dell'alimentazione in qualsiasi istante. Specificare quale scrittura rende effettivo il passaggio, chi dichiara riuscito l'avvio e che cosa accade se il nuovo firmware si blocca.</li>
+<li><i>Laboratorio.</i> Modificare MagentaRTOS affinché <code>main</code> diventi il task Idle, come in Linux. Indicare quale stack userebbe, quali registri vanno impostati prima del primo cambio di contesto e quale caso speciale scomparirebbe da <code>PendSV</code>.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>Il capitolo del datasheet dell'RP2350 sulla ROM di avvio, con l'intera sequenza delle decisioni [@rp2350].</li>
+<li>La specifica del formato ELF, in particolare la distinzione tra sezioni e segmenti [@elf].</li>
+<li>La funzione <code>rest_init</code> di Linux: poche righe, con commenti che spiegano l'ordine delle operazioni [@linuxinit].</li>
+</ul>

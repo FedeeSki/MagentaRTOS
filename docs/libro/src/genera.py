@@ -7,7 +7,7 @@ Usa solo la libreria standard. Nei capitoli si scrive HTML con poche aggiunte:
   <figure id="x" data-fig="nome">     schema prodotto dalla funzione `nome` in capitoli/capNN_figure.py
   <figure id="x" data-sim="file">     simulatore interattivo risorse/file.js
   <table id="x"><caption>             tabelle numerate
-  {{codice file="..." da="regex" a="regex" titolo="..."}}   codice preso dai sorgenti del kernel
+  {{codice file="..." da="regex" a="regex" prima="N" titolo="..."}}   codice preso dai sorgenti del kernel
   $...$  $$...$$  formule   [@chiave] citazioni   [[id]] rimandi   [[cap:8]] rimando a un capitolo
 La generazione si ferma se un rimando, una citazione o un frammento di codice non esiste più.
 """
@@ -74,6 +74,7 @@ def codice(m):
         errore(f'{a["file"]}: "{a["da"]}" compare {len(ini)} volte')
     ini = ini[0]
     fin = trova("a", ini)[0] if "a" in a else ini
+    ini -= int(a.get("prima", 0))  # righe da includere sopra quella trovata
     corpo = righe[ini:fin + 1]
     marg = min((len(r) - len(r.lstrip()) for r in corpo if r.strip()), default=0)
     asm = a["file"].endswith(".s")

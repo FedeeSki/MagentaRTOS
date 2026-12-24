@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>8. Scheduling real-time</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html" aria-current=page><span class="num">8</span>Scheduling real-time</a><ol class=sez><li><a href="#problema">8.1 Il problema: il 97% basta?</a></li><li><a href="#modello">8.2 Il modello</a></li><li><a href="#rm">8.3 Priorità fisse: Rate Monotonic</a></li><li><a href="#edf">8.4 Priorità dinamiche: EDF</a></li><li><a href="#reale">8.5 Dal modello al sistema reale</a></li><li><a href="#linux">8.6 Linux come sistema real-time</a></li><li><a href="#magenta">8.7 Le garanzie di MagentaRTOS</a></li><li><a href="#multicore">8.8 Più processori</a></li><li><a href="#errori">8.9 Errori tipici</a></li><li><a href="#riepilogo">8.10 Riepilogo</a></li><li><a href="#esercizi">8.11 Esercizi</a></li><li><a href="#letture">8.12 Letture consigliate</a></li></ol></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li class="futuro"><span class="num">10</span>Corse critiche e sezioni critiche</li><li class="futuro"><span class="num">11</span>Semafori, mutex, monitor, eventi</li><li class="futuro"><span class="num">12</span>Inversione di priorità e deadlock</li><li class="futuro"><span class="num">13</span>Comunicazione tra processi</li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li class="futuro"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</li><li class="futuro"><span class="num">15</span>MMU e MPU</li><li class="futuro"><span class="num">16</span>Capability e modello di sicurezza</li><li class="futuro"><span class="num">17</span>Guasti: contenimento e recupero</li></ol><h2>Parte V. I/O e persistenza</h2><ol><li class="futuro"><span class="num">18</span>Driver, DMA e buffering</li><li class="futuro"><span class="num">19</span>File system</li><li class="futuro"><span class="num">20</span>Rete: dal driver ai socket</li><li class="futuro"><span class="num">21</span>Accesso remoto sicuro</li></ol><h2>Parte VI. Spazio utente</h2><ol><li class="futuro"><span class="num">22</span>Shell, terminali e programmi</li><li class="futuro"><span class="num">23</span>Compilatori e macchine virtuali</li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte II. Esecuzione</p><h1><span>8</span> Scheduling real-time</h1><p>In un sistema real-time una risposta esatta in ritardo è una risposta sbagliata. Come si dimostra, prima di accendere la macchina, che ogni scadenza sarà rispettata.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi36" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph36" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk36" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><path class="ap3" d="M10 30V220"/><line class="ap2" x1="18" y1="125" x2="88" y2="125"/><path class="ap3" d="M130 30V220"/><line class="ap2" x1="147" y1="125" x2="217" y2="125"/><path class="ap3" d="M250 30V220"/><line class="ap2" x1="276" y1="125" x2="346" y2="125"/><path class="ap3" d="M370 30V220"/><line class="ap2" x1="405" y1="125" x2="475" y2="125"/><path class="ap3" d="M490 30V220"/><line class="ap1" x1="10" y1="220" x2="510" y2="220"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>descrivere un'attività con periodo, durata massima e scadenza;</li>
+<li>assegnare le priorità con Rate Monotonic e valutarne i limiti;</li>
+<li>calcolare il tempo di risposta nel caso peggiore, compresi i blocchi;</li>
+<li>dimostrare la condizione di fattibilità di EDF e confrontarlo con le priorità fisse;</li>
+<li>indicare quali garanzie offrono Linux e MagentaRTOS, e a quali condizioni.</li>
+</ul>
+<p><b>Prerequisiti:</b> <a href="cap07.html">capitolo 7</a>.</p>
+</div>
+
+<h2 id="problema"><span class="num">8.1</span> Il problema: il 97% basta?</h2>
+
+<p>Un microcontrollore esegue due attività. Il controllo di un motore richiede 2 ms ogni 5; l'elaborazione di un sensore 4 ms ogni 7. Il processore è occupato per <math display="inline"><mrow><mn>2</mn><mo>/</mo><mn>5</mn><mo>+</mo><mn>4</mn><mo>/</mo><mn>7</mn><mo>=</mo><mn>97</mn><mo>%</mo></mrow></math> del tempo: teoricamente la capacità è sufficiente.</p>
+
+<p>Dando priorità al motore, il sensore riceve la CPU a 2, la perde a 5 per la seconda esecuzione del motore, e a 7 gli manca ancora 1 ms. La scadenza è <b>mancata</b>, benché il processore non sia mai sovraccarico. Con una politica diversa le stesse attività rispettano ogni scadenza, sempre.</p>
+
+<figure id="fig-confronto"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 300" role="img" aria-label="Le stesse attività con priorità fisse e con EDF. La prima politica manca la scadenza all&#x27;istante 7."><defs><marker id="pi35" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph35" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk35" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="0" y="56" text-anchor="start">Priorità fisse</text><rect class="hw" x="130" y="30" width="96" height="42" rx="0"/><text class="tb" x="178.0" y="55.5" text-anchor="middle">motore</text><rect class="us" x="226" y="30" width="144" height="42" rx="0"/><text class="tb" x="298.0" y="55.5" text-anchor="middle">sensore</text><rect class="hw" x="370" y="30" width="96" height="42" rx="0"/><text class="tb" x="418.0" y="55.5" text-anchor="middle">motore</text><rect class="us" x="466" y="30" width="144" height="42" rx="0"/><text class="tb" x="538.0" y="55.5" text-anchor="middle">sensore</text><rect class="hw" x="610" y="30" width="96" height="42" rx="0"/><text class="tb" x="658.0" y="55.5" text-anchor="middle">motore</text><rect class="us" x="706" y="30" width="96" height="42" rx="0"/><text class="tb" x="754.0" y="55.5" text-anchor="middle">sensore</text><line class="lk" x1="466" y1="14" x2="466" y2="30"/><line class="lk" x1="466" y1="72" x2="466" y2="86"/><text class="tp" x="472" y="24" text-anchor="start">scadenza del sensore: manca 1 ms</text><path class="lh" d="M130 96L130 76" marker-end="url(#ph35)"/><path class="lh" d="M370 96L370 76" marker-end="url(#ph35)"/><path class="lh" d="M610 96L610 76" marker-end="url(#ph35)"/><text class="tb" x="0" y="176" text-anchor="start">EDF</text><rect class="hw" x="130" y="150" width="96" height="42" rx="0"/><text class="tb" x="178.0" y="175.5" text-anchor="middle">motore</text><rect class="us" x="226" y="150" width="192" height="42" rx="0"/><text class="tb" x="322.0" y="175.5" text-anchor="middle">sensore</text><rect class="hw" x="418" y="150" width="96" height="42" rx="0"/><text class="tb" x="466.0" y="175.5" text-anchor="middle">motore</text><rect class="us" x="514" y="150" width="192" height="42" rx="0"/><text class="tb" x="610.0" y="175.5" text-anchor="middle">sensore</text><rect class="hw" x="706" y="150" width="96" height="42" rx="0"/><text class="tb" x="754.0" y="175.5" text-anchor="middle">motore</text><line class="lk" x1="466" y1="134" x2="466" y2="150"/><line class="lk" x1="466" y1="192" x2="466" y2="206"/><text class="tp" x="472" y="144" text-anchor="start">scadenza del sensore: già concluso</text><path class="lh" d="M130 216L130 196" marker-end="url(#ph35)"/><path class="lh" d="M370 216L370 196" marker-end="url(#ph35)"/><path class="lh" d="M610 216L610 196" marker-end="url(#ph35)"/><text class="tp" x="130" y="244" text-anchor="middle">0</text><text class="tp" x="226" y="244" text-anchor="middle">2</text><text class="tp" x="370" y="244" text-anchor="middle">5</text><text class="tp" x="418" y="244" text-anchor="middle">6</text><text class="tp" x="466" y="244" text-anchor="middle">7</text><text class="tp" x="514" y="244" text-anchor="middle">8</text><text class="tp" x="610" y="244" text-anchor="middle">10</text><text class="tp" x="706" y="244" text-anchor="middle">12</text><text class="tp" x="802" y="244" text-anchor="middle">14</text><text class="tp" x="130" y="276" text-anchor="start">Frecce: attivazioni del motore, ogni 5 ms. Il sensore si attiva a 0 e a 7.</text></svg></div><figcaption><b>Figura 8.1</b> Le stesse attività con priorità fisse e con EDF. La prima politica manca la scadenza all'istante 7.</figcaption></figure>
+
+<p>Provare il sistema non basta a scoprirlo. Il caso peggiore può dipendere da una coincidenza di eventi che si verifica una volta al mese. Serve un'<b>analisi</b>.</p>
+
+<h2 id="modello"><span class="num">8.2</span> Il modello</h2>
+
+<div class="riq def" id="def-periodico"><p class="testa"><b>Definizione 8.1</b> Task periodico</p>
+<p>Un <b>task periodico</b> <math display="inline"><mrow><msub><mi>τ</mi><mi>i</mi></msub></mrow></math> genera un <b>lavoro</b> ogni <math display="inline"><mrow><msub><mi>T</mi><mi>i</mi></msub></mrow></math> unità di tempo. Ogni lavoro richiede al massimo <math display="inline"><mrow><msub><mi>C</mi><mi>i</mi></msub></mrow></math> di CPU e deve concludersi entro <math display="inline"><mrow><msub><mi>D</mi><mi>i</mi></msub></mrow></math> dalla propria attivazione. Il <b>tempo di risposta</b> <math display="inline"><mrow><msub><mi>R</mi><mi>i</mi></msub></mrow></math> è la massima distanza tra attivazione e conclusione. Il task è <b>schedulabile</b> se <math display="inline"><mrow><msub><mi>R</mi><mi>i</mi></msub><mo>≤</mo><msub><mi>D</mi><mi>i</mi></msub></mrow></math>.</p>
+</div>
+
+<p>L'<dfn>utilizzazione</dfn> è la frazione di CPU richiesta:</p>
+
+<div class="formula"><math display="block"><mrow><mi>U</mi><mo>=</mo><munderover><mo movablelimits="false">∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mrow><mi>n</mi></mrow></munderover><mfrac><mrow><msub><mi>C</mi><mi>i</mi></msub></mrow><mrow><msub><mi>T</mi><mi>i</mi></msub></mrow></mfrac></mrow></math></div>
+
+<p>Se <math display="inline"><mrow><mi>U</mi><mo>&gt;</mo><mn>1</mn></mrow></math> nessuna politica può riuscire su un solo processore. Se <math display="inline"><mrow><mi>U</mi><mo>≤</mo><mn>1</mn></mrow></math> dipende, come mostra l'esempio.</p>
+
+<p>Nel resto del capitolo, salvo diversa indicazione, <math display="inline"><mrow><msub><mi>D</mi><mi>i</mi></msub><mo>=</mo><msub><mi>T</mi><mi>i</mi></msub></mrow></math>, i task sono indipendenti, la prelazione è sempre possibile e i cambi di contesto sono gratuiti. Le ultime ipotesi verranno rimosse. Un task <dfn>sporadico</dfn>, attivato da eventi esterni, si tratta allo stesso modo se tra due attivazioni passa <b>almeno</b> <math display="inline"><mrow><msub><mi>T</mi><mi>i</mi></msub></mrow></math>.</p>
+
+<h3 id="classi"><span class="num">8.2.1</span> Gravità delle scadenze</h3>
+<ul>
+<li><dfn>Hard</dfn>: mancarne una è un guasto del sistema. Airbag, controllo di volo.</li>
+<li><dfn>Firm</dfn>: un risultato tardivo è inutile, ma non pericoloso. Un fotogramma video.</li>
+<li><dfn>Soft</dfn>: il valore del risultato diminuisce con il ritardo. Un'interfaccia grafica.</li>
+</ul>
+<p>«Real-time» non significa quindi «veloce». Un sistema che risponde sempre entro 100 ms è real-time per un termostato; uno che risponde in 1 ms quasi sempre non lo è per un airbag.</p>
+
+<h3 id="wcet"><span class="num">8.2.2</span> Da dove viene C</h3>
+<p><math display="inline"><mrow><msub><mi>C</mi><mi>i</mi></msub></mrow></math> è il <dfn>WCET</dfn>, il tempo di esecuzione nel caso peggiore. Misurandolo si ottiene un limite inferiore: il percorso più lento potrebbe non essersi verificato. L'analisi statica fornisce un limite superiore, spesso molto prudente, perché deve tenere conto di cache e pipeline. In pratica si misura, si aggiunge un margine e si controlla durante il funzionamento che il valore non venga superato. Tutti i risultati seguenti valgono <b>solo se</b> <math display="inline"><mrow><msub><mi>C</mi><mi>i</mi></msub></mrow></math> è davvero un massimo.</p>
+
+<h2 id="rm"><span class="num">8.3</span> Priorità fisse: Rate Monotonic</h2>
+
+<p><dfn>Rate Monotonic</dfn> (RM) assegna priorità maggiore ai task con periodo più breve. Non conta l'importanza, conta la frequenza. Tra le assegnazioni a priorità fisse è <b>ottima</b>: se una qualunque di esse rispetta le scadenze, le rispetta anche RM <span class="cita">[<a href="bibliografia.html#liu73">Liu 1973</a>]</span>. Se <math display="inline"><mrow><msub><mi>D</mi><mi>i</mi></msub><mo>&lt;</mo><msub><mi>T</mi><mi>i</mi></msub></mrow></math> l'assegnazione ottima ordina per scadenza relativa, e si chiama <i>Deadline Monotonic</i>.</p>
+
+<h3 id="critico"><span class="num">8.3.1</span> L'istante critico</h3>
+
+<div class="riq teo" id="teo-critico"><p class="testa"><b>Proposizione 8.1</b> Istante critico</p>
+<p>Con priorità fisse, task indipendenti e <math display="inline"><mrow><msub><mi>D</mi><mi>i</mi></msub><mo>≤</mo><msub><mi>T</mi><mi>i</mi></msub></mrow></math>, il tempo di risposta di un task schedulabile è massimo quando viene attivato <b>insieme</b> a tutti i task di priorità superiore.</p>
+</div>
+
+<p>L'idea della dimostrazione <span class="cita">[<a href="bibliografia.html#liu73">Liu 1973</a>]</span>: anticipare o ritardare le attivazioni di un task più urgente rispetto a quell'istante può solo ridurre, o lasciare uguale, il lavoro che cade prima della conclusione del task esaminato. La conseguenza è notevole. Invece di esaminare infinite combinazioni di fasi, basta studiarne <b>una</b>.</p>
+
+<h3 id="limite"><span class="num">8.3.2</span> Un criterio rapido</h3>
+
+<div class="riq teo" id="teo-ll"><p class="testa"><b>Proposizione 8.2</b> Limite di Liu e Layland</p>
+<p>Un insieme di <math display="inline"><mrow><mi>n</mi></mrow></math> task periodici indipendenti con <math display="inline"><mrow><msub><mi>D</mi><mi>i</mi></msub><mo>=</mo><msub><mi>T</mi><mi>i</mi></msub></mrow></math> è schedulabile con Rate Monotonic se <math display="inline"><mrow><mi>U</mi><mo>≤</mo><mi>n</mi><mo>(</mo><msup><mn>2</mn><mrow><mn>1</mn><mo>/</mo><mi>n</mi></mrow></msup><mo>−</mo><mn>1</mn><mo>)</mo></mrow></math>.</p>
+</div>
+
+<div class="scorri" tabindex="0"><table id="tab-ll"><caption><b>Tabella 8.1</b> Valori del limite</caption>
+<thead><tr><th>Numero di task</th><th>1</th><th>2</th><th>3</th><th>5</th><th>10</th><th>infiniti</th></tr></thead>
+<tbody><tr><td>Utilizzazione garantita</td><td>100%</td><td>82,8%</td><td>78,0%</td><td>74,3%</td><td>71,8%</td><td>69,3%</td></tr></tbody></table></div>
+
+<p>La condizione è <b>sufficiente, non necessaria</b>. Superare il limite non significa fallire: significa che il criterio non decide. Un criterio altrettanto semplice ma più preciso è il limite iperbolico <span class="cita">[<a href="bibliografia.html#bini03">Bini 2003</a>]</span>: l'insieme è schedulabile se <math display="inline"><mrow><msub><mo movablelimits="true">∏</mo><mi>i</mi></msub><mo>(</mo><msub><mi>C</mi><mi>i</mi></msub><mo>/</mo><msub><mi>T</mi><mi>i</mi></msub><mo>+</mo><mn>1</mn><mo>)</mo><mo>≤</mo><mn>2</mn></mrow></math>.</p>
+
+<p>Se ogni periodo è multiplo di tutti i periodi più brevi, i task si dicono <dfn>armonici</dfn> e il limite sale al 100%. È una buona ragione per scegliere periodi come 10, 20 e 40 ms anziché 10, 25 e 45.</p>
+
+<h3 id="rta"><span class="num">8.3.3</span> Il criterio esatto: tempo di risposta</h3>
+
+<p>Per un task <math display="inline"><mrow><mi>i</mi></mrow></math> si sommano la propria durata, il massimo <b>blocco</b> <math display="inline"><mrow><msub><mi>B</mi><mi>i</mi></msub></mrow></math> causato da task meno urgenti e l'interferenza dei più urgenti. In un intervallo lungo <math display="inline"><mrow><mi>R</mi></mrow></math>, un task <math display="inline"><mrow><mi>j</mi></mrow></math> si attiva al massimo <math display="inline"><mrow><mo>⌈</mo><mi>R</mi><mo>/</mo><msub><mi>T</mi><mi>j</mi></msub><mo>⌉</mo></mrow></math> volte. Si ottiene un'equazione in cui <math display="inline"><mrow><msub><mi>R</mi><mi>i</mi></msub></mrow></math> compare da entrambe le parti <span class="cita">[<a href="bibliografia.html#joseph86">Joseph 1986</a>]</span>:</p>
+
+<div class="formula"><math display="block"><mrow><msub><mi>R</mi><mi>i</mi></msub><mo>=</mo><msub><mi>C</mi><mi>i</mi></msub><mo>+</mo><msub><mi>B</mi><mi>i</mi></msub><mo>+</mo><munder><mo movablelimits="false">∑</mo><mrow><mi>j</mi><mo>∈</mo><mi>h</mi><mi>p</mi><mo>(</mo><mi>i</mi><mo>)</mo></mrow></munder><mo>⌈</mo><mfrac><mrow><msub><mi>R</mi><mi>i</mi></msub></mrow><mrow><msub><mi>T</mi><mi>j</mi></msub></mrow></mfrac><mo>⌉</mo><msub><mi>C</mi><mi>j</mi></msub></mrow></math></div>
+
+<p>dove <math display="inline"><mrow><mi>h</mi><mi>p</mi><mo>(</mo><mi>i</mi><mo>)</mo></mrow></math> è l'insieme dei task più urgenti di <math display="inline"><mrow><mi>i</mi></mrow></math>. Si risolve per iterazione.</p>
+
+<div class="riq alg" id="alg-rta"><p class="testa"><b>Algoritmo 8.1</b> Tempo di risposta nel caso peggiore</p>
+<pre><code>RISPOSTA(i):
+  1  r ← C[i] + B[i]
+  2  ripeti:
+  3      nuovo ← C[i] + B[i] + somma, per j più urgente di i, di ⌈r / T[j]⌉ · C[j]
+  4      se nuovo &gt; D[i]: non schedulabile
+  5      se nuovo = r:    restituisci r
+  6      r ← nuovo</code></pre>
+</div>
+
+<div class="riq teo" id="teo-rta"><p class="testa"><b>Proposizione 8.3</b> Correttezza dell'iterazione</p>
+<p>Con durate e periodi interi l'algoritmo termina e, se non dichiara il fallimento, restituisce la <b>minima</b> soluzione dell'equazione.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Sia <math display="inline"><mrow><mi>f</mi><mo>(</mo><mi>r</mi><mo>)</mo></mrow></math> il secondo membro. È una funzione non decrescente, perché lo è la parte intera superiore. Poiché <math display="inline"><mrow><mi>f</mi><mo>(</mo><msub><mi>r</mi><mn>0</mn></msub><mo>)</mo><mo>≥</mo><msub><mi>r</mi><mn>0</mn></msub></mrow></math>, per induzione la successione <math display="inline"><mrow><msub><mi>r</mi><mrow><mi>k</mi><mo>+</mo><mn>1</mn></mrow></msub><mo>=</mo><mi>f</mi><mo>(</mo><msub><mi>r</mi><mi>k</mi></msub><mo>)</mo></mrow></math> non decresce. I valori sono interi: a ogni passo o crescono di almeno 1 o si fermano, quindi l'algoritmo termina superando <math display="inline"><mrow><msub><mi>D</mi><mi>i</mi></msub></mrow></math> o trovando un punto fisso. Sia ora <math display="inline"><mrow><mi>R</mi></mrow></math> una soluzione qualsiasi. Vale <math display="inline"><mrow><msub><mi>r</mi><mn>0</mn></msub><mo>≤</mo><mi>R</mi></mrow></math> e, se <math display="inline"><mrow><msub><mi>r</mi><mi>k</mi></msub><mo>≤</mo><mi>R</mi></mrow></math>, allora <math display="inline"><mrow><msub><mi>r</mi><mrow><mi>k</mi><mo>+</mo><mn>1</mn></mrow></msub><mo>=</mo><mi>f</mi><mo>(</mo><msub><mi>r</mi><mi>k</mi></msub><mo>)</mo><mo>≤</mo><mi>f</mi><mo>(</mo><mi>R</mi><mo>)</mo><mo>=</mo><mi>R</mi></mrow></math>. Tutta la successione resta sotto ogni soluzione, dunque il suo limite è la minima. ∎</p>
+
+<p><b>Esempio.</b> Siano <math display="inline"><mrow><mo>(</mo><mi>C</mi><mo>,</mo><mi>T</mi><mo>)</mo></mrow></math> pari a <math display="inline"><mrow><mo>(</mo><mn>1</mn><mo>,</mo><mn>4</mn><mo>)</mo></mrow></math>, <math display="inline"><mrow><mo>(</mo><mn>2</mn><mo>,</mo><mn>6</mn><mo>)</mo></mrow></math> e <math display="inline"><mrow><mo>(</mo><mn>3</mn><mo>,</mo><mn>12</mn><mo>)</mo></mrow></math>, senza blocchi. <math display="inline"><mrow><mi>U</mi><mo>=</mo><mn>83</mn><mrow><mo>,</mo></mrow><mn>3</mn><mo>%</mo></mrow></math> supera il limite del 78,0%, e anche il prodotto iperbolico, 2,08, supera 2: nessuno dei due criteri decide. Per il terzo task l'iterazione dà</p>
+
+<div class="formula"><math display="block"><mrow><mn>3</mn><mo>→</mo><mn>6</mn><mo>→</mo><mn>7</mn><mo>→</mo><mn>9</mn><mo>→</mo><mn>10</mn><mo>→</mo><mn>10</mn></mrow></math></div>
+
+<p>e <math display="inline"><mrow><msub><mi>R</mi><mn>3</mn></msub><mo>=</mo><mn>10</mn><mo>≤</mo><mn>12</mn></mrow></math>. I primi due task hanno <math display="inline"><mrow><msub><mi>R</mi><mn>1</mn></msub><mo>=</mo><mn>1</mn></mrow></math> e <math display="inline"><mrow><msub><mi>R</mi><mn>2</mn></msub><mo>=</mo><mn>3</mn></mrow></math>. L'insieme è schedulabile.</p>
+
+<figure id="sim-rt"><div class="sim" id="sim-sim08"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim08.js" defer></script><figcaption><b>Figura 8.2</b> Priorità fisse ed EDF su tre task modificabili. L'analisi del tempo di risposta riguarda Rate Monotonic.</figcaption></figure>
+
+<h2 id="edf"><span class="num">8.4</span> Priorità dinamiche: EDF</h2>
+
+<p><dfn>EDF</dfn> (<i>Earliest Deadline First</i>) esegue sempre il lavoro con la scadenza <b>assoluta</b> più vicina. La priorità appartiene al singolo lavoro, non al task, e cambia nel tempo.</p>
+
+<div class="riq teo" id="teo-edf"><p class="testa"><b>Proposizione 8.4</b> Fattibilità con EDF</p>
+<p>Un insieme di task periodici indipendenti con <math display="inline"><mrow><msub><mi>D</mi><mi>i</mi></msub><mo>=</mo><msub><mi>T</mi><mi>i</mi></msub></mrow></math>, su un processore con prelazione e senza costi di cambio, rispetta tutte le scadenze con EDF se e solo se <math display="inline"><mrow><mi>U</mi><mo>≤</mo><mn>1</mn></mrow></math>.</p>
+</div>
+
+<p><i>Dimostrazione.</i> La necessità è evidente: con <math display="inline"><mrow><mi>U</mi><mo>&gt;</mo><mn>1</mn></mrow></math> il lavoro richiesto cresce più in fretta del tempo disponibile. Per la sufficienza, si supponga che una scadenza venga mancata all'istante <math display="inline"><mrow><mi>d</mi></mrow></math>. Sia <math display="inline"><mrow><msub><mi>t</mi><mn>0</mn></msub></mrow></math> l'ultimo istante prima di <math display="inline"><mrow><mi>d</mi></mrow></math> in cui non erano pendenti lavori attivati in precedenza con scadenza entro <math display="inline"><mrow><mi>d</mi></mrow></math>. Da <math display="inline"><mrow><msub><mi>t</mi><mn>0</mn></msub></mrow></math> a <math display="inline"><mrow><mi>d</mi></mrow></math> il processore non è mai inattivo ed esegue solo lavori attivati da <math display="inline"><mrow><msub><mi>t</mi><mn>0</mn></msub></mrow></math> in poi, con scadenza entro <math display="inline"><mrow><mi>d</mi></mrow></math>. Il task <math display="inline"><mrow><mi>i</mi></mrow></math> ne genera al massimo <math display="inline"><mrow><mo>⌊</mo><mo>(</mo><mi>d</mi><mo>−</mo><msub><mi>t</mi><mn>0</mn></msub><mo>)</mo><mo>/</mo><msub><mi>T</mi><mi>i</mi></msub><mo>⌋</mo></mrow></math>. Il lavoro richiesto è quindi al più</p>
+
+<div class="formula"><math display="block"><mrow><munder><mo movablelimits="false">∑</mo><mi>i</mi></munder><mo>⌊</mo><mfrac><mrow><mi>d</mi><mo>−</mo><msub><mi>t</mi><mn>0</mn></msub></mrow><mrow><msub><mi>T</mi><mi>i</mi></msub></mrow></mfrac><mo>⌋</mo><msub><mi>C</mi><mi>i</mi></msub><mo>≤</mo><mo>(</mo><mi>d</mi><mo>−</mo><msub><mi>t</mi><mn>0</mn></msub><mo>)</mo><munder><mo movablelimits="false">∑</mo><mi>i</mi></munder><mfrac><mrow><msub><mi>C</mi><mi>i</mi></msub></mrow><mrow><msub><mi>T</mi><mi>i</mi></msub></mrow></mfrac><mo>=</mo><mo>(</mo><mi>d</mi><mo>−</mo><msub><mi>t</mi><mn>0</mn></msub><mo>)</mo><mi>U</mi></mrow></math></div>
+
+<p>Poiché una scadenza è stata mancata, il lavoro richiesto supera <math display="inline"><mrow><mi>d</mi><mo>−</mo><msub><mi>t</mi><mn>0</mn></msub></mrow></math>. Ne segue <math display="inline"><mrow><mi>U</mi><mo>&gt;</mo><mn>1</mn></mrow></math>, contro l'ipotesi. ∎</p>
+
+<div class="scorri" tabindex="0"><table id="tab-rm-edf"><caption><b>Tabella 8.2</b> Due politiche a confronto</caption>
+<thead><tr><th></th><th>Priorità fisse (RM)</th><th>EDF</th></tr></thead>
+<tbody>
+<tr><td>Utilizzazione garantita</td><td>dal 69% al 100%, secondo i periodi</td><td>100%</td></tr>
+<tr><td>Realizzazione</td><td>mappa di bit, tempo costante</td><td>coda ordinata per scadenza</td></tr>
+<tr><td>In sovraccarico</td><td>i task più urgenti non risentono dei meno urgenti</td><td>può fallire qualsiasi task, a catena</td></tr>
+<tr><td>Analisi con risorse condivise</td><td>consolidata</td><td>più complessa</td></tr>
+<tr><td>Diffusione</td><td>quasi tutti gli RTOS</td><td>Linux, sistemi specializzati</td></tr>
+</tbody></table></div>
+
+<p>La terza riga spiega gran parte delle scelte industriali. Con priorità fisse si sa <b>in anticipo</b> chi soffrirà in caso di errore di stima. Attenzione però: con RM il primo a soffrire è il task con periodo lungo, non quello meno importante. Se è critico, occorre abbreviarne il periodo suddividendo il lavoro.</p>
+
+<h2 id="reale"><span class="num">8.5</span> Dal modello al sistema reale</h2>
+
+<h3 id="costi"><span class="num">8.5.1</span> Costi e blocchi</h3>
+
+<p>Ogni lavoro provoca al massimo due cambi di contesto: uno quando inizia, uno quando termina e lascia riprendere chi aveva interrotto. Se un cambio costa <math display="inline"><mrow><mi>s</mi></mrow></math>, basta sostituire <math display="inline"><mrow><msub><mi>C</mi><mi>i</mi></msub></mrow></math> con <math display="inline"><mrow><msub><mi>C</mi><mi>i</mi></msub><mo>+</mo><mn>2</mn><mi>s</mi></mrow></math>. Con i circa 2,3 µs misurati per <code>OS_Yield</code> (<a href="cap05.html">capitolo 5</a>) si aggiungono 4,7 µs: irrilevanti con un periodo di 10 ms, quasi il 5% con uno di 100 µs. Per una garanzia si usa il valore massimo misurato, non la mediana, e si aggiunge un margine.</p>
+
+<p>Il blocco <math display="inline"><mrow><msub><mi>B</mi><mi>i</mi></msub></mrow></math> comprende tutto ciò che un'attività <b>meno</b> urgente può imporre: sezioni critiche del kernel, sezioni protette da mutex, system call non interrompibili. È il termine che si dimentica più spesso. Un solo mutex usato male può renderlo illimitato, come mostra il capitolo 12.</p>
+
+<p>Anche le interruzioni vanno contate. Si modellano come task sporadici più urgenti di tutti gli altri, con la durata del gestore e la frequenza massima della sorgente. Una sorgente senza limite di frequenza rende impossibile ogni garanzia.</p>
+
+<h3 id="aperiodici"><span class="num">8.5.2</span> Eventi irregolari</h3>
+
+<p>Un comando dell'utente non ha periodo né frequenza massima. Eseguirlo a priorità bassa lo rende lento; a priorità alta mette a rischio le scadenze. La soluzione è un <dfn>server</dfn>: un task periodico con una riserva di tempo <math display="inline"><mrow><msub><mi>C</mi><mi>s</mi></msub></mrow></math> ogni <math display="inline"><mrow><msub><mi>T</mi><mi>s</mi></msub></mrow></math>, che serve le richieste irregolari finché la riserva non è esaurita. Il carico imposto agli altri è così limitato, qualunque sia il numero delle richieste. Contano però le regole con cui la riserva si consuma e si ricarica <span class="cita">[<a href="bibliografia.html#buttazzo">Buttazzo</a>]</span>. Un <i>polling server</i>, che perde la riserva se non trova richieste, si analizza come un task periodico qualsiasi. Un <i>deferrable server</i>, che la conserva, risponde prima, ma può usarne due consecutive a cavallo di una ricarica: disturba più di un task periodico e richiede un'analisi specifica.</p>
+
+<h2 id="linux"><span class="num">8.6</span> Linux come sistema real-time</h2>
+
+<p>Linux offre tre politiche real-time. Con <code>SCHED_FIFO</code> e <code>SCHED_RR</code> si possono assegnare le priorità secondo RM. <code>SCHED_DEADLINE</code> realizza EDF: un task dichiara durata, scadenza e periodo, e il kernel applica due protezioni <span class="cita">[<a href="bibliografia.html#linuxdl">Linux deadline</a>]</span>.</p>
+<ul>
+<li><b>Controllo di ammissione.</b> La richiesta viene rifiutata se l'utilizzazione complessiva supera il limite.</li>
+<li><b>Riserva di tempo</b> (<i>Constant Bandwidth Server</i>). Un task che supera la durata dichiarata viene sospeso fino al periodo successivo. L'errore di uno non ricade sugli altri.</li>
+</ul>
+<p>Per impostazione predefinita, se task ordinari attendono la CPU, Linux 6.12 riserva loro circa 50 ms ogni secondo. Ciò permette all'operatore di intervenire se un task <code>SCHED_FIFO</code> entra in un ciclo infinito.</p>
+
+<p>Resta il termine <math display="inline"><mrow><msub><mi>B</mi><mi>i</mi></msub></mrow></math>. In un kernel generico le sezioni non interrompibili sono molte e di durata variabile. Il progetto <dfn>PREEMPT_RT</dfn>, incluso in Linux dalla versione 6.12 <span class="cita">[<a href="bibliografia.html#linuxrt">Linux RT</a>]</span>, ne trasforma la maggior parte in sezioni interrompibili: i gestori di interruzione diventano thread e quasi tutti gli spinlock diventano mutex. Riduce molto il ritardo massimo, ma non lo <b>dimostra</b>: il codice è troppo esteso per un'analisi completa.</p>
+
+<h2 id="magenta"><span class="num">8.7</span> Le garanzie di MagentaRTOS</h2>
+
+<p>MagentaRTOS offre gli elementi necessari: 32 priorità fisse, scelta in tempo costante, attivazioni periodiche senza deriva (<a href="cap09.html">capitolo 9</a>) e mutex con ereditarietà di priorità. <b>Non offre</b> EDF, riserve di tempo, controllo di ammissione né un segnale automatico in caso di scadenza mancata.</p>
+
+<p>Un task periodico si scrive così:</p>
+
+<pre class="libero"><code>os_tick_t sveglia = OS_GetTicks();
+for (;;) {
+    leggi_e_controlla();
+    if (OS_DelayUntil(&amp;sveglia, 10) == OS_ERR_OVERRUN) {
+        mancate++;                       /* il lavoro ha superato il periodo */
+    }
+}</code></pre>
+
+<p>Il codice <code>OS_ERR_OVERRUN</code> indica che l'istante successivo era già trascorso. È il solo strumento di rilevazione, e funziona soltanto se il programma lo controlla. Avvisa inoltre a lavoro finito: se il task non termina, non avvisa affatto.</p>
+
+<p>Tre aspetti limitano oggi una garanzia formale:</p>
+<ol>
+<li>Le system call non sono interrompibili dai task. La più lunga determina <math display="inline"><mrow><msub><mi>B</mi><mi>i</mi></msub></mrow></math> per tutti, e quelle che scrivono in Flash durano millisecondi. Un sistema con scadenze brevi deve evitarle durante il funzionamento a regime.</li>
+<li>L'inserimento nella lista dei task in attesa di un istante è lineare nel numero di elementi. Con un insieme fisso di task il limite esiste, ma va calcolato.</li>
+<li>I tempi misurati sono massimi <b>osservati</b>, non limiti dimostrati.</li>
+</ol>
+<p>MagentaRTOS è quindi adatto a scadenze di tipo <i>soft</i> e <i>firm</i>. Per quelle <i>hard</i> l'architettura è corretta, ma manca il lavoro di analisi.</p>
+
+<h2 id="multicore"><span class="num">8.8</span> Più processori</h2>
+
+<p>I risultati precedenti riguardano un solo processore e non si estendono. Con <math display="inline"><mrow><mi>m</mi></mrow></math> processori e una coda unica EDF non è più ottimo, e può mancare scadenze con un'utilizzazione di poco superiore a 1. Bastano <math display="inline"><mrow><mi>m</mi></mrow></math> task leggeri con periodo breve e uno pesante con periodo appena più lungo: i leggeri partono tutti insieme e il pesante resta senza tempo sufficiente. È noto come <dfn>effetto Dhall</dfn>. Molti sistemi assegnano perciò ogni task a un processore fisso e analizzano ciascuno separatamente.</p>
+
+<h2 id="errori"><span class="num">8.9</span> Errori tipici</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 8.3</b> Errori frequenti nell'analisi real-time</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Assegnare le priorità secondo l'importanza</td><td>scadenze mancate anche a basso carico</td><td>ordinare per periodo o scadenza</td></tr>
+<tr><td>Usare la durata media come <math display="inline"><mrow><msub><mi>C</mi><mi>i</mi></msub></mrow></math></td><td>garanzia priva di valore</td><td>valore massimo con margine</td></tr>
+<tr><td>Trascurare <math display="inline"><mrow><msub><mi>B</mi><mi>i</mi></msub></mrow></math></td><td>analisi corretta di un sistema diverso</td><td>elencare tutte le sezioni non interrompibili</td></tr>
+<tr><td>Concludere da <math display="inline"><mrow><mi>U</mi></mrow></math> oltre il limite che il sistema fallirà</td><td>hardware sovradimensionato</td><td>calcolare i tempi di risposta</td></tr>
+<tr><td>Provare il sistema solo con fasi casuali</td><td>il caso peggiore non viene osservato</td><td>attivare tutti i task insieme</td></tr>
+<tr><td>Ignorare un superamento del periodo</td><td>il ritardo si accumula in silenzio</td><td>contarlo e segnalarlo</td></tr>
+</tbody></table></div>
+
+<h2 id="riepilogo"><span class="num">8.10</span> Riepilogo</h2>
+<ul>
+<li>Un sistema è real-time se la correttezza dipende anche dall'istante della risposta. Conta il caso peggiore.</li>
+<li>Rate Monotonic è la migliore assegnazione a priorità fisse quando scadenza e periodo coincidono.</li>
+<li>Il limite di Liu e Layland è rapido e prudente; l'analisi del tempo di risposta è esatta per task indipendenti; con i blocchi fornisce un limite superiore sicuro.</li>
+<li>EDF raggiunge il 100% di utilizzazione, ma in sovraccarico il comportamento è meno prevedibile.</li>
+<li>Una garanzia vale quanto le sue ipotesi: durate massime, frequenze massime, blocchi.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">8.11</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">8.11.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Per i task <math display="inline"><mrow><mo>(</mo><mn>1</mn><mo>,</mo><mn>5</mn><mo>)</mo></mrow></math>, <math display="inline"><mrow><mo>(</mo><mn>2</mn><mo>,</mo><mn>8</mn><mo>)</mo></mrow></math> e <math display="inline"><mrow><mo>(</mo><mn>4</mn><mo>,</mo><mn>20</mn><mo>)</mo></mrow></math> calcolare l'utilizzazione e applicare il limite di Liu e Layland. Calcolare poi i tempi di risposta con RM.</li>
+<li>Classificare come hard, firm o soft: pacemaker, videochiamata, invio della posta, frenata assistita, borsa elettronica. Indicare in quali casi la risposta dipende dal contesto.</li>
+<li>Un'interruzione arriva al massimo 2000 volte al secondo e il suo gestore dura al massimo 30 µs. Quale utilizzazione le va attribuita?</li>
+</ol>
+<h3 id="es-medio"><span class="num">8.11.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Per i task <math display="inline"><mrow><mo>(</mo><mn>20</mn><mo>,</mo><mn>100</mn><mo>)</mo></mrow></math>, <math display="inline"><mrow><mo>(</mo><mn>40</mn><mo>,</mo><mn>150</mn><mo>)</mo></mrow></math> e <math display="inline"><mrow><mo>(</mo><mn>100</mn><mo>,</mo><mn>350</mn><mo>)</mo></mrow></math> calcolare i tempi di risposta. Qual è il massimo blocco <math display="inline"><mrow><msub><mi>B</mi><mn>3</mn></msub></mrow></math> che il terzo può tollerare?</li>
+<li>Nel sistema iniziale, <math display="inline"><mrow><mo>(</mo><mn>2</mn><mo>,</mo><mn>5</mn><mo>)</mo></mrow></math> e <math display="inline"><mrow><mo>(</mo><mn>4</mn><mo>,</mo><mn>7</mn><mo>)</mo></mrow></math>, proseguire i diagrammi RM ed EDF fino a 35 e contare le scadenze mancate. Perché basta arrivare a 35 per EDF?</li>
+<li>Dimostrare che due task armonici, con <math display="inline"><mrow><msub><mi>T</mi><mn>2</mn></msub><mo>=</mo><mi>k</mi><msub><mi>T</mi><mn>1</mn></msub></mrow></math> e <math display="inline"><mrow><mi>k</mi></mrow></math> intero, sono schedulabili con RM se <math display="inline"><mrow><mi>U</mi><mo>≤</mo><mn>1</mn></mrow></math>.</li>
+</ol>
+<h3 id="es-alto"><span class="num">8.11.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Un task critico ha periodo 100 ms e durata 20 ms; un altro, non critico, periodo 30 ms e durata 5 ms. In caso di sovraccarico deve essere protetto il primo. Proporre una trasformazione che lo permetta restando in RM e calcolarne il costo.</li>
+<li>Estendere l'analisi al caso in cui un task possa attivarsi con un ritardo variabile, al massimo <math display="inline"><mrow><msub><mi>J</mi><mi>j</mi></msub></mrow></math>, rispetto all'istante periodico teorico. Modificare l'equazione e giustificare la modifica.</li>
+<li><i>Laboratorio.</i> Aggiungere a MagentaRTOS un controllo della durata: un task dichiara un tempo massimo di CPU per periodo e, se lo supera, viene sospeso fino al successivo. Indicare quali campi aggiungere al TCB, dove misurare il tempo, con quale risoluzione e che cosa fare se il task possiede un mutex.</li>
+</ol>
+
+<h2 id="letture"><span class="num">8.12</span> Letture consigliate</h2>
+<ul>
+<li>L'articolo di Liu e Layland, da cui nasce la disciplina: è breve e ancora leggibile <span class="cita">[<a href="bibliografia.html#liu73">Liu 1973</a>]</span>.</li>
+<li>Il testo di Buttazzo, riferimento completo su server, risorse condivise e sovraccarico <span class="cita">[<a href="bibliografia.html#buttazzo">Buttazzo</a>]</span>.</li>
+<li>La documentazione di <code>SCHED_DEADLINE</code>, che discute anche il caso multiprocessore <span class="cita">[<a href="bibliografia.html#linuxdl">Linux deadline</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="prec" href="cap07.html">Capitolo precedente: Scheduling</a><a class="succ" href="cap09.html">Capitolo successivo: Il tempo</a></nav>
+</main>
+</body>
+</html>

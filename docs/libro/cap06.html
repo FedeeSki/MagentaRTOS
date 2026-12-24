@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>6. System call e confine tra utente e kernel</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html" aria-current=page><span class="num">6</span>System call e confine tra utente e kernel</a><ol class=sez><li><a href="#problema">6.1 Il problema: una richiesta che inganna</a></li><li><a href="#passaggio">6.2 Attraversare il confine</a></li><li><a href="#smistamento">6.3 Lo smistamento</a></li><li><a href="#validazione">6.4 Non fidarsi dei parametri</a></li><li><a href="#bloccanti">6.5 Chiamate che attendono</a></li><li><a href="#costo">6.6 Quanto costa il confine</a></li><li><a href="#linux">6.7 Il percorso in Linux</a></li><li><a href="#magenta">6.8 Le scelte di MagentaRTOS</a></li><li><a href="#api">6.9 Progettare un'interfaccia</a></li><li><a href="#errori">6.10 Errori tipici</a></li><li><a href="#riepilogo">6.11 Riepilogo</a></li><li><a href="#esercizi">6.12 Esercizi</a></li><li><a href="#letture">6.13 Letture consigliate</a></li></ol></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li class="futuro"><span class="num">10</span>Corse critiche e sezioni critiche</li><li class="futuro"><span class="num">11</span>Semafori, mutex, monitor, eventi</li><li class="futuro"><span class="num">12</span>Inversione di priorità e deadlock</li><li class="futuro"><span class="num">13</span>Comunicazione tra processi</li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li class="futuro"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</li><li class="futuro"><span class="num">15</span>MMU e MPU</li><li class="futuro"><span class="num">16</span>Capability e modello di sicurezza</li><li class="futuro"><span class="num">17</span>Guasti: contenimento e recupero</li></ol><h2>Parte V. I/O e persistenza</h2><ol><li class="futuro"><span class="num">18</span>Driver, DMA e buffering</li><li class="futuro"><span class="num">19</span>File system</li><li class="futuro"><span class="num">20</span>Rete: dal driver ai socket</li><li class="futuro"><span class="num">21</span>Accesso remoto sicuro</li></ol><h2>Parte VI. Spazio utente</h2><ol><li class="futuro"><span class="num">22</span>Shell, terminali e programmi</li><li class="futuro"><span class="num">23</span>Compilatori e macchine virtuali</li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte II. Esecuzione</p><h1><span>6</span> System call e confine tra utente e kernel</h1><p>Un programma non può accedere all'hardware, ma può chiedere al kernel di farlo. Come si attraversa il confine, che cosa si controlla al passaggio e perché un solo controllo dimenticato basta ad annullare tutta la protezione.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi30" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph30" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk30" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><path class="ap2" d="M260 10V95"/><path class="ap2" d="M260 155V240"/><path class="ap3" d="M20 125H500"/><path class="ap1" d="M20 45H235"/><path class="ap1" d="M20 205H235"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>spiegare perché una system call non può essere una normale chiamata di funzione;</li>
+<li>descrivere il passaggio di parametri e risultati in Linux e in MagentaRTOS;</li>
+<li>scrivere un controllo corretto degli indirizzi ricevuti e dimostrarne la validità;</li>
+<li>riconoscere gli attacchi che sfruttano il kernel come intermediario;</li>
+<li>stimare il costo del confine e i modi per ridurlo.</li>
+</ul>
+<p><b>Prerequisiti:</b> <a href="cap02.html">capitolo 2</a> per i livelli di privilegio, <a href="cap05.html">capitolo 5</a> per le eccezioni.</p>
+</div>
+
+<h2 id="problema"><span class="num">6.1</span> Il problema: una richiesta che inganna</h2>
+
+<p>Un task non privilegiato vuole leggere una password che si trova nella memoria del kernel. Se accede a quell'indirizzo, la MPU lo ferma. Prova allora un'altra strada:</p>
+
+<pre class="libero"><code>OS_ConsoleWrite((const char *)0x20001000, 64, 0);   /* indirizzo del kernel */</code></pre>
+
+<p>Il task non legge nulla: chiede al kernel di <b>stampare</b> 64 byte. Il kernel può leggere tutta la memoria. Se esegue la richiesta senza controllarla, la password appare sul terminale. L'hardware ha funzionato perfettamente, e la protezione è stata comunque aggirata.</p>
+
+<p>L'errore ha un nome, <dfn>confused deputy</dfn>: un intermediario autorevole usa i <b>propri</b> permessi per conto di chi non li ha <span class="cita">[<a href="bibliografia.html#hardy88">Hardy 1988</a>]</span>. Chi progetta il confine deve quindi risolvere due problemi distinti: come passare dall'altra parte, e che cosa accettare.</p>
+
+<h2 id="passaggio"><span class="num">6.2</span> Attraversare il confine</h2>
+
+<h3 id="ingresso"><span class="num">6.2.1</span> Un solo ingresso</h3>
+
+<p>Se un programma potesse aumentare il proprio privilegio e poi saltare dove vuole, salterebbe subito <b>dopo</b> i controlli. Il passaggio deve perciò essere indivisibile: un'unica istruzione alza il privilegio <b>e</b> trasferisce l'esecuzione a un indirizzo scelto dal kernel.</p>
+
+<div class="riq def" id="def-syscall"><p class="testa"><b>Definizione 6.1</b> System call</p>
+<p>Una <b>system call</b> è una richiesta di servizio al kernel, eseguita tramite un'istruzione che, in modo indivisibile, aumenta il privilegio e prosegue da un punto di ingresso stabilito dal kernel.</p>
+</div>
+
+<p>L'istruzione è <code>SVC</code> su Arm M-profile e <code>SYSCALL</code> su x86-64. Il programma non può indicare <b>dove</b> andare, soltanto <b>quale</b> servizio desidera, con un numero. Il kernel usa quel numero per scegliere la funzione.</p>
+
+<figure id="fig-percorso"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 400" role="img" aria-label="Percorso di una system call in MagentaRTOS. Il risultato viene scritto nel frame salvato e arriva al task come valore di R0."><defs><marker id="pi29" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph29" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk29" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="170" y="18" text-anchor="middle">Task, non privilegiato</text><text class="tb" x="660" y="18" text-anchor="middle">Kernel, privilegiato</text><line class="lt" x1="415" y1="28" x2="415" y2="390"/><rect class="us" x="30" y="40" width="280" height="50" rx="0"/><text class="tb" x="170.0" y="61.0" text-anchor="middle">OS_SemWait(h, 100)</text><text class="tp" x="170.0" y="78.0" text-anchor="middle">R0 = h, R1 = 100</text><rect class="us" x="30" y="116" width="280" height="44" rx="0"/><text class="tb" x="170.0" y="142.5" text-anchor="middle">svc #15</text><path class="l" d="M170 92L170 112" marker-end="url(#pi29)"/><rect class="hw" x="520" y="116" width="280" height="44" rx="0"/><text class="t" x="660.0" y="142.5" text-anchor="middle">salva 8 registri, cambia modo</text><path class="lh" d="M312 138L516 138" marker-end="url(#ph29)"/><rect class="kr" x="520" y="184" width="280" height="44" rx="0"/><text class="t" x="660.0" y="210.5" text-anchor="middle">controlla il frame, legge 15</text><rect class="kr" x="520" y="252" width="280" height="44" rx="0"/><text class="t" x="660.0" y="278.5" text-anchor="middle">controlla ed esegue</text><rect class="kr" x="520" y="320" width="280" height="44" rx="0"/><text class="t" x="660.0" y="346.5" text-anchor="middle">frame.R0 = esito</text><path class="l" d="M660 162L660 180" marker-end="url(#pi29)"/><path class="l" d="M660 230L660 248" marker-end="url(#pi29)"/><path class="l" d="M660 298L660 316" marker-end="url(#pi29)"/><rect class="us" x="30" y="320" width="280" height="44" rx="0"/><text class="t" x="170.0" y="346.5" text-anchor="middle">riprende con R0 = esito</text><path class="lh" d="M516 342L314 342" marker-end="url(#ph29)"/><text class="tp" x="405" y="128" text-anchor="end">eccezione</text><text class="tp" x="425" y="332" text-anchor="start">ritorno</text></svg></div><figcaption><b>Figura 6.1</b> Percorso di una system call in MagentaRTOS. Il risultato viene scritto nel frame salvato e arriva al task come valore di R0.</figcaption></figure>
+
+<h3 id="convenzione"><span class="num">6.2.2</span> La convenzione di chiamata</h3>
+
+<p>Parametri e risultato viaggiano nei registri, perché leggerli non richiede di fidarsi di alcun puntatore.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-convenzione"><caption><b>Tabella 6.1</b> Convenzioni a confronto</caption>
+<thead><tr><th></th><th>Linux su x86-64</th><th>MagentaRTOS</th></tr></thead>
+<tbody>
+<tr><td>istruzione</td><td><code>syscall</code></td><td><code>svc #n</code></td></tr>
+<tr><td>numero del servizio</td><td>registro <code>rax</code></td><td>dentro l'istruzione, 8 bit</td></tr>
+<tr><td>parametri</td><td><code>rdi, rsi, rdx, r10, r8, r9</code></td><td><code>R0–R3</code></td></tr>
+<tr><td>risultato</td><td><code>rax</code></td><td><code>R0</code>, più <code>R1</code> se a 64 bit</td></tr>
+<tr><td>errore</td><td>valore tra −4095 e −1</td><td>valore negativo</td></tr>
+<tr><td>chi salva i registri</td><td>il kernel, via software</td><td>l'hardware, poi il kernel se serve</td></tr>
+</tbody></table></div>
+
+<p>Un programma C non usa direttamente questi registri. Chiama una funzione di libreria, detta <dfn>wrapper</dfn>, che prepara i registri ed esegue l'istruzione. In Linux il wrapper trasforma anche gli errori: il valore −2 diventa un risultato −1 e la variabile <code>errno</code> assume il valore 2, cioè <code>ENOENT</code>.</p>
+
+<p>In MagentaRTOS il wrapper è quasi vuoto. La convenzione delle funzioni C pone già i primi quattro parametri in <code>R0–R3</code>, esattamente dove il kernel li cerca:</p>
+
+<figure class="codice"><figcaption>Un wrapper completo <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1740-L1743">os_syscall.c, righe 1740–1743</a></figcaption><pre tabindex="0"><code>__attribute__((naked)) <b>os_status_t</b> OS_SemWait(<b>os_handle_t</b> handle, <b>uint32_t</b> timeout_ms) {
+    (<b>void</b>)handle; (<b>void</b>)timeout_ms;
+    __asm <b>volatile</b> (<span class="n">"svc #15\n\tbx lr"</span>);
+}</code></pre></figure>
+
+<h2 id="smistamento"><span class="num">6.3</span> Lo smistamento</h2>
+
+<div class="riq alg" id="alg-svc"><p class="testa"><b>Algoritmo 6.1</b> Ingresso di una system call in MagentaRTOS</p>
+<pre><code>SVC:                                        // l'hardware ha già salvato R0–R3, R12, LR, PC, xPSR
+  1  frame ← PSP
+  2  se il frame non è interamente nello stack del task: guasto del task
+  3  n ← byte all'indirizzo frame.PC − 2    // il numero scritto nell'istruzione SVC
+  4  scegli in base a n:
+  5      servizio noto:  controlla i parametri, esegui, frame.R0 ← esito
+  6      altrimenti:     frame.R0 ← errore
+  7  ritorna dall'eccezione                 // l'hardware ricarica i registri dal frame</code></pre>
+</div>
+
+<p>Il passo 3 ricorre a un espediente. Il numero è scritto nell'istruzione stessa, e il <code>PC</code> salvato indica l'istruzione <b>successiva</b>: poiché <code>SVC</code> occupa due byte, il numero si trova nel primo di essi, due posizioni prima.</p>
+
+<figure class="codice"><figcaption>Lettura del numero di servizio <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/port/os_port_asm.s#L156-L159">os_port_asm.s, righe 156–159</a></figcaption><pre tabindex="0"><code><b>svcall_dispatch:</b>
+    <i>/* Extract SVC immediate from [Stacked_PC - 2] */</i>
+    <b>LDR</b>     R1, [R0, <span class="n">#24</span>]
+    <b>LDRB</b>    R1, [R1, #-<span class="n">2</span>]</code></pre></figure>
+
+<p>Il passo 2 è facile da dimenticare. Il kernel sta per leggere e scrivere attraverso <code>PSP</code>, un registro che il task può influenzare. Prima di usarlo va trattato come qualsiasi altro dato non affidabile.</p>
+
+<p>Un dettaglio favorevole riguarda i registri. Al ritorno l'hardware ricarica <code>R1–R3</code> e <code>R12</code> dal frame: i valori usati dal kernel non raggiungono il task. Dove i registri sono gestiti dal software bisogna provvedere in modo esplicito, altrimenti ogni chiamata lascia trapelare qualche frammento di dati interni.</p>
+
+<h2 id="validazione"><span class="num">6.4</span> Non fidarsi dei parametri</h2>
+
+<h3 id="intervalli"><span class="num">6.4.1</span> Controllare un intervallo</h3>
+
+<p>Una richiesta contiene un indirizzo <math display="inline"><mrow><mi>p</mi></mrow></math> e una lunghezza <math display="inline"><mrow><mi>n</mi></mrow></math>. Si deve verificare che l'area appartenga interamente a una zona <math display="inline"><mrow><mo>[</mo><mi>a</mi><mo>,</mo><mi>b</mi><mo>)</mo></mrow></math> consentita al chiamante. La versione spontanea è sbagliata:</p>
+
+<pre class="libero"><code>if (p &gt;= a &amp;&amp; p + n &lt;= b)  /* ERRATO */</code></pre>
+
+<p>Gli indirizzi sono interi a 32 bit e la somma può superare il massimo, ripartendo da zero. Con <math display="inline"><mrow><mi>p</mi><mo>=</mo></mrow></math> <code>0x20040000</code> e <math display="inline"><mrow><mi>n</mi><mo>=</mo></mrow></math> <code>0xF0000000</code> la somma vale <code>0x10040000</code>, minore di <math display="inline"><mrow><mi>b</mi></mrow></math>: il controllo accetta un'area di quasi 4 GB. La forma corretta usa una sottrazione che non può andare sotto zero.</p>
+
+<div class="riq teo" id="teo-intervallo"><p class="testa"><b>Proposizione 6.1</b> Controllo di un intervallo senza overflow</p>
+<p>Siano <math display="inline"><mrow><mi>a</mi><mo>≤</mo><mi>b</mi></mrow></math>, <math display="inline"><mrow><mi>p</mi></mrow></math> e <math display="inline"><mrow><mi>n</mi></mrow></math> interi senza segno a <math display="inline"><mrow><mi>w</mi></mrow></math> bit. L'espressione <math display="inline"><mrow><mi>p</mi><mo>≥</mo><mi>a</mi><mo>∧</mo><mi>p</mi><mo>≤</mo><mi>b</mi><mo>∧</mo><mi>n</mi><mo>≤</mo><mi>b</mi><mo>−</mo><mi>p</mi></mrow></math>, calcolata in aritmetica a <math display="inline"><mrow><mi>w</mi></mrow></math> bit e in quest'ordine, è vera se e solo se <math display="inline"><mrow><mi>a</mi><mo>≤</mo><mi>p</mi></mrow></math> e <math display="inline"><mrow><mi>p</mi><mo>+</mo><mi>n</mi><mo>≤</mo><mi>b</mi></mrow></math> negli interi matematici.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Se il secondo confronto è vero, <math display="inline"><mrow><mi>b</mi><mo>−</mo><mi>p</mi><mo>≥</mo><mn>0</mn></mrow></math> e il suo valore è minore di <math display="inline"><mrow><msup><mn>2</mn><mi>w</mi></msup></mrow></math>: la sottrazione macchina coincide con quella matematica. Il terzo confronto equivale allora a <math display="inline"><mrow><mi>p</mi><mo>+</mo><mi>n</mi><mo>≤</mo><mi>b</mi></mrow></math>. Viceversa, se <math display="inline"><mrow><mi>a</mi><mo>≤</mo><mi>p</mi></mrow></math> e <math display="inline"><mrow><mi>p</mi><mo>+</mo><mi>n</mi><mo>≤</mo><mi>b</mi></mrow></math>, da <math display="inline"><mrow><mi>n</mi><mo>≥</mo><mn>0</mn></mrow></math> segue <math display="inline"><mrow><mi>p</mi><mo>≤</mo><mi>b</mi></mrow></math>, e i tre confronti sono veri. ∎</p>
+
+<p>È lo schema usato dal kernel, prima per lo stack del chiamante, poi per i suoi domini di memoria e infine per la Flash:</p>
+
+<figure class="codice"><figcaption>Controllo di un'area ricevuta da un task <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L216-L253">os_syscall.c, righe 216–253</a></figcaption><pre tabindex="0"><code><b>bool</b> OS_Syscall_ValidateUserBuffer(<b>const</b> <b>os_tcb_t</b> *tcb, <b>uintptr_t</b> ptr, <b>size_t</b> len, <b>bool</b> write) {
+    <b>if</b> (tcb == <b>NULL</b>) {
+        <b>return</b> <b>false</b>;
+    }
+    <b>if</b> (len == <span class="n">0U</span>) {
+        <b>return</b> <b>true</b>;
+    }
+    <b>if</b> (ptr == <span class="n">0U</span>) {
+        <b>return</b> <b>false</b>;
+    }
+
+    <i>/* Privileged tasks (e.g., Console) are trusted; still reject wraparound */</i>
+    <b>if</b> ((tcb-&gt;flags &amp; OS_TASK_FLAG_PRIVILEGED) != <span class="n">0U</span>) {
+        <b>return</b> (ptr + len) &gt;= ptr;
+    }
+
+    <b>uintptr_t</b> stk_base = (<b>uintptr_t</b>)tcb-&gt;stack_base;
+    <b>uintptr_t</b> stk_top  = stk_base + (<b>uintptr_t</b>)tcb-&gt;stack_size_bytes;
+    <b>uintptr_t</b> stk_lo   = write ? (stk_base + (<b>uintptr_t</b>)OS_CTX_SW_FRAME_MAX) : stk_base;
+
+    <b>if</b> (stk_top &gt; stk_lo &amp;&amp; ptr &gt;= stk_lo &amp;&amp; ptr &lt;= stk_top &amp;&amp; len &lt;= (stk_top - ptr)) {
+        <b>return</b> <b>true</b>;
+    }
+
+    <b>if</b> (ptr_in_user_mpu_domain(tcb, ptr, len, write, <b>true</b>)) {
+        <b>return</b> <b>true</b>;
+    }
+
+    <b>if</b> (!write) {
+        <b>uintptr_t</b> fl_lo = OS_Port_FlashStart();
+        <b>uintptr_t</b> fl_hi = OS_Port_FlashEnd();
+        <b>if</b> (fl_hi &gt; fl_lo &amp;&amp; ptr &gt;= fl_lo &amp;&amp; ptr &lt;= fl_hi &amp;&amp; len &lt;= (fl_hi - ptr)) {
+            <b>return</b> <b>true</b>;
+        }
+    }
+
+    <b>return</b> <b>false</b>;
+}</code></pre></figure>
+
+<figure id="sim-validazione"><div class="sim" id="sim-sim06"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim06.js" defer></script><figcaption><b>Figura 6.2</b> Le due versioni del controllo a confronto, con aritmetica a 32 bit.</figcaption></figure>
+
+<p>La funzione contiene altre tre scelte istruttive.</p>
+<ul>
+<li><b>Lettura e scrittura sono distinte.</b> La Flash è ammessa solo in lettura, i dati condivisi in sola lettura non sono ammessi in scrittura.</li>
+<li><b>La fine della Flash è anticipata.</b> Il limite esclude un'area riservata alle credenziali: un task non può farsele stampare.</li>
+<li><b>I 104 byte dello stack con gli indirizzi più bassi non sono scrivibili</b> tramite il kernel, perché servono a salvare il contesto.</li>
+</ul>
+
+<h3 id="permessi"><span class="num">6.4.2</span> I permessi del chiamante, non del kernel</h3>
+
+<p>Ogni controllo riceve come primo argomento il TCB del chiamante. È la difesa contro l'intermediario confuso: la domanda non è «il kernel può leggere qui?», ma «<b>chi chiede</b> può leggere qui?». Lo stesso principio vale per le operazioni:</p>
+
+<figure class="codice"><figcaption>Tre condizioni prima di toccare un piedino <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1092-L1110">os_syscall.c, righe 1092–1110</a></figcaption><pre tabindex="0"><code>        <b>case</b> SYSCALL_GPIO_SET: {
+            <b>uint32_t</b> pin = frame[<span class="n">0</span>];
+            <b>uint32_t</b> val = frame[<span class="n">1</span>];
+            <i>/* Per-task capability + GPIO pin bitmask (never allows CYW43 23/24/25/29 by default) */</i>
+            <b>if</b> (currentTCB == <b>NULL</b> ||
+                (currentTCB-&gt;caps &amp; OS_CAP_GPIO) == <span class="n">0U</span> ||
+                pin &gt;= <span class="n">32U</span> ||
+                ((currentTCB-&gt;allowed_gpio_mask &amp; (<span class="n">1UL</span> &lt;&lt; pin)) == <span class="n">0U</span>)) {
+                frame[<span class="n">0</span>] = (<b>uint32_t</b>)OS_ERR_PERM;
+                <b>break</b>;
+            }
+#ifndef MAGENTA_HOST_TEST
+            gpio_put(pin, val != <span class="n">0U</span>);
+#<b>else</b>
+            (<b>void</b>)val;
+#endif
+            frame[<span class="n">0</span>] = (<b>uint32_t</b>)OS_OK;
+            <b>break</b>;
+        }</code></pre></figure>
+
+<h3 id="toctou"><span class="num">6.4.3</span> Il valore può cambiare dopo il controllo</h3>
+
+<p>Superato il controllo, i dati restano nella memoria del chiamante. Se un altro thread li modifica tra la verifica e l'uso, il kernel lavora su valori mai verificati. È la vulnerabilità <dfn>TOCTOU</dfn> (<i>time of check to time of use</i>).</p>
+
+<div class="riq alg" id="alg-copia"><p class="testa"><b>Algoritmo 6.2</b> Uso sicuro di una struttura ricevuta</p>
+<pre><code>ERRATO:                                   CORRETTO:
+  se p→lunghezza &gt; MAX: errore              locale ← copia di *p        // una sola lettura
+  copia(buffer, p→dati, p→lunghezza)        se locale.lunghezza &gt; MAX: errore
+                                            copia(buffer, locale.dati, locale.lunghezza)</code></pre>
+</div>
+
+<p>Nella versione errata <code>lunghezza</code> viene letta due volte. La regola è semplice: <b>copiare prima, controllare la copia, usare solo la copia</b>. Lo pseudocodice lascia implicito il controllo degli indirizzi, necessario in entrambi i casi.</p>
+
+<p>In MagentaRTOS il gestore non può essere interrotto da un altro task: ha un solo core in uso, e il cambio di contesto ha priorità inferiore. Il rischio diminuisce, ma non scompare. Se un task si blocca inviando un messaggio, il kernel ne leggerà il buffer <b>più tardi</b>, quando altri task sono stati eseguiti; se il buffer è in un'area condivisa, può essere cambiato. La copia immediata resta la scelta più sicura, anche perché il kernel potrebbe in futuro usare entrambi i core.</p>
+
+<h3 id="uscita"><span class="num">6.4.4</span> Anche l'uscita va controllata</h3>
+
+<p>Quando il kernel restituisce una struttura, il compilatore può avervi inserito byte di riempimento per allineare i campi. Se non vengono inizializzati, contengono ciò che si trovava prima sullo stack del kernel. MagentaRTOS prepara perciò una copia interna, la azzera <b>per intero</b> e poi la compila:</p>
+
+<figure class="codice"><figcaption>Risposta senza residui <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1036-L1042">os_syscall.c, righe 1036–1042</a></figcaption><pre tabindex="0"><code><b>os_task_info_t</b> kinfo;
+memset(&amp;kinfo, <span class="n">0</span>, <b>sizeof</b>(kinfo));
+<b>os_status_t</b> st = OS_Kernel_GetTaskInfo(idx, &amp;kinfo);
+<b>if</b> (st == OS_OK) {
+    os_byte_copy((<b>void</b> *)user_ptr, &amp;kinfo, <b>sizeof</b>(kinfo));
+}
+frame[<span class="n">0</span>] = (<b>uint32_t</b>)st;</code></pre></figure>
+
+<p>La struttura restituita è inoltre diversa dal TCB e non contiene puntatori del kernel. Rivelare indirizzi interni non dà accesso diretto, ma aiuta a costruire altri attacchi.</p>
+
+<h2 id="bloccanti"><span class="num">6.5</span> Chiamate che attendono</h2>
+
+<p>Una lettura da una coda vuota non può restituire subito un risultato. Il gestore toglie il task dalla coda dei pronti e richiede un cambio di contesto. L'esito verrà scritto più tardi, quando un altro task invierà un messaggio.</p>
+
+<p>Il kernel conserva quindi nel TCB l'indirizzo della posizione di <code>R0</code> nel frame del task sospeso. Chi lo sveglia scrive lì il risultato:</p>
+
+<figure class="codice"><figcaption>Il risultato arriva da chi sveglia il task <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_kernel.c#L200-L203">os_kernel.c, righe 200–203</a></figcaption><pre tabindex="0"><code><b>if</b> (tcb-&gt;wait_ret_slot != <b>NULL</b>) {
+    *(tcb-&gt;wait_ret_slot) = (<b>uint32_t</b>)result;
+    tcb-&gt;wait_ret_slot = <b>NULL</b>;
+}</code></pre></figure>
+
+<p>Il task riprende dopo la propria <code>SVC</code> e trova <code>R0</code> con il valore corretto. Non può accorgersi che tra le due istruzioni sono passati secondi.</p>
+
+<p>In Unix esiste un caso ulteriore: un segnale può interrompere l'attesa. La chiamata restituisce allora <code>EINTR</code>, oppure viene ripetuta automaticamente. Un altro caso sono i risultati parziali, che il kernel non completa da solo: <code>read</code> e <code>write</code> possono trasferire meno byte del richiesto, e il programma deve ripetere la chiamata per la parte restante.</p>
+
+<h2 id="costo"><span class="num">6.6</span> Quanto costa il confine</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-costo"><caption><b>Tabella 6.2</b> Costo su un PC con Linux 7.0 (Intel Core Ultra 7 366H), mediana di 101 prove su due tipi di core</caption>
+<thead><tr><th>Operazione</th><th>Core veloce</th><th>Core efficiente</th></tr></thead>
+<tbody>
+<tr><td>chiamata di una funzione vuota</td><td>0,7 ns</td><td>1,0 ns</td></tr>
+<tr><td><code>clock_gettime</code> senza entrare nel kernel (vDSO)</td><td>11 ns</td><td>18 ns</td></tr>
+<tr><td><code>getppid</code>, quasi solo il passaggio</td><td>50 ns</td><td>100 ns</td></tr>
+<tr><td><code>clock_gettime</code> come system call</td><td>78 ns</td><td>139 ns</td></tr>
+<tr><td><code>read</code> di 1 byte da <code>/dev/zero</code></td><td>83 ns</td><td>158 ns</td></tr>
+<tr><td><code>read</code> di 64 KB da <code>/dev/zero</code></td><td>782 ns</td><td>1827 ns</td></tr>
+</tbody></table></div>
+
+<p>In MagentaRTOS la system call più breve richiede 116 cicli, cioè 0,77 µs a 150 MHz (<a href="cap05.html">capitolo 5</a>). In cicli il costo è dello stesso ordine; in tempo è da otto a quindici volte maggiore, perché il processore è molto più lento.</p>
+
+<p>Le ultime due righe indicano il rimedio principale. Leggere 64 KB un byte alla volta costerebbe <math display="inline"><mrow><mn>65536</mn><mo>·</mo><mn>83</mn></mrow></math> ns, cioè 5,4 ms; con una sola chiamata meno di 1 µs. Il costo del confine è fisso: conviene <b>attraversarlo poche volte con molto lavoro</b>. Per questo la libreria C accumula i caratteri di <code>printf</code> in un buffer.</p>
+
+<p>Esistono altre due strategie. La prima è <b>non attraversarlo</b>: Linux inserisce in ogni processo una piccola libreria, il <dfn>vDSO</dfn>, e accanto alcune pagine di sola lettura con i dati necessari: il processo calcola l'ora senza entrare nel kernel. La seconda è <b>accodare</b>: con <code>io_uring</code> programma e kernel condividono due code circolari, una per le richieste e una per i risultati. In cambio il kernel deve controllare dati che si trovano in memoria condivisa, dove il problema TOCTOU è sempre presente.</p>
+
+<h2 id="linux"><span class="num">6.7</span> Il percorso in Linux</h2>
+
+<p>Su x86-64 l'ingresso è <code>entry_SYSCALL_64</code> <span class="cita">[<a href="bibliografia.html#linuxentry">Linux entry</a>]</span>. A differenza di Arm M-profile, l'hardware fa pochissimo: salva l'indirizzo di ritorno in <code>rcx</code> e i flag in <code>r11</code>, poi cambia privilegio. Non cambia nemmeno lo stack. Il codice iniziale deve quindi trovare lo stack del kernel, cambiare tabelle delle pagine quando la protezione contro Meltdown è attiva, salvare tutti i registri e azzerarli, prima di chiamare codice C.</p>
+
+<p>Per i puntatori Linux non può limitarsi a confrontare intervalli. Un indirizzo valido può corrispondere a una pagina non ancora caricata, e accedervi provoca un guasto <b>nel kernel</b>. Le funzioni <code>copy_from_user</code> e <code>copy_to_user</code> affrontano il caso: le loro istruzioni di accesso sono elencate in una tabella e, se una di esse provoca un guasto non risolvibile, il gestore salta a un codice di recupero. La funzione restituisce allora il numero di byte <b>non</b> copiati, e chi l'ha chiamata risponde con l'errore <code>EFAULT</code>.</p>
+
+<p>L'hardware aggiunge una rete di sicurezza. Con le funzioni SMAP su x86 e PAN su Arm A-profile, il kernel <b>non può</b> accedere per errore alla memoria utente: deve abilitare l'accesso in modo esplicito, e lo fa solo in quelle funzioni. Un puntatore non controllato provoca un arresto anziché una vulnerabilità.</p>
+
+<h2 id="magenta"><span class="num">6.8</span> Le scelte di MagentaRTOS</h2>
+
+<p>MagentaRTOS definisce 52 servizi, numerati da 0 a 51, contro gli oltre 300 di Linux. Le differenze derivano in gran parte dalla MPU.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-scelte"><caption><b>Tabella 6.3</b> Conseguenze delle scelte di MagentaRTOS</caption>
+<thead><tr><th>Scelta</th><th>Vantaggio</th><th>Costo</th></tr></thead>
+<tbody>
+<tr><td>Tutta la memoria è sempre presente</td><td>il controllo degli intervalli è sufficiente</td><td>nessuna memoria virtuale</td></tr>
+<tr><td>Il kernel vede tutta la memoria</td><td>accesso diretto ai dati dei task</td><td>nessuna rete di sicurezza come SMAP</td></tr>
+<tr><td>Il gestore non è interrompibile dai task</td><td>strutture del kernel sempre coerenti</td><td>un servizio lungo ritarda anche il tick</td></tr>
+<tr><td>Task privilegiati considerati affidabili</td><td>meno controlli per la rete</td><td>un loro errore coinvolge tutto il sistema</td></tr>
+</tbody></table></div>
+
+<p>La terza riga pone un limite al tempo di risposta. Una scrittura su Flash eseguita in una system call può durare millisecondi, durante i quali nessun task viene eseguito. MagentaRTOS dopo tali operazioni riallinea il contatore del tempo con il timer hardware (<a href="cap09.html">capitolo 9</a>). Un kernel <i>preemptible</i>, come Linux nelle configurazioni che lo prevedono, può invece sospendere il proprio lavoro; richiede però di proteggere ogni struttura condivisa.</p>
+
+<h2 id="api"><span class="num">6.9</span> Progettare un'interfaccia</h2>
+
+<p>Un'interfaccia di sistema dura decenni, perché modificarla rende inutilizzabili i programmi esistenti. Alcuni criteri hanno retto alla prova.</p>
+<ul>
+<li><b>I numeri non si riusano.</b> Un servizio rimosso lascia un vuoto che restituisce errore.</li>
+<li><b>I bit sconosciuti si rifiutano.</b> Ignorarli impedisce di assegnare loro un significato in futuro: esisteranno programmi che li impostano per caso.</li>
+<li><b>Gli oggetti si indicano con identificatori</b>, non con indirizzi. Un numero si può controllare; un puntatore del kernel in mano a un programma no (capitolo 13).</li>
+<li><b>Controllo e azione stanno nella stessa chiamata.</b> «Il file esiste?» seguito da «crealo» lascia un intervallo in cui la risposta può cambiare. <code>open</code> con <code>O_CREAT | O_EXCL</code> svolge entrambe le operazioni in modo indivisibile.</li>
+</ul>
+
+<h2 id="errori"><span class="num">6.10</span> Errori tipici</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 6.4</b> Errori frequenti al confine</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Controllare <code>p + n &lt;= b</code></td><td>overflow, accesso a tutta la memoria</td><td><code>p &lt;= b &amp;&amp; n &lt;= b - p</code></td></tr>
+<tr><td>Usare un indice ricevuto senza controllarne anche il segno</td><td>accesso prima dell'inizio della tabella</td><td>indici senza segno, un solo confronto</td></tr>
+<tr><td>Leggere due volte un dato dell'utente</td><td>TOCTOU</td><td>copiarlo una volta</td></tr>
+<tr><td>Restituire una struttura non azzerata</td><td>rivelazione di dati interni</td><td>azzerare prima di compilare</td></tr>
+<tr><td>Ignorare il risultato di <code>write</code></td><td>dati persi senza avviso</td><td>ripetere per la parte restante</td></tr>
+<tr><td>Dimenticare il controllo in un solo servizio</td><td>l'intera protezione è annullata</td><td>controlli centralizzati, prove con dati casuali</td></tr>
+</tbody></table></div>
+
+<h2 id="riepilogo"><span class="num">6.11</span> Riepilogo</h2>
+<ul>
+<li>L'istruzione di ingresso alza il privilegio e sceglie la destinazione in un unico passo indivisibile.</li>
+<li>Il kernel agisce per conto del chiamante, quindi deve applicare i permessi del chiamante.</li>
+<li>Gli intervalli si controllano con una sottrazione protetta. I dati si copiano una volta, si controllano e si usa la copia.</li>
+<li>Una chiamata bloccante scrive il proprio risultato in un secondo momento, nel frame del task sospeso.</li>
+<li>Il costo del passaggio è fisso: si riduce raggruppando il lavoro.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">6.12</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">6.12.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Quali di queste funzioni devono richiedere una system call in Linux? <code>strlen</code>, <code>open</code>, <code>malloc</code>, <code>getpid</code>, <code>sqrt</code>. Motivare i casi dubbi.</li>
+<li>Con <math display="inline"><mrow><mi>a</mi><mo>=</mo></mrow></math> <code>0x20010000</code> e <math display="inline"><mrow><mi>b</mi><mo>=</mo></mrow></math> <code>0x20011000</code>, stabilire quali richieste sono valide: (a) <math display="inline"><mrow><mi>p</mi><mo>=</mo></mrow></math> <code>0x20010F00</code>, <math display="inline"><mrow><mi>n</mi><mo>=</mo><mn>256</mn></mrow></math>; (b) <math display="inline"><mrow><mi>p</mi><mo>=</mo></mrow></math> <code>0x20010F00</code>, <math display="inline"><mrow><mi>n</mi><mo>=</mo><mn>257</mn></mrow></math>; (c) <math display="inline"><mrow><mi>p</mi><mo>=</mo><mi>b</mi></mrow></math>, <math display="inline"><mrow><mi>n</mi><mo>=</mo><mn>0</mn></mrow></math>; (d) <math display="inline"><mrow><mi>p</mi><mo>=</mo></mrow></math> <code>0x20010010</code>, <math display="inline"><mrow><mi>n</mi><mo>=</mo></mrow></math> <code>0xFFFFFFF8</code>. Per ciascuna indicare anche la risposta del controllo errato.</li>
+<li>Un programma scrive 1 MB su un file, 16 byte per volta. Con un costo fisso di 80 ns per chiamata, quanto tempo spende nel passaggio? E con blocchi da 4 KB?</li>
+</ol>
+<h3 id="es-medio"><span class="num">6.12.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Un kernel riceve una struttura con un puntatore a un secondo buffer. Elencare nell'ordine tutte le operazioni necessarie per leggere entrambi in modo sicuro.</li>
+<li>In MagentaRTOS un task esegue <code>svc #200</code>. Descrivere che cosa accade. Che cosa accadrebbe se il numero venisse usato direttamente come indice di una tabella di 52 funzioni?</li>
+<li>Una funzione scrive un buffer per intero con <code>write</code>. Realizzarla in C gestendo scritture parziali ed <code>EINTR</code>.</li>
+</ol>
+<h3 id="es-alto"><span class="num">6.12.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Un task si blocca in attesa di un messaggio e indica un buffer nel proprio stack, a un indirizzo <b>inferiore</b> al frame della chiamata. Il controllo degli intervalli lo accetta. Che cosa può andare storto quando il messaggio arriva? Confrontare la risposta con <code>OS_Syscall_ValidateBlockingOut</code>.</li>
+<li>Progettare un servizio che esegua un elenco di richieste con un solo passaggio. Definire il comportamento in caso di errore a metà, il limite alla lunghezza e l'effetto sul tempo massimo di risposta del sistema.</li>
+<li><i>Laboratorio.</i> Aggiungere a MagentaRTOS un servizio che restituisca minimo, massimo e media di un vettore di interi. Scrivere prima i test su PC per i casi non validi, compresi overflow del prodotto tra numero di elementi e dimensione, puntatore non allineato e vettore vuoto.</li>
+</ol>
+
+<h2 id="letture"><span class="num">6.13</span> Letture consigliate</h2>
+<ul>
+<li>L'articolo di Hardy sull'intermediario confuso: tre pagine, all'origine del concetto <span class="cita">[<a href="bibliografia.html#hardy88">Hardy 1988</a>]</span>.</li>
+<li>Il codice di ingresso di Linux per x86-64, con commenti dettagliati <span class="cita">[<a href="bibliografia.html#linuxentry">Linux entry</a>]</span>.</li>
+<li>Il capitolo di xv6 su trap e system call, che mostra l'intero percorso in poche centinaia di righe <span class="cita">[<a href="bibliografia.html#xv6">xv6</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="prec" href="cap05.html">Capitolo precedente: Interruzioni, eccezioni e cambio di contesto</a><a class="succ" href="cap07.html">Capitolo successivo: Scheduling</a></nav>
+</main>
+</body>
+</html>

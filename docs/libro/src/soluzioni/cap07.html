@@ -1,0 +1,17 @@
+<p><b>1.</b> FIFO: A 0–5, B 5–8, C 8–9; completamenti 5, 7, 7, media 6,33. SRTF: A 0–1, B 1–2, C 2–3, B 3–5, A 5–9; completamenti 9, 4, 1, media 4,67. Round Robin: A 0–2, B 2–4, C 4–5, A 5–7, B 7–8, A 8–9; completamenti 9, 7, 3, media 6,33.</p>
+
+<p><b>2.</b> $\text{0x00010409} = 2^{16} + 2^{10} + 2^3 + 2^0$: priorità 16, 10, 3 e 0. Il bit più alto è il 16, preceduto da 15 zeri: <code>CLZ</code> vale 15 e la scelta è $31 - 15 = 16$.</p>
+
+<p><b>3.</b> Con $s / (q + s)$: 16,7%; 1,96%; 0,20%; 0,02%.</p>
+
+<p><b>4.</b> I pesi sono 1024, 1024 e 335, somma 2383: 43,0%, 43,0% e 14,1%. Con 10, 10 e 15 i pesi sono 110, 110 e 36, somma 256: 43,0%, 43,0% e 14,1%. Le quote non cambiano, perché contano solo le differenze di <i>nice</i>; piccole discrepanze derivano dall'arrotondamento della tabella.</p>
+
+<p><b>5.</b> A arriva a 0 e dura 10; B arriva a 1 e dura 1. Se si esegue subito A, i completamenti sono 10 e 10, media 10. Se si attende 1, si esegue B da 1 a 2 e poi A da 2 a 12: completamenti 12 e 1, media 6,5. Uno scheduler reale non può sfruttarlo, perché non sa che B arriverà. Con la prelazione il problema scompare: SRTF ottiene 11 e 1, media 6.</p>
+
+<p><b>6.</b> In ogni periodo di 1000 µs un task esegue nei $d$ µs tra il tick e l'arrivo di H, l'altro nei $900 - d$ successivi. A riceve $(900 - d) / 900$ e B riceve $d / 900$. Per $d = 100$: 88,9% e 11,1%; per 300: 66,7% e 33,3%; per 500: 44,4% e 55,6%; per 700: 22,2% e 77,8%. È equa solo per $d = 450$ µs.</p>
+
+<p><b>7.</b> Azzerando, A riceve il 37,0%, il 44,5%, il 51,9% e il 59,3% per ritardi di 100, 300, 500 e 700 µs: lo squilibrio diminuisce, ma resta. Il turno può terminare solo quando lo scheduler interviene, quindi quasi sempre dura più di 1000 µs, e l'eccesso dipende dal punto del periodo in cui il task ha iniziato. Se A e B iniziano sempre negli stessi punti, uno dei due eccede ogni volta di più, e azzerando il debito viene dimenticato. Riportandolo, chi ha ecceduto termina prima il turno seguente e le differenze si compensano. Il tetto serve perché un task rimasto a lungo senza concorrenti può aver usato la CPU per secondi: senza limite, all'arrivo di un pari dovrebbe «restituire» tutto quel tempo, cedendo il turno a ogni intervento dello scheduler.</p>
+
+<p><b>8.</b> Due livelli: 32 parole da 32 bit per le priorità e una parola di riepilogo, in cui il bit $i$ indica se la parola $i$ è diversa da zero. Servono 33 parole e due <code>CLZ</code>: il primo sceglie la parola, il secondo il bit. Inserimento e rimozione aggiornano al massimo due parole. Con $32^k$ livelli si usa un albero di altezza $k$: $k$ operazioni <code>CLZ</code> e $(32^k - 1) / 31$ parole. Il tempo è costante per $k$ fissato, logaritmico nel numero di priorità.</p>
+
+<p><b>9.</b> La fase tra H e il tick avanza di 1 µs a ogni periodo e percorre tutti i valori possibili in circa un secondo. Gli squilibri di segno opposto si compensano e, su intervalli lunghi rispetto a un secondo, le quote tendono al 50%. Su intervalli più brevi restano diseguali. Il caso peggiore nasce dunque da un periodo <b>esattamente</b> uguale a quello del tick, frequente proprio nei sistemi progettati con cura. Con un multiplo dipende dal numero di rotazioni per periodo: con 2 ms la ripartizione torna equa, con 3 ms no.</p>

@@ -1,0 +1,268 @@
+<div class="sommario"><p>Più attività sono pronte e il processore è uno solo: a chi tocca? Gli algoritmi di scheduling, gli obiettivi inconciliabili che perseguono e ciò che accade quando un'idea semplice incontra un kernel vero.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>definire e calcolare tempo di completamento, di attesa e di risposta;</li>
+<li>applicare FIFO, SJF, SRTF, Round Robin e priorità a un carico dato;</li>
+<li>dimostrare l'ottimalità di SJF e il limite di risposta di Round Robin;</li>
+<li>spiegare la ripartizione proporzionale usata da Linux;</li>
+<li>realizzare uno scheduler a priorità in tempo costante e riconoscerne i limiti di equità.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:4]] per gli stati dei task, [[cap:5]] per il cambio di contesto. Le scadenze sono trattate nel [[cap:8]].</p>
+</div>
+
+<h2 id="problema">Il problema: chi è il prossimo</h2>
+
+<p>Su un computer si compila un programma grande mentre si scrive un testo. La compilazione userebbe volentieri tutta la CPU per dieci minuti. L'editor ne ha bisogno per un millisecondo a ogni tasto, ma <b>subito</b>. Se si serve prima la compilazione, il testo compare in ritardo; se si interrompe la compilazione a ogni occasione, si spreca tempo in cambi di contesto.</p>
+
+<p>Lo <dfn>scheduler</dfn> è la parte del kernel che decide quale task pronto eseguire. Conviene separare due aspetti: il <b>meccanismo</b>, cioè il cambio di contesto, uguale per tutti, e la <b>politica</b>, cioè la scelta. Questo capitolo riguarda la seconda.</p>
+
+<h2 id="misure">Che cosa si vuole ottenere</h2>
+
+<div class="def" id="def-tempi" data-titolo="Misure di uno scheduling">
+<p>Per un task $i$ con arrivo $a_i$, durata $c_i$, primo istante di esecuzione $s_i$ e fine $f_i$ si definiscono: <b>tempo di completamento</b> $f_i - a_i$; <b>tempo di risposta</b> $s_i - a_i$; <b>tempo di attesa</b> $f_i - a_i - c_i$.</p>
+</div>
+
+<p>A queste si aggiungono due proprietà dell'intero sistema: il <b>rendimento</b>, frazione di tempo dedicata a lavoro utile, e l'<b>equità</b>, cioè la vicinanza tra tempo ricevuto e tempo dovuto. Nei sistemi real-time «tempo di risposta» indica invece il tempo fino alla <b>fine</b> del lavoro; il [[cap:8]] adotterà quel significato.</p>
+
+<p>Nessuna politica ottimizza tutto. Un elaboratore che lavora a lotti privilegia rendimento e completamento; un sistema interattivo la risposta; un sistema di controllo la prevedibilità, anche a danno della media.</p>
+
+<p>Uno scheduler può inoltre essere con o senza <dfn>prelazione</dfn> (<i>preemption</i>). Con prelazione, può togliere la CPU a un task che la vorrebbe ancora. Senza, deve attendere che il task si blocchi, termini o la ceda.</p>
+
+<h2 id="classici">Quattro algoritmi sullo stesso carico</h2>
+
+<p>Si considerino quattro task: P1 arriva a 0 e dura 7, P2 arriva a 2 e dura 4, P3 arriva a 4 e dura 1, P4 arriva a 5 e dura 4. Chi arriva nell'istante in cui scade un quanto si accoda prima del task interrotto.</p>
+
+<figure id="fig-gantt" data-fig="gantt">Lo stesso carico con quattro politiche. Round Robin usa un quanto di 2.</figure>
+
+<table id="tab-confronto">
+<caption>Medie sul carico della figura, trascurando i cambi di contesto</caption>
+<thead><tr><th>Politica</th><th>Prelazione</th><th>Completamento</th><th>Risposta</th><th>Attesa</th></tr></thead>
+<tbody>
+<tr><td>FIFO</td><td>no</td><td>8,75</td><td>4,75</td><td>4,75</td></tr>
+<tr><td>SJF</td><td>no</td><td>8,00</td><td>4,00</td><td>4,00</td></tr>
+<tr><td>SRTF</td><td>sì</td><td>7,00</td><td>0,50</td><td>3,00</td></tr>
+<tr><td>Round Robin</td><td>sì</td><td>9,00</td><td>1,50</td><td>5,00</td></tr>
+</tbody></table>
+
+<h3 id="fifo">FIFO</h3>
+<p>Si serve chi è arrivato prima. È semplice, non lascia indietro nessuno, ma un task lungo in testa ritarda tutti gli altri. È l'<dfn>effetto convoglio</dfn>: P3, che dura 1, ne attende 7.</p>
+
+<h3 id="sjf">Prima il più breve</h3>
+<p>SJF (<i>Shortest Job First</i>) sceglie il task pronto di durata minore. SRTF (<i>Shortest Remaining Time First</i>) ne è la versione con prelazione: confronta le durate <b>rimanenti</b> anche a ogni arrivo.</p>
+
+<div class="teo" id="teo-sjf" data-titolo="Ottimalità di SJF">
+<p>Se tutti i task sono disponibili dall'istante 0 e si conoscono le durate, eseguirli in ordine di durata crescente rende minimo il tempo medio di completamento tra tutti gli scheduling senza prelazione.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Si consideri un ordine che non sia crescente. Esistono allora due task consecutivi $i, j$ con $c_i &gt; c_j$. Se la coppia inizia all'istante $t$, i completamenti sono $t + c_i$ e $t + c_i + c_j$. Scambiandoli diventano $t + c_j$ e $t + c_j + c_i$: la somma diminuisce di $c_i - c_j &gt; 0$, e gli altri task non cambiano. Un ordine non crescente non è quindi ottimo. Gli ordini sono finiti, dunque un ottimo esiste ed è crescente. ∎</p>
+
+<p>Il difetto è nell'ipotesi: le durate di solito non si conoscono. Si possono <b>stimare</b> dal passato, supponendo che un task si comporti come di recente. Con la media esponenziale, la nuova stima $\tau$ si ottiene dalla precedente e dall'ultima durata osservata $x$:</p>
+
+$$\tau_{n+1} = \alpha x_n + (1 - \alpha) \tau_n, \quad 0 < \alpha \le 1$$
+
+<p>Resta un secondo difetto. Se continuano ad arrivare task brevi, uno lungo può attendere per sempre: è la <dfn>starvation</dfn>.</p>
+
+<h3 id="rr">Round Robin</h3>
+
+<p>Ogni task riceve la CPU per un <dfn>quanto</dfn> $q$; se non ha finito torna in fondo alla coda.</p>
+
+<div class="teo" id="teo-rr" data-titolo="Limite di risposta di Round Robin">
+<p>Con al più $n$ task pronti, quanto $q$ e costo di cambio $s$, un task appena inserito in coda ottiene la CPU entro $(n - 1)(q + s) + s$.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Davanti al nuovo task ci sono al massimo $n - 1$ task, compreso quello in esecuzione. Chi arriva dopo si accoda dietro. Ciascuno dei precedenti occupa la CPU per non più di $q$ ed è seguito da un cambio: in tutto $(n-1)(q+s)$. L'ultimo termine $s$ copre un cambio eventualmente già in corso all'arrivo. ∎</p>
+
+<p>Il limite non dipende dalle durate: è il pregio di Round Robin. La frazione di tempo sprecata è invece $s / (q + s)$. Un quanto piccolo migliora la risposta e peggiora il rendimento. In MagentaRTOS il quanto è 1 ms e il cambio in <code>PendSV</code> costa circa 1,8 µs: lo spreco è circa lo 0,2%, esclusi il gestore del tick e i costi indiretti sulla cache.</p>
+
+<p>La tabella mostra anche il prezzo. con $q = 2$, su questo carico, Round Robin ha il <b>peggior</b> completamento medio: alternando i task, tende a farli finire tutti tardi.</p>
+
+<figure id="sim-scheduling" data-sim="sim07">Confronto tra politiche su un carico modificabile. Ogni casella è un'unità di tempo.</figure>
+
+<h3 id="mlfq">Code a più livelli</h3>
+
+<p>La politica <dfn>MLFQ</dfn> (<i>Multi-Level Feedback Queue</i>) cerca di avvicinarsi a SRTF senza conoscere le durate. Usa più code, con priorità diversa, e osserva il comportamento:</p>
+
+<div class="alg" id="alg-mlfq" data-titolo="Regole di una coda a più livelli">
+<pre><code>  1  esegui un task della coda non vuota di priorità più alta, a turno
+  2  un task nuovo entra nella coda più alta
+  3  se ha consumato il tempo previsto per il livello: scende di uno
+  4  se si blocca prima: resta al suo livello
+  5  ogni S millisecondi: tutti tornano nella coda più alta</code></pre>
+</div>
+
+<p>I task interattivi si bloccano presto e restano in alto; quelli di calcolo scendono. La regola 5 evita la starvation. La 3 deve contare il tempo <b>complessivo</b> trascorso nel livello: se si azzerasse a ogni blocco, un programma potrebbe cedere la CPU un attimo prima della fine del quanto e conservare la priorità massima. Una politica basata sul comportamento va progettata pensando a chi cercherà di sfruttarla [@ostep].</p>
+
+<h2 id="proporzionale">Ripartizione proporzionale</h2>
+
+<p>Un'altra impostazione rinuncia a indovinare e parte dall'equità. A ogni task si assegna un <b>peso</b> $w_i$, e si vuole che riceva una frazione di CPU pari a $w_i / \sum_j w_j$, dove la somma riguarda i task che si contendono <b>la stessa</b> CPU.</p>
+
+<p>Si misura per ogni task il <dfn>tempo virtuale</dfn>: quando esegue per $\Delta t$, il suo contatore aumenta di</p>
+
+$$\Delta v_i = \Delta t \cdot \frac{w_0}{w_i}$$
+
+<p>dove $w_0$ è il peso di riferimento. Un task pesante «invecchia» lentamente. Eseguendo sempre quello con tempo virtuale minore, i contatori restano vicini. Se in un lungo intervallo sono cresciuti della stessa quantità $V$, ciascuno ha ricevuto $V w_i / w_0$: tempi proporzionali ai pesi, come richiesto.</p>
+
+<h3 id="eevdf">Lo scheduler di Linux</h3>
+
+<p>Per i task ordinari Linux ha usato questa idea dal 2007 con CFS (<i>Completely Fair Scheduler</i>). Dalla versione 6.6 adotta <dfn>EEVDF</dfn> (<i>Earliest Eligible Virtual Deadline First</i>) [@stoica95], che aggiunge il controllo della latenza [@linuxfair]:</p>
+<ul>
+<li>un task è <b>ammissibile</b> se non ha ricevuto più della quota dovuta;</li>
+<li>ogni task ha una <b>scadenza virtuale</b>: l'istante virtuale in cui dovrebbe aver completato la porzione di CPU richiesta;</li>
+<li>tra gli ammissibili si sceglie quello con la scadenza più vicina.</li>
+</ul>
+<p>Un task che chiede porzioni brevi ha scadenze vicine, quindi viene servito prima, <b>senza</b> ricevere più tempo in totale. Quota e latenza diventano due parametri distinti. I task sono conservati in un albero rosso-nero, e la scelta costa $O(\log n)$.</p>
+
+<p>I pesi derivano dal valore <i>nice</i>, tra −20 e 19: a 0 corrisponde 1024, a 5 corrisponde 335, a −5 corrisponde 3121. Ogni passo cambia il peso di circa il 25%, quindi una differenza di <i>nice</i> produce sempre lo stesso <b>rapporto</b> tra i tempi, qualunque sia il punto di partenza.</p>
+
+<table id="tab-classi">
+<caption>Principali politiche di Linux, dalla più urgente</caption>
+<thead><tr><th>Politica</th><th>Criterio</th><th>Impiego</th></tr></thead>
+<tbody>
+<tr><td><code>SCHED_DEADLINE</code></td><td>scadenza reale più vicina</td><td>attività periodiche con garanzie</td></tr>
+<tr><td><code>SCHED_FIFO</code> e <code>SCHED_RR</code>, di pari livello</td><td>priorità fissa; tra pari, senza e con quanto</td><td>real-time</td></tr>
+<tr><td><code>SCHED_OTHER</code></td><td>ripartizione proporzionale</td><td>programmi ordinari</td></tr>
+</tbody></table>
+
+<h2 id="priorita">Priorità fisse con prelazione</h2>
+
+<p>Un RTOS ha un obiettivo diverso: non l'equità, ma la garanzia che il lavoro urgente venga eseguito per primo. La politica più diffusa è anche la più semplice.</p>
+
+<div class="def" id="def-prio" data-titolo="Priorità fisse con prelazione">
+<p>In ogni istante in cui lo scheduler può intervenire, la CPU è assegnata a un task pronto di priorità <b>massima</b>. A parità di priorità si applica una regola secondaria, spesso Round Robin.</p>
+</div>
+
+<p>La starvation qui non è un difetto accidentale, è il comportamento richiesto: un task urgente che non si ferma mai blocca tutti gli altri. La responsabilità passa a chi assegna le priorità.</p>
+
+<p>Attenzione ai versi, che cambiano da sistema a sistema. In MagentaRTOS e in FreeRTOS un numero <b>maggiore</b> indica più urgenza. Per le interruzioni di Cortex-M vale il contrario, come per i valori <i>nice</i> di Unix.</p>
+
+<h3 id="costante">Scegliere in tempo costante</h3>
+
+<p>Cercare il massimo in una lista di $n$ task costa $O(n)$, e il tempo dello scheduler dipenderebbe dal carico. Con un numero fisso di priorità si può fare meglio: una coda per priorità e una parola in cui il bit $p$ vale 1 se la coda $p$ non è vuota.</p>
+
+<figure id="fig-coda" data-fig="coda">La struttura dei pronti in MagentaRTOS. CLZ conta gli zeri iniziali della mappa e fornisce la priorità massima.</figure>
+
+<div class="alg" id="alg-o1" data-titolo="Scelta in tempo costante">
+<pre><code>SCEGLI:
+  1  p ← 31 − CLZ(mappa)              // bit a 1 più significativo
+  2  restituisci testa[p]
+
+INSERISCI(t):
+  3  aggiungi t in fondo alla lista circolare testa[t.p]
+  4  mappa ← mappa OR 2^t.p
+
+RIMUOVI(t):
+  5  scollega t dalla lista
+  6  se la lista è vuota: mappa ← mappa AND NOT 2^t.p</code></pre>
+</div>
+
+<p>L'istruzione <code>CLZ</code> (<i>count leading zeros</i>) è disponibile su Cortex-M33 e molte altre architetture. Liste doppiamente concatenate e circolari rendono costanti anche inserimento e rimozione: non bisogna scorrerle per trovare né la fine né l'elemento precedente.</p>
+
+<p>La correttezza si fonda su un invariante: <b>il bit $p$ vale 1 se e solo se la coda $p$ contiene almeno un task</b>. Se inoltre la mappa non è mai zero, la scelta è sempre definita. In MagentaRTOS lo garantisce il task Idle, a priorità 0, che non può bloccarsi: le funzioni di attesa lo rifiutano. Quando nessuno ha lavoro, Idle esegue <code>WFI</code> e il processore riduce i consumi.</p>
+
+<h2 id="magenta">Lo scheduler di MagentaRTOS</h2>
+
+{{codice file="Magenta/rtos/src/os_kernel.c" da="^void OS_Scheduler\(void\)" a="^}" titolo="Lo scheduler completo"}}
+
+<p>La funzione è eseguita da <code>PendSV</code> e svolge tre compiti: attribuisce al task uscente il tempo trascorso, fa avanzare la coda dei suoi pari se il turno è finito, sceglie il successivo. Non c'è alcun ciclo: il numero di istruzioni ha un limite che non dipende dal numero di task.</p>
+
+<h3 id="quando">Quando interviene</h3>
+<ul>
+<li>un'operazione rende pronto un task <b>più urgente</b> di quello corrente;</li>
+<li>il task corrente si blocca, dorme, termina o cede la CPU;</li>
+<li>scade un tick e nella coda corrente c'è almeno un altro task.</li>
+</ul>
+<p>Se un task meno urgente diventa pronto non accade nulla: entra in coda e attende. Evitare un cambio inutile è la prima ottimizzazione di uno scheduler.</p>
+
+<h3 id="turno">Un caso di studio: turni disuguali</h3>
+
+<p>Fino a poco tempo fa MagentaRTOS ruotava la coda dei pari in un modo più semplice, e scrivendo questo capitolo si è scoperto che non era equo. La versione originale diceva:</p>
+
+<pre class="libero"><code>if (currentTCB-&gt;state == OS_TASK_STATE_RUNNING) {
+    currentTCB-&gt;state = OS_TASK_STATE_READY;
+    if (ready_heads[p] == currentTCB) {
+        ready_heads[p] = currentTCB-&gt;ready_next;   /* sempre, qualunque sia il motivo */
+    }
+}</code></pre>
+
+<p>Due task A e B hanno la stessa priorità e usano sempre la CPU. Ci si attende che ricevano metà del tempo ciascuno. Un terzo task H, più urgente, si sveglia una volta per millisecondo e lavora 100 µs. L'esperimento esegue su un PC il <b>vero</b> scheduler con un orologio simulato, variando il momento in cui H si sveglia:</p>
+
+<table id="tab-turno">
+<caption>Tempo ricevuto da A e B in 10 secondi simulati</caption>
+<thead><tr><th>Risveglio di H</th><th>A, versione originale</th><th>B, versione originale</th><th>A e B, versione attuale</th></tr></thead>
+<tbody>
+<tr><td>dal tick stesso</td><td>50,0%</td><td>50,0%</td><td>50,0%</td></tr>
+<tr><td>100 µs dopo il tick</td><td>88,9%</td><td>11,1%</td><td>50,0%</td></tr>
+<tr><td>300 µs dopo il tick</td><td>66,7%</td><td>33,3%</td><td>50,0%</td></tr>
+<tr><td>500 µs dopo il tick</td><td>44,4%</td><td>55,6%</td><td>50,0%</td></tr>
+<tr><td>700 µs dopo il tick</td><td>22,2%</td><td>77,8%</td><td>50,0%</td></tr>
+</tbody></table>
+
+<figure id="fig-turno" data-fig="turno">Versione originale: H si sveglia 100 µs dopo il tick. La coda ruota due volte in ogni periodo, sempre negli stessi punti.</figure>
+
+<p>Al tick tocca a B. Dopo 100 µs arriva H: B perde la CPU e anche il resto del turno, perché finisce in fondo. Quando H termina riparte A, che la conserva fino al tick successivo. Poi tutto si ripete, in fase. Se H si sveglia proprio con il tick, i due motivi di cambio coincidono, la rotazione è una sola e l'equità ritorna. Il difetto dipendeva quindi dalla <b>fase</b> tra due eventi periodici: una prova con la fase sbagliata non lo rivela.</p>
+
+<p>POSIX prescrive un comportamento diverso: un task <code>SCHED_RR</code> interrotto da uno più urgente resta in testa alla sua coda e, quando riprende, completa la parte restante del quanto. Non basterebbe però ruotare la coda solo all'arrivo del tick: se in quell'istante fosse sempre in esecuzione H, la coda di A e B non ruoterebbe <b>mai</b>. La versione attuale misura perciò il tempo davvero ricevuto da ciascuno:</p>
+
+{{codice file="Magenta/rtos/src/os_kernel.c" da="^static bool rr_turn_expired" a="^}" titolo="Il turno termina quando il tempo è stato davvero usato"}}
+
+<p>Il tempo che supera il quanto viene addebitato al turno successivo, con un tetto: chi ha ecceduto riceverà meno la volta dopo. La tolleranza di 20 µs evita che un tick misurato come 999 µs conceda un turno doppio. <code>OS_Yield</code> e <code>OS_Delay(0)</code> dichiarano invece concluso il turno, perché il task ha rinunciato di propria volontà.</p>
+
+<p>Il difetto non toccava la garanzia principale: il task più urgente veniva comunque eseguito per primo. Mostra però una regola generale: <b>una proprietà che nessuno ha enunciato, di solito nessuno l'ha verificata</b>. Ora un test del kernel la controlla per sei valori della fase.</p>
+
+<h2 id="multicore">Più processori</h2>
+
+<p>Con più core si aggiungono due decisioni. Una coda unica bilancia il carico da sola, ma tutti i core si contendono lo stesso lock. Una coda per core elimina la contesa e mantiene i dati nella cache del core, ma richiede di <b>spostare</b> i task quando il carico diventa disuguale. Linux usa code separate con bilanciamento periodico, e un core inattivo può prelevare lavoro dagli altri.</p>
+
+<p>MagentaRTOS usa uno solo dei due core dell'RP2350. Le sue sezioni critiche mascherano le interruzioni del core corrente, il che non impedisce all'altro di accedere agli stessi dati. Usare entrambi richiederebbe di sostituire quel meccanismo in tutto il kernel ([[cap:10]]).</p>
+
+<h2 id="errori">Errori tipici e compromessi</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nell'uso delle priorità</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Dare priorità alta alle attività «importanti» anziché a quelle urgenti</td><td>un calcolo lungo blocca le risposte brevi</td><td>decidere in base ai tempi richiesti</td></tr>
+<tr><td>Attendere con un ciclo in un task urgente</td><td>gli altri non vengono mai eseguiti</td><td>bloccarsi su un evento</td></tr>
+<tr><td>Usare le priorità per proteggere dati condivisi</td><td>errori quando cambia una priorità o si aggiunge un core</td><td>usare un mutex</td></tr>
+<tr><td>Assegnare a tutti una priorità diversa</td><td>più cambi di contesto, comportamento difficile da analizzare</td><td>pochi livelli motivati</td></tr>
+<tr><td>Ridurre il quanto per «accelerare»</td><td>più tempo speso nei cambi</td><td>misurare prima il costo di un cambio</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Completamento, risposta ed equità sono obiettivi in conflitto. Una politica si giudica rispetto a un obiettivo dichiarato.</li>
+<li>SJF è ottimo per il completamento medio, ma richiede di conoscere le durate. MLFQ le deduce dal comportamento.</li>
+<li>Round Robin limita la risposta a circa $(n-1)q$, ma spesso peggiora il completamento.</li>
+<li>Linux ripartisce la CPU in proporzione ai pesi e usa scadenze virtuali per la latenza.</li>
+<li>Un RTOS esegue sempre il task pronto più urgente. Mappa di bit e <code>CLZ</code> rendono la scelta indipendente dal numero di task.</li>
+<li>Per essere equo, un turno va misurato sul tempo davvero ricevuto, non sul numero di interruzioni.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Tre task: A arriva a 0 e dura 5, B arriva a 1 e dura 3, C arriva a 2 e dura 1. Disegnare lo scheduling con FIFO, SRTF e Round Robin con $q = 2$, e calcolare il completamento medio. Chi arriva nell'istante in cui scade un quanto precede il task interrotto.</li>
+<li>La mappa dei pronti vale <code>0x00010409</code>. Quali priorità hanno task pronti? Quanto vale <code>CLZ</code> e quale priorità viene scelta?</li>
+<li>Con un cambio di contesto di 2 µs, calcolare la frazione di tempo sprecata per quanti di 10 µs, 100 µs, 1 ms e 10 ms.</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Su un solo core, due programmi con <i>nice</i> 0 e uno con <i>nice</i> 5 usano sempre la CPU. Calcolare la quota di ciascuno. Che cosa cambia se i valori diventano 10, 10 e 15?</li>
+<li>Nella [[teo-sjf]] si elimini l'ipotesi che tutti i task arrivino insieme. Trovare un controesempio con due task in cui, senza prelazione, conviene lasciare la CPU <b>inattiva</b> per un po'.</li>
+<li>Ricavare in forma chiusa i valori della versione originale nella [[tab-turno]] in funzione del ritardo $d$, per $0 &lt; d &lt; 900$ µs. Per quale $d$ la ripartizione è equa?</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>In <code>rr_turn_expired</code> si azzeri il contatore a fine turno invece di riportare l'eccedenza. Ripetere l'esperimento della [[tab-turno]] e spiegare il risultato. Perché l'eccedenza riportata ha un tetto?</li>
+<li>Estendere la struttura a 1024 priorità mantenendo il tempo costante. Quante parole servono e quante operazioni <code>CLZ</code>? Generalizzare a $32^k$ livelli.</li>
+<li><i>Laboratorio.</i> Eseguire <code>docs/libro/src/misure/cap07_turno.c</code> con la versione originale dello scheduler (commit <code>8bc8866</code>), facendo svegliare H ogni 1001 µs invece che una volta per tick. Prevedere il risultato, verificarlo e spiegare perché una piccola differenza di periodo cambia tutto.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>I capitoli di Arpaci-Dusseau su scheduling, MLFQ e ripartizione proporzionale, con simulatori [@ostep].</li>
+<li>Il rapporto originale su EEVDF, per la dimostrazione dei limiti di errore [@stoica95].</li>
+<li>Il codice di <code>pick_eevdf</code> in Linux, preceduto da un lungo commento che ne riassume la teoria [@linuxfair].</li>
+</ul>

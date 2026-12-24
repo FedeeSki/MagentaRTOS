@@ -1,0 +1,319 @@
+<div class="sommario"><p>Perché tra un programma e la macchina serve un intermediario, quali compiti svolge e in quanti modi si può costruire. E che cosa cambia quando anche il tempo fa parte della correttezza.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>definire un sistema operativo attraverso i suoi due ruoli, astrazione e gestione delle risorse;</li>
+<li>distinguere meccanismi e politiche, e riconoscerli in un sistema esistente;</li>
+<li>confrontare kernel monolitico, microkernel e altre strutture, stimandone i costi;</li>
+<li>definire un sistema real-time e spiegare perché «veloce» non basta;</li>
+<li>descrivere l'architettura di MagentaRTOS, compresi i punti in cui si allontana dal modello.</li>
+</ul>
+<p><b>Prerequisiti:</b> linguaggio C, nozioni elementari di architettura.</p>
+</div>
+
+<h2 id="problema">Il problema: due programmi, una macchina</h2>
+
+<p>Un programma può funzionare senza sistema operativo. Su un microcontrollore basta scrivere nei registri giusti:</p>
+
+<pre class="libero"><code>int main(void) {
+    configura_pin(LED);
+    for (;;) {
+        accendi(LED);  attendi_ms(100);   /* ciclo di attesa: occupa la CPU */
+        spegni(LED);   attendi_ms(100);
+    }
+}</code></pre>
+
+<p>Il programma è semplice perché suppone di essere <b>solo</b>. Si aggiunga ora un secondo programma, scritto da un'altra persona, che riceve dati dalla rete. Sorgono quattro problemi:</p>
+<ol>
+<li><b>Tempo.</b> Mentre il primo attende, il secondo non può lavorare.</li>
+<li><b>Spazio.</b> Entrambi credono di poter usare tutta la memoria. Un errore nell'uno può alterare i dati dell'altro.</li>
+<li><b>Dispositivi.</b> Se tutti e due configurano lo stesso pin o la stessa porta seriale, nessuno ottiene ciò che voleva.</li>
+<li><b>Portabilità.</b> Entrambi contengono indirizzi validi solo per quella scheda.</li>
+</ol>
+<p>Accordarsi in anticipo funziona finché i programmi sono pochi, corretti e scritti dallo stesso gruppo. Un sistema operativo sostituisce l'accordo con un <b>arbitro</b>.</p>
+
+<h2 id="definizione">Che cosa fa un sistema operativo</h2>
+
+<div class="def" id="def-so" data-titolo="Sistema operativo">
+<p>Un <b>sistema operativo</b> è il software che gestisce le risorse di un calcolatore per conto dei programmi e offre loro astrazioni più semplici e più sicure dell'hardware sottostante.</p>
+</div>
+
+<div class="def" id="def-kernel" data-titolo="Kernel">
+<p>Il <b>kernel</b> è la parte del sistema operativo che viene eseguita con i privilegi più alti del processore. Tutto il resto, compresi shell, librerie e servizi, può essere un programma ordinario.</p>
+</div>
+
+<figure id="fig-strati" data-fig="strati">Posizione del sistema operativo. Il confine importante è quello tra codice non privilegiato e kernel: lo fa rispettare l'hardware.</figure>
+
+<h3 id="macchina-estesa">Primo ruolo: la macchina estesa</h3>
+
+<p>L'hardware offre settori di Flash, registri e indirizzi fisici. Un programma ha bisogno di file, messaggi e memoria propria. Il sistema operativo costruisce i secondi con i primi. Una buona astrazione nasconde i dettagli che non contano, ma <b>non</b> quelli che contano. Un file nasconde il settore in cui si trovano i dati; non può nascondere che la scrittura può fallire o richiedere tempo.</p>
+
+<table id="tab-astrazioni">
+<caption>Risorsa fisica e astrazione corrispondente</caption>
+<thead><tr><th>Risorsa</th><th>Unix</th><th>MagentaRTOS</th><th>Capitolo</th></tr></thead>
+<tbody>
+<tr><td>CPU</td><td>processo, thread</td><td>task</td><td>4, 7</td></tr>
+<tr><td>Memoria</td><td>spazio di indirizzamento virtuale</td><td>regioni protette, indirizzi fisici</td><td>14, 15</td></tr>
+<tr><td>Disco o Flash</td><td>file e directory</td><td>file e directory, in un solo volume</td><td>19</td></tr>
+<tr><td>Rete</td><td>socket</td><td>socket solo per i servizi privilegiati</td><td>20</td></tr>
+<tr><td>Orologio</td><td>timer, <code>nanosleep</code></td><td><code>OS_Delay</code>, <code>OS_DelayUntil</code></td><td>9</td></tr>
+<tr><td>Collaborazione</td><td>pipe, segnali, memoria condivisa</td><td>code, semafori, mutex, eventi</td><td>11, 13</td></tr>
+</tbody></table>
+
+<h3 id="gestore">Secondo ruolo: il gestore delle risorse</h3>
+
+<p>Una risorsa si può dividere in due modi:</p>
+<ul>
+<li>nel <b>tempo</b> (<i>time multiplexing</i>): gli utenti la usano a turno. È il caso della CPU;</li>
+<li>nello <b>spazio</b> (<i>space multiplexing</i>): ciascuno ne riceve una parte. È il caso della memoria.</li>
+</ul>
+<p>Dividere non basta: occorre anche <b>proteggere</b>, cioè impedire che un programma usi più di ciò che gli è stato assegnato, per errore o di proposito. Senza protezione l'assegnazione è solo una raccomandazione.</p>
+
+<h3 id="politiche">Meccanismi e politiche</h3>
+
+<div class="def" id="def-politica" data-titolo="Meccanismo e politica">
+<p>Un <b>meccanismo</b> stabilisce <i>come</i> si compie un'operazione. Una <b>politica</b> stabilisce <i>quale</i> operazione compiere e quando.</p>
+</div>
+
+<p>Il cambio di contesto è un meccanismo; scegliere il task a cui cedere la CPU è una politica. Il controllo dei permessi su un file è un meccanismo; l'elenco di chi può leggerlo è una politica. Tenerli separati permette di cambiare una scelta senza riscrivere il codice che la realizza [@ostep]. Il principio tornerà in quasi ogni capitolo.</p>
+
+<h2 id="storia">Come ci si è arrivati</h2>
+
+<h3 id="multiprogrammazione">Dalla coda di schede alla multiprogrammazione</h3>
+
+<p>I primi sistemi eseguivano un lavoro alla volta. Durante la lettura di un nastro la CPU, la parte più costosa, restava ferma. La <dfn>multiprogrammazione</dfn> tiene in memoria più programmi e, quando uno attende una periferica, ne esegue un altro.</p>
+
+<figure id="fig-multi" data-fig="multi">Lo stesso lavoro senza e con multiprogrammazione. Le attese di un programma diventano tempo utile per l'altro.</figure>
+
+<p>Il vantaggio si può stimare. Se ogni programma trascorre in attesa una frazione $p$ del proprio tempo e le attese sono indipendenti, tutti gli $n$ programmi attendono insieme con probabilità $p^n$. L'utilizzazione della CPU è quindi</p>
+$$U(n) = 1 - p^n$$
+
+<div class="ese" id="ese-multi" data-titolo="Quanti programmi servono">
+<p>Con $p = 0,8$ un solo programma usa il 20% della CPU. Con due si sale al 36%, con quattro al 59%, con dieci all'89%. Il modello è approssimato, perché i programmi pronti si contendono la CPU e le attese non sono davvero indipendenti, ma mostra bene l'andamento: ogni programma aggiunto rende meno del precedente.</p>
+</div>
+
+<p>La multiprogrammazione rese necessari gli altri meccanismi. Più programmi in memoria richiedono protezione; decidere chi prosegue richiede uno scheduler; riprendere la CPU a chi non la cede richiede un'interruzione del timer. Quest'ultimo passo produsse il <dfn>time-sharing</dfn>, in cui molti utenti dialogano con la stessa macchina.</p>
+
+<h3 id="tappe">Alcune tappe</h3>
+
+<table id="tab-storia">
+<caption>Sistemi che hanno lasciato un'idea ancora in uso</caption>
+<thead><tr><th>Periodo</th><th>Sistema</th><th>Idea</th></tr></thead>
+<tbody>
+<tr><td>Anni '60</td><td>CTSS, Multics</td><td>time-sharing; anelli di protezione e file system gerarchico in Multics</td></tr>
+<tr><td>1968</td><td>THE</td><td>struttura a strati e semafori</td></tr>
+<tr><td>1969–1974</td><td>Unix</td><td>poche astrazioni componibili: file, processo, pipe</td></tr>
+<tr><td>Anni '80</td><td>Mach</td><td>servizi del sistema fuori dal kernel, comunicazione a messaggi</td></tr>
+<tr><td>1991</td><td>Linux</td><td>kernel Unix-like sviluppato in modo aperto</td></tr>
+<tr><td>Anni '90</td><td>L4</td><td>microkernel minimo con comunicazione veloce</td></tr>
+<tr><td>2009</td><td>seL4</td><td>correttezza del kernel dimostrata formalmente</td></tr>
+</tbody></table>
+
+<p>L'articolo del 1974 che presentò Unix alla comunità scientifica insiste sulla semplicità: il kernel occupava 42 KB e trattava file, dispositivi e comunicazione tra processi con la stessa interfaccia [@unix74]. Un microcontrollore odierno ha più memoria di quella macchina. Le idee di allora sono quindi applicabili quasi alla lettera, ed è uno dei motivi per cui un sistema piccolo è un buon laboratorio.</p>
+
+<h2 id="strutture">Come si costruisce un kernel</h2>
+
+<p>Stabiliti i compiti, resta da decidere <b>quali</b> debbano svolgersi con pieni privilegi. È la scelta di progetto con le conseguenze più ampie.</p>
+
+<figure id="fig-strutture" data-fig="strutture">Tre strutture a confronto. In magenta il codice privilegiato, in grigio quello che non lo è.</figure>
+
+<h3 id="libreria">Sistema come libreria</h3>
+<p>Il sistema operativo è un insieme di funzioni collegate all'applicazione. Non esiste confine: ogni parte può leggere e scrivere tutto. Molti RTOS per microcontrollori adottano questa forma, soprattutto quando il processore non offre protezione della memoria. Il costo di una chiamata è minimo, ma un puntatore errato in un punto qualsiasi può fermare l'intero sistema.</p>
+
+<h3 id="monolitico">Kernel monolitico</h3>
+<p>Scheduler, memoria, file system, rete e driver sono un solo programma privilegiato, separato dalle applicazioni. È la struttura di Unix e di Linux. I componenti si chiamano tra loro con normali funzioni, quindi il sistema è efficiente. In compenso un errore in un driver ha gli stessi effetti di un errore nello scheduler. Linux può caricare moduli durante l'esecuzione, ma un modulo caricato entra a far parte del kernel: la modularità riguarda lo sviluppo, non l'isolamento.</p>
+
+<h3 id="microkernel">Microkernel</h3>
+<p>Nel kernel resta solo ciò che non può stare altrove. Liedtke ne diede un criterio preciso: un concetto è ammesso nel microkernel solo se spostarlo all'esterno, permettendo realizzazioni in concorrenza tra loro, impedirebbe di ottenere le funzionalità richieste al sistema [@liedtke95]. Rimangono in genere tre meccanismi: spazi di memoria, flussi di esecuzione e comunicazione. Driver, file system e rete diventano processi che scambiano messaggi.</p>
+
+<p>Esistono altre soluzioni. L'<dfn>exokernel</dfn> si limita a suddividere l'hardware in modo sicuro e lascia le astrazioni a librerie nello spazio utente [@exokernel]. Molti sistemi commerciali sono <dfn>ibridi</dfn>: hanno una struttura a servizi, ma ne eseguono una parte con privilegi pieni per ragioni di prestazioni.</p>
+
+<h3 id="costo-struttura">Quanto costa il confine</h3>
+
+<p>Si consideri un programma che chiede un dato a un servizio. In un kernel monolitico basta una system call, di costo $c_s$. In un microkernel il servizio è un altro processo: occorre passare a esso e tornare, quindi due passaggi completi, ciascuno di costo $c_x$. Se il lavoro utile dura $w$, il tempo totale è</p>
+$$T_{\text{mono}} = c_s + w \qquad T_{\text{micro}} = 2 c_x + w$$
+
+<div class="ese" id="ese-confine" data-titolo="Il confine su MagentaRTOS">
+<p>Sulla scheda usata in questo libro una system call minima richiede 116 cicli e una <code>OS_Yield</code>, cioè una system call seguita da un cambio di task, 351 (misure del [[cap:5]]). Per un servizio che lavora 100 cicli si ha $T_{\text{mono}} = 216$ e $T_{\text{micro}} = 802$: quasi quattro volte tanto. Se il servizio ne lavora 10.000, i valori sono 10.116 e 10.702, e la differenza scende al 6%. Il calcolo trascura la copia dei dati, e la misura riguarda task privilegiati: con servizi isolati dalla MPU il passaggio costerebbe di più.</p>
+</div>
+
+<p>Conta quindi il rapporto tra lavoro e attraversamenti, non il solo numero di confini. I primi microkernel erano lenti, ma Liedtke mostrò che la causa era soprattutto la realizzazione, non il principio [@liedtke95]. La conseguenza pratica vale per ogni interfaccia: <b>meglio poche richieste grandi che molte piccole</b>.</p>
+
+<h3 id="tcb">La base di fiducia</h3>
+
+<div class="def" id="def-tcb" data-titolo="Trusted Computing Base">
+<p>La <b>Trusted Computing Base</b> (TCB) è l'insieme dei componenti hardware e software da cui dipende la sicurezza del sistema: se uno di essi è difettoso, le garanzie possono venire meno.</p>
+</div>
+
+<p>Un kernel monolitico pone nella TCB milioni di righe di codice. In prima approssimazione, con una densità di difetti costante, il numero atteso di errori cresce in proporzione alle righe. Ridurre il codice privilegiato non rende corretto quello rimasto, ma lo rende <b>esaminabile</b>. All'estremo opposto, seL4 è composto da circa 10.000 righe di C, un numero abbastanza piccolo da averne permesso la verifica formale [@sel4]. L'acronimo TCB indica anche il <i>Task Control Block</i> del [[cap:4]]; il contesto chiarisce sempre di quale si tratta.</p>
+
+<table id="tab-strutture">
+<caption>Confronto tra le strutture</caption>
+<thead><tr><th></th><th>Libreria</th><th>Monolitico</th><th>Microkernel</th></tr></thead>
+<tbody>
+<tr><td>Chiamata a un servizio</td><td>funzione</td><td>system call</td><td>messaggio e cambio di contesto</td></tr>
+<tr><td>Errore in un driver</td><td>può fermare tutto</td><td>può fermare tutto</td><td>resta confinato, se il driver è isolato</td></tr>
+<tr><td>Codice privilegiato</td><td>tutto</td><td>l'intero kernel</td><td>poche migliaia di righe</td></tr>
+<tr><td>Difficoltà principale</td><td>disciplina di chi programma</td><td>dimensione e complessità</td><td>progetto dei protocolli tra servizi</td></tr>
+<tr><td>Esempi</td><td>FreeRTOS senza MPU</td><td>Unix, Linux</td><td>L4, seL4, QNX</td></tr>
+</tbody></table>
+
+<h2 id="realtime">Quando il tempo fa parte della correttezza</h2>
+
+<h3 id="def-rt">Che cosa significa real-time</h3>
+
+<div class="def" id="def-realtime" data-titolo="Sistema real-time">
+<p>Un sistema è <b>real-time</b> se la sua correttezza dipende non solo dal valore dei risultati, ma anche dall'istante in cui sono prodotti. L'istante entro cui un risultato è richiesto si chiama <b>deadline</b>.</p>
+</div>
+
+<p>Un airbag che si apre correttamente ma con un secondo di ritardo non è lento: è <b>guasto</b>. La definizione non parla di velocità. Una deadline può essere di un microsecondo o di un'ora: ciò che conta è poterla garantire [@stankovic88].</p>
+
+<p>Le deadline si classificano in base alle conseguenze di un ritardo:</p>
+<ul>
+<li><b>hard</b>: un solo ritardo può avere conseguenze inaccettabili. Esempio: controllo di un freno;</li>
+<li><b>firm</b>: un risultato in ritardo è inutile, ma non dannoso. Esempio: un fotogramma arrivato dopo la sua visualizzazione;</li>
+<li><b>soft</b>: il valore del risultato diminuisce gradualmente. Esempio: la risposta di un'interfaccia.</li>
+</ul>
+
+<figure id="fig-utilita" data-fig="utilita">Valore di un risultato in funzione dell'istante in cui arriva. D è la deadline.</figure>
+
+<h3 id="prevedibilita">Prevedibile, non veloce</h3>
+
+<p>Per una garanzia non serve il tempo medio di esecuzione, ma il massimo.</p>
+
+<div class="def" id="def-wcet" data-titolo="Worst-Case Execution Time">
+<p>Il <b>WCET</b> di un frammento di codice è il massimo tempo di esecuzione su un dato processore, tra tutti gli ingressi e gli stati iniziali possibili, in assenza di interruzioni e prelazioni.</p>
+</div>
+
+<div class="ese" id="ese-medio" data-titolo="Il sistema più veloce perde">
+<p>Un controllo ha una deadline di 200 µs. Il sistema A risponde di norma in 10 µs, ma una volta su mille ne impiega 900. Il sistema B risponde sempre in 100 µs. La media di A è $0,999 \cdot 10 + 0,001 \cdot 900 \approx 10,9$ µs, nove volte migliore. Con mille cicli di controllo al secondo, però, A manca in media una deadline al secondo e B nessuna. Per questo compito il sistema giusto è B.</p>
+</div>
+
+<p>Ne derivano scelte opposte a quelle di un sistema generale. Una cache riduce il tempo medio e complica la stima del massimo ([[cap:2]]). L'allocazione dinamica è comoda e ha tempi variabili ([[cap:14]]). Un algoritmo $O(n)$ con $n$ limitato è accettabile, uno $O(1)$ in media ma $O(n)$ nel caso peggiore va trattato come $O(n)$.</p>
+
+<h3 id="gpos-rtos">GPOS e RTOS</h3>
+
+<p>Un <dfn>GPOS</dfn> (<i>General Purpose Operating System</i>) distribuisce le risorse in modo equo ed efficiente. Un <dfn>RTOS</dfn> (<i>Real-Time Operating System</i>) fornisce tempi massimi noti e lascia al progettista le decisioni di priorità.</p>
+
+<table id="tab-gpos">
+<caption>Differenze di impostazione</caption>
+<thead><tr><th></th><th>GPOS</th><th>RTOS</th></tr></thead>
+<tbody>
+<tr><td>Obiettivo</td><td>rendimento medio ed equità</td><td>caso peggiore noto</td></tr>
+<tr><td>Programmi</td><td>sconosciuti, caricati dall'utente</td><td>spesso fissati in fase di progetto</td></tr>
+<tr><td>Scheduling tipico</td><td>equo, con pesi</td><td>a priorità fissa, con prelazione</td></tr>
+<tr><td>Memoria</td><td>virtuale, a pagine</td><td>fisica, spesso statica</td></tr>
+<tr><td>Se il carico è eccessivo</td><td>rallentano tutti</td><td>i task meno importanti cedono per primi</td></tr>
+</tbody></table>
+
+<p>La distinzione non è netta. Dalla versione 6.12 Linux comprende l'opzione <code>PREEMPT_RT</code>, che rende prelazionabile quasi tutto il kernel [@linuxrt]. Il sistema resta grande e il caso peggiore si stabilisce soprattutto misurando, ma per molte applicazioni è sufficiente. Un RTOS, viceversa, non rende real-time un'applicazione: offre i mezzi per dimostrarlo ([[cap:8]]).</p>
+
+<h2 id="unix">L'impostazione di Unix e Linux</h2>
+
+<p>Unix si fonda su poche idee, che conviene fissare perché ricorreranno come termine di paragone:</p>
+<ul>
+<li>un <b>processo</b> è un programma in esecuzione con il proprio spazio di memoria. Si crea copiandone un altro (<code>fork</code>) e sostituendone il programma (<code>exec</code>);</li>
+<li>quasi ogni risorsa si usa attraverso un <b>descrittore di file</b>, con le stesse operazioni <code>read</code> e <code>write</code>;</li>
+<li>i programmi sono piccoli e si compongono con le <b>pipe</b>;</li>
+<li>la shell è un programma ordinario, sostituibile.</li>
+</ul>
+<p>La terza e la quarta idea dipendono dalle prime due. Il comando seguente funziona perché <code>grep</code> e <code>wc</code> non sanno da dove provengano i loro dati:</p>
+<pre class="libero"><code>cat registro.txt | grep errore | wc -l</code></pre>
+<p>Lo standard POSIX ha fissato queste interfacce in modo indipendente dalla realizzazione. Per questo si parla di sistemi <dfn>Unix-like</dfn>: Linux non contiene codice dello Unix originale, ma ne offre il modello.</p>
+
+<h2 id="magenta">L'architettura di MagentaRTOS</h2>
+
+<h3 id="visione">I componenti</h3>
+
+<p>MagentaRTOS è un sistema real-time per il Raspberry Pi Pico 2 W, che monta un microcontrollore RP2350 con 520 KB di SRAM. I task ordinari vengono eseguiti <b>senza privilegi</b> e raggiungono il kernel solo con le 52 system call numerate da 0 a 51.</p>
+
+<figure id="fig-magenta" data-fig="magenta">Componenti di MagentaRTOS nella configurazione con rete. I task privilegiati sono fuori dal kernel, ma appartengono alla base di fiducia.</figure>
+
+<p>Un task ha l'aspetto di un programma che possiede la macchina. Questo fa lampeggiare un LED e segnala la propria attività:</p>
+
+{{codice file="Magenta/tests/main.c" da="^void Task_Heart_Func" a="^}" titolo="Un task ordinario"}}
+
+<p>Si confronti con il programma iniziale. <code>OS_Delay</code> non occupa la CPU, ma la cede fino alla scadenza. <code>OS_GpioSet</code> non scrive nel registro del pin: lo chiede al kernel, che prima verifica i permessi.</p>
+
+{{codice file="Magenta/rtos/src/os_syscall.c" da="case SYSCALL_GPIO_SET: \{" a="OS_ERR_PERM" titolo="Il controllo nel kernel"}}
+
+<p>In queste righe sono visibili meccanismo e politica. La politica è contenuta nei campi <code>caps</code> e <code>allowed_gpio_mask</code> del task; il meccanismo si limita a confrontarli con la richiesta. Autorizzare un task a usare un altro pin non richiede di modificare il kernel.</p>
+
+<h3 id="quanto-micro">Quanto è micro</h3>
+
+<p>MagentaRTOS segue il modello del microkernel nel nucleo, che comprende scheduling, comunicazione, tempo e protezione. Se ne allontana in due punti, che è corretto dichiarare:</p>
+<ul>
+<li>il <b>file system</b> e le code della console sono serviti all'interno del kernel, attraverso system call;</li>
+<li>il driver Wi-Fi, lo stack di rete e il server SSH sono task separati, ma <b>privilegiati</b>: la MPU non li confina.</li>
+</ul>
+<p>Con il criterio di Liedtke nessuno dei due casi sarebbe giustificato: un file system può funzionare fuori dal kernel. La struttura effettiva è dunque <b>ibrida</b>. La ragione è pratica: un task non privilegiato dispone di poche regioni di memoria, mentre lo stack di rete ne attraversa molte. Il [[cap:15]] esamina questo limite.</p>
+
+<table id="tab-righe">
+<caption>Dimensione dei componenti, in righe di C e assembly compresi commenti e intestazioni</caption>
+<thead><tr><th>Componente</th><th>Righe</th><th>Esecuzione</th></tr></thead>
+<tbody>
+<tr><td>Nucleo (<code>rtos/</code>)</td><td>8.227</td><td>kernel</td></tr>
+<tr><td>File system (<code>fs/</code>)</td><td>2.287</td><td>kernel</td></tr>
+<tr><td>Rete e SSH (<code>net/</code>), librerie esterne escluse</td><td>5.573</td><td>task privilegiati</td></tr>
+<tr><td>Avvio e servizio SSH (<code>test_net_ssh.c</code>)</td><td>671</td><td>avvio e task privilegiato</td></tr>
+<tr><td>Shell (<code>shell/</code>)</td><td>1.946</td><td>task non privilegiati</td></tr>
+<tr><td>Editor, compilatore e macchina virtuale (<code>user/</code>)</td><td>4.080</td><td>task non privilegiati</td></tr>
+</tbody></table>
+
+<p>La base di fiducia comprende le prime quattro righe della tabella, più le librerie di terze parti per rete e crittografia. Contarla con onestà è più utile che sceglierne il nome.</p>
+
+<h3 id="assenze">Che cosa manca</h3>
+<p>MagentaRTOS non ha memoria virtuale, processi creati con <code>fork</code>, utenti multipli, pipe o caricamento di codice macchina durante l'esecuzione. Usa un solo core dei due disponibili. I programmi scritti dall'utente sono in un sottoinsieme del C, compilato in un codice intermedio ed eseguito da una macchina virtuale ([[cap:23]]). In ciascun caso il libro descrive prima la soluzione generale, poi le ragioni dell'assenza.</p>
+
+<h2 id="errori">Errori tipici e compromessi</h2>
+
+<table id="tab-equivoci">
+<caption>Equivoci frequenti</caption>
+<thead><tr><th>Affermazione</th><th>Perché è imprecisa</th></tr></thead>
+<tbody>
+<tr><td>«Il sistema operativo è l'interfaccia grafica»</td><td>è un programma utente; molti sistemi non ne hanno alcuna</td></tr>
+<tr><td>«Il kernel è un processo sempre in esecuzione»</td><td>viene eseguito soprattutto in risposta a system call, interruzioni e guasti</td></tr>
+<tr><td>«Real-time significa veloce»</td><td>significa con tempi massimi garantiti</td></tr>
+<tr><td>«Un microkernel è sicuro perché è piccolo»</td><td>lo è solo se i servizi esterni sono davvero isolati e con pochi diritti</td></tr>
+<tr><td>«Con un RTOS le deadline sono rispettate»</td><td>solo se l'analisi del carico lo dimostra</td></tr>
+</tbody></table>
+
+<p>Anche l'assenza di un sistema operativo è una scelta legittima. Un dispositivo con una sola attività, nessun codice esterno e un ciclo breve può essere più semplice e più verificabile senza. Il sistema operativo conviene quando le attività sono indipendenti, hanno urgenze diverse o provengono da autori diversi.</p>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Un sistema operativo offre astrazioni e gestisce le risorse; la protezione rende effettiva la gestione.</li>
+<li>I meccanismi dicono come, le politiche dicono che cosa. Separarli rende il sistema modificabile.</li>
+<li>La struttura del kernel stabilisce quanto codice è privilegiato. Il monolitico riduce gli attraversamenti, il microkernel riduce la base di fiducia.</li>
+<li>Un sistema è real-time se la correttezza dipende dal tempo. Conta il caso peggiore, non la media.</li>
+<li>MagentaRTOS ha un nucleo da microkernel e una struttura complessiva ibrida: il file system è nel kernel, la rete in task privilegiati.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Per ciascuna voce indicare se è meccanismo o politica: l'interruzione periodica del timer; la durata del quanto; la tabella dei permessi di un file; la verifica di quei permessi; la scelta del task da terminare quando la memoria è esaurita.</li>
+<li>Classificare come hard, firm o soft: il controllo di stabilità di un drone; la riproduzione di musica in streaming; l'invio di una lettura a un pannello di statistiche; la decodifica di un fotogramma in una videochiamata.</li>
+<li>Con $p = 0,6$, calcolare il numero minimo di programmi in memoria per ottenere un'utilizzazione della CPU di almeno il 90%.</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Con $c_s = 116$ e $c_x = 351$ cicli, calcolare la durata minima $w$ del lavoro affinché il servizio in un microkernel costi al più il 10% in più rispetto al kernel monolitico.</li>
+<li>Un'applicazione legge un file di 64 KB a blocchi di 64 byte, con una system call per blocco. Determinare i cicli spesi nel solo attraversamento del confine, a 116 cicli ciascuno. Come cambia il risultato con blocchi da 512 byte? Quale svantaggio si introduce?</li>
+<li>Un sistema ha un tempo di risposta di 50 µs nel 99,99% dei casi e di 3 ms negli altri. È adatto a un anello di controllo a 1 kHz con deadline pari al periodo? Quante deadline si prevede che vengano mancate in un'ora?</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Applicare il criterio di Liedtke a: scheduler, gestore dei nomi dei file, gestione delle interruzioni, driver seriale, orologio di sistema. Indicare per ciascuno se <i>deve</i> stare nel kernel e quale parte potrebbe uscirne.</li>
+<li>Progettare lo spostamento del file system di MagentaRTOS in un task non privilegiato. Elencare le regioni di memoria di cui avrebbe bisogno, i messaggi del protocollo e il nuovo costo di una lettura. Quali garanzie si acquistano e quali problemi compaiono se il task si blocca?</li>
+<li><i>Laboratorio.</i> Modificare <code>Task_Heart_Func</code> affinché usi un pin non autorizzato e osservare il valore restituito. Poi tentare di scrivere direttamente nel registro del pin. Descrivere la differenza tra i due rifiuti: chi li produce e quando.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>L'articolo originale su Unix: undici pagine, ancora attuali [@unix74].</li>
+<li>Il criterio di minimalità e la difesa delle prestazioni dei microkernel [@liedtke95].</li>
+<li>I primi capitoli di <i>Operating Systems: Three Easy Pieces</i>, per l'idea di virtualizzazione delle risorse [@ostep].</li>
+<li>Gli equivoci sul significato di real-time, in un articolo del 1988 che li elenca uno per uno [@stankovic88].</li>
+</ul>
