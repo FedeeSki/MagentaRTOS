@@ -16,7 +16,7 @@ Questo libro accompagna passo dopo passo lo sviluppo di **MagentaRTOS**, documen
 | 3 | [Sincronizzazione, IPC e Message Passing in User Mode](03_ipc_e_sincronizzazione.md) | Completo | Opaque Handles, Named Registry, Semaphores, Mutex PI transitiva & Deadlock, `os_fifo`, Event Flags, `SVC 12..32` |
 | 4 | [Isolamento Hardware, Capability e Fault Containment](04_isolamento_mpu_capability_e_fault_recovery.md) | Completo | Capability & Quote IPC, `KERNEL_ONLY`, Linker `.magenta_kernel_secrets`, MPU `REG 2..5`, FPU Scrubbing, Fault Containment senza reboot |
 | 5 | [Networking Embedded, Wi-Fi CYW43439 e Server SSHv2](05_networking_wifi_lwip_e_ssh.md) | Completo | `async_context_magenta` (`IO_IRQ_BANK0@0xA0`), `lwIP NO_SYS=0`, SHA-256 HW RP2350, `magenta_sshd` (Mbed TLS 3.6.6 + **Post-Quantum `mlkem768x25519-sha256` / ML-KEM-768**), Shell SSH User Mode |
-| 6 | Filesystem Persistente, Shell POSIX, Editor `nano` e Runtime C User-Space *(in arrivo — Fase 5A)* | Pianificato | Flash FS power-safe, VFS, `ls`/`cd`/`mkdir`/`touch`/`nano`, esecuzione codice C isolato via MPU |
+| 6 | [Filesystem Persistente, Shell POSIX, Editor `nano` e Runtime C](06_filesystem_shell_nano_e_runtime_c.md) | Completo | MagentaFS Copy-on-Write power-safe, VFS `SVC 37..51`, shell e `nano` su PTY SSH, `mcc` (compilatore + VM C) isolato in `Task_UserApp` |
 | 7 | BSP User-Space, Tickless Low Power e Domotica Privata H24 *(in arrivo — Fase 5B)* | Pianificato | Driver User-Mode (`USER_DEVICE_MMIO` + IRQ forwarding), Tickless Idle, TRNG HW 192-bit, Watchdog H24, nodi domotici |
 
 ---
@@ -31,6 +31,7 @@ Ogni decisione progettuale rilevante è registrata con contesto, alternative val
 - [ADR-0004: Networking Wi-Fi CYW43439, Port `lwIP NO_SYS=0` e Server SSHv2 (`magenta_sshd`)](adr/ADR-0004-networking-lwip-cyw43-and-sshv2.md)
 - [ADR-0005: Domini MPU PMSAv8, Capability per-Task, FPU Scrubbing e Fault Containment](adr/ADR-0005-mpu-domains-capabilities-and-fault-containment.md)
 - [ADR-0006: Scambio Chiavi SSHv2 Post-Quantum Ibrido `mlkem768x25519-sha256`](adr/ADR-0006-post-quantum-sshv2-mlkem768x25519.md)
+- [ADR-0007: MagentaFS, Shell POSIX, Editor `nano` e Runtime C in User Mode](adr/ADR-0007-magentafs-nano-and-userland-c-runtime.md)
 
 ---
 
