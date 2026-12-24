@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the previous run useless
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PICO_SDK_PATH: /opt/pico-sdk
+
+jobs:
+  # Host tests: the two halves are independent and run side by side
+  host:
+    name: Host tests (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [suites, coverage]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: /opt/pico-sdk
+          key: pico-sdk-${{ hashFiles('Magenta/scripts/ci/setup.sh') }}
+      - name: Install toolchain and Pico SDK
+        run: ./Magenta/scripts/ci/setup.sh
+      - name: Run
+        run: |
+          ./Magenta/scripts/run_host_tests.sh ${{ matrix.part }} 2>&1 | tee /tmp/host.log
+          # A gate skipped for a missing tool must not look like a success
+          ! grep -E '\] SKIP' /tmp/host.log
+
+  # Firmware images: every build ends with the ELF isolation check
+  firmware:
+    name: Firmware (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [core, ipc, net, isolation]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: /opt/pico-sdk
+          key: pico-sdk-${{ hashFiles('Magenta/scripts/ci/setup.sh') }}
+      - name: Install toolchain and Pico SDK
+        run: ./Magenta/scripts/ci/setup.sh
+      - name: Build
+        run: |
+          cmake -G Ninja -S Magenta -B build -DTEST=${{ matrix.image }}
+          cmake --build build 2>&1 | tee /tmp/build.log
+          ! grep -E '(^|/)Magenta/.*warning:' /tmp/build.log
+      - name: Size
+        run: arm-none-eabi-size build/Magenta.elf
