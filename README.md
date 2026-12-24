@@ -52,10 +52,12 @@ All theoretical foundations, ARMv8-M / RP2350 hardware details, architectural de
 * [Chapter 6 — Persistent File System, POSIX Shell, `nano` & C Runtime](docs/book/06_filesystem_shell_nano_e_runtime_c.md)
 * ADRs: [ADR-0001](docs/book/adr/ADR-0001-microkernel-architecture.md) · [ADR-0002](docs/book/adr/ADR-0002-o1-scheduler-32-priorities.md) · [ADR-0003](docs/book/adr/ADR-0003-kernel-object-handles-and-ipc.md) · [ADR-0004](docs/book/adr/ADR-0004-networking-lwip-cyw43-and-sshv2.md) · [ADR-0005](docs/book/adr/ADR-0005-mpu-domains-capabilities-and-fault-containment.md) · [ADR-0006](docs/book/adr/ADR-0006-post-quantum-sshv2-mlkem768x25519.md) · [ADR-0007](docs/book/adr/ADR-0007-magentafs-nano-and-userland-c-runtime.md)
 
+A second book, **[Sistemi operativi e real-time](docs/libro/README.md)** (in Italian, HTML), teaches operating system and RTOS theory from the ground up, with diagrams, interactive simulators, solved exercises and comparisons with Unix/Linux. It uses the MagentaRTOS sources as its running example. It is being written; to read it, open `docs/libro/index.html` in a browser from a local copy of the repository.
+
 ## Milestone: Layer 1 (Microkernel Core O(1))
 
 ### Architecture & Scheduling
-* **O(1) Real-Time Scheduler**: 32 priority levels (`0` reserved for Idle, `1..31` for tasks) using a `uint32_t` priority bitmap + single-instruction ARM Thumb-2 `CLZ`, backed by per-priority circular doubly-linked ready queues (Round-Robin within equal priority).
+* **O(1) Real-Time Scheduler**: 32 priority levels (`0` reserved for Idle, `1..31` for tasks) using a `uint32_t` priority bitmap + single-instruction ARM Thumb-2 `CLZ`, backed by per-priority circular doubly-linked ready queues (Round-Robin within equal priority). Turns are measured on the CPU time actually received (1 ms), so equal-priority tasks share the CPU evenly even when a more urgent task keeps interrupting them.
 * **64-bit Time & Zero-Drift Delays**: 1 ms `SysTick` with `uint64_t` tick counter (`os_tick_t`), doubly-linked sorted sleep/timeout queue (`O(1)` early removal), relative `OS_Delay`, and drift-free periodic `OS_DelayUntil` (`OS_ERR_OVERRUN`).
 * **Task Lifecycle & Accounting**: `READY`, `RUNNING`, `BLOCKED`, `SLEEPING`, `TERMINATED` states, optional task argument (`OS_TaskCreateWithArg`), clean `OS_TaskExit()` with owned-mutex release, microsecond CPU accounting (`timer0_hw->timerawl`), and `0xA5A5A5A5` stack high-water mark.
 * **User-Mode Magenta Shell**: Runs unprivileged over non-blocking TX/RX kernel ring buffers (`Task_Console`, `0 ms` tick drift under load) with `help`, `ps`, `ipc`, `net`, `uptime`, `mem`, `faults`, `reboot`, `exit`, and on-demand `villain` hardware security self-tests.

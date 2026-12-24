@@ -20,7 +20,7 @@ def sezioni():
     f.testo(150, 18, "Flash (immagine)", "tb", "middle")
     f.testo(690, 18, "SRAM (dopo l'avvio)", "tb", "middle")
     y = 34
-    for n, d, h in ((".text", "271.684 byte", 90), (".rodata", "265.524 byte", 90), (".data, valori iniziali", "7.112 byte", 50)):
+    for n, d, h in ((".text", "271.812 byte", 90), (".rodata", "265.524 byte", 90), (".data, valori iniziali", "7.112 byte", 50)):
         f.rett(30, y, 240, h, "us", n, d)
         y += h
     f.rett(30, y, 240, 60, "vu", "libera", tcls="tp")

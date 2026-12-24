@@ -4,6 +4,8 @@
 
 Questo libro accompagna passo dopo passo lo sviluppo di **MagentaRTOS**, documentando sia i **principi teorici** di Sistemi Operativi e Architettura degli Elaboratori, sia l'**evoluzione storica** e le **decisioni ingegneristiche (ADR)** prese sul silicio reale RP2350 — fino all'obiettivo finale di un microkernel privato, isolato via hardware e accessibile via SSH per la domotica domestica.
 
+Questo è il diario tecnico del progetto. Per la teoria spiegata da zero, con schemi, simulatori ed esercizi, c'è il libro [Sistemi operativi e real-time](../libro/README.md).
+
 ---
 
 ## Indice dei Capitoli

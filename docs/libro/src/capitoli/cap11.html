@@ -1,0 +1,277 @@
+<div class="sommario"><p>Proteggere un dato è metà del problema. L'altra metà è attendere che accada qualcosa senza consumare CPU e senza perdere l'avviso. I quattro strumenti classici, come sono realizzati e quando usare ciascuno.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>riconoscere e prevenire il risveglio perduto;</li>
+<li>usare i semafori per contare risorse e per segnalare eventi, e dimostrarne le proprietà;</li>
+<li>spiegare la differenza tra semaforo e mutex;</li>
+<li>scrivere un monitor con variabili di condizione;</li>
+<li>descrivere come un kernel sospende e risveglia un task, e come Linux evita quasi sempre la system call.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:4]], [[cap:6]] e [[cap:10]].</p>
+</div>
+
+<h2 id="problema">Il problema: l'avviso che nessuno riceve</h2>
+
+<p>Un task consuma dati prodotti da un altro. Se non ce ne sono, si sospende; chi produce lo risveglia. Una prima versione sembra ragionevole:</p>
+
+<pre class="libero"><code>/* consumatore */                     /* produttore */
+if (quanti == 0) {                    quanti++;
+    sospendi();                       if (consumatore_sospeso)
+}                                         risveglia(consumatore);
+quanti--;</code></pre>
+
+<p>Il consumatore legge zero e, prima di sospendersi, viene interrotto. Il produttore aggiunge un dato, vede che nessuno è sospeso e non risveglia nessuno. Il consumatore riprende e si sospende. Il dato c'è, l'avviso è già passato: il consumatore può dormire <b>per sempre</b>.</p>
+
+<figure id="fig-perduto" data-fig="perduto">Il risveglio perduto: tra il controllo e la sospensione si inserisce il produttore.</figure>
+
+<div class="def" id="def-perduto" data-titolo="Risveglio perduto">
+<p>Si ha un <b>risveglio perduto</b> (<i>lost wakeup</i>) quando la notifica di un evento avviene dopo che un flusso ha verificato la condizione e prima che si sia sospeso, e nessuno la conserva.</p>
+</div>
+
+<p>Esistono due rimedi generali. Il primo consiste nel <b>ricordare</b> l'avviso: è l'idea del semaforo. Il secondo consiste nel rendere <b>indivisibili</b> il controllo e la sospensione: è l'idea della variabile di condizione. Tutti gli strumenti del capitolo applicano uno dei due, o entrambi.</p>
+
+<h2 id="semafori">Semafori</h2>
+
+<div class="def" id="def-semaforo" data-titolo="Semaforo">
+<p>Un <b>semaforo</b> [@dijkstra68] è un contatore non negativo con due operazioni atomiche. <code>Wait</code> attende che il contatore sia positivo e lo diminuisce di uno. <code>Post</code> lo aumenta di uno, oppure consegna direttamente l'unità a chi attende.</p>
+</div>
+
+<div class="teo" id="teo-semaforo" data-titolo="Invariante del semaforo">
+<p>Siano $s_0$ il valore iniziale, $p$ il numero di <code>Post</code> riuscite e $w$ il numero di <code>Wait</code> completate. In ogni istante $s = s_0 + p - w \ge 0$, quindi $w \le s_0 + p$.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Per induzione sulle operazioni. All'inizio $p = w = 0$. Una <code>Post</code> senza attese aumenta di 1 sia $p$ sia $s$. Una <code>Post</code> che consegna l'unità a chi attende aumenta di 1 sia $p$ sia $w$, e $s$ non cambia. Una <code>Wait</code> si completa subito solo se $s > 0$: aumenta $w$ e diminuisce $s$, che resta non negativo. ∎</p>
+
+<p>Da questa disuguaglianza derivano i tre usi principali:</p>
+
+<table id="tab-usi">
+<caption>Tre usi dello stesso oggetto</caption>
+<thead><tr><th>Uso</th><th>Valore iniziale</th><th>Chi fa Wait</th><th>Chi fa Post</th><th>Garanzia</th></tr></thead>
+<tbody>
+<tr><td>Segnalare un evento</td><td>0</td><td>chi attende</td><td>chi lo produce</td><td>nessuno prosegue prima dell'evento</td></tr>
+<tr><td>Contare risorse</td><td>$n$</td><td>chi prende una risorsa</td><td>chi la restituisce</td><td>al massimo $n$ in uso</td></tr>
+<tr><td>Mutua esclusione</td><td>1</td><td>chi entra</td><td>chi esce</td><td>al massimo uno dentro</td></tr>
+</tbody></table>
+
+<p>Nel primo uso l'ordine non conta: se l'evento avviene prima dell'attesa, il contatore lo ricorda. Il risveglio perduto è impossibile.</p>
+
+<h3 id="tampone">Il buffer limitato</h3>
+
+<p>Più produttori inseriscono elementi in un buffer di $N$ posti e più consumatori li prelevano. Servono tre semafori: uno conta i posti liberi, uno gli elementi presenti, uno protegge gli indici.</p>
+
+<div class="alg" id="alg-tampone" data-titolo="Produttori e consumatori">
+<pre><code>liberi ← N;  pieni ← 0;  accesso ← 1
+
+PRODUCI(x):                      CONSUMA():
+  1  Wait(liberi)                  1  Wait(pieni)
+  2  Wait(accesso)                 2  Wait(accesso)
+  3  inserisci x                   3  x ← preleva
+  4  Post(accesso)                 4  Post(accesso)
+  5  Post(pieni)                   5  Post(liberi); restituisci x</code></pre>
+</div>
+
+<div class="teo" id="teo-tampone" data-titolo="Correttezza del buffer">
+<p>Il buffer non contiene mai più di $N$ elementi né meno di zero.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Sia $i$ il numero di inserimenti e $e$ quello dei prelievi. Ogni inserimento segue una <code>Wait(liberi)</code> e ogni <code>Post(liberi)</code> segue un prelievo, quindi per l'invariante $i \le N + e$, cioè $i - e \le N$. Allo stesso modo $e \le i$ grazie a <code>pieni</code>. ∎</p>
+
+<p>L'ordine delle due <code>Wait</code> è decisivo. Se il produttore acquisisse prima <code>accesso</code> e poi attendesse <code>liberi</code> a buffer pieno, terrebbe chiusa la porta da cui deve passare il consumatore. Nessuno avanzerebbe più: è un deadlock, tema del [[cap:12]]. L'ordine delle due <code>Post</code> invece non compromette la correttezza.</p>
+
+<figure id="sim-tampone" data-sim="sim11">Due produttori e due consumatori con un buffer di due posti. Provare a bloccare tutti dopo aver scambiato l'ordine delle Wait.</figure>
+
+<h2 id="mutex">Mutex</h2>
+
+<p>Un semaforo inizializzato a 1 realizza la mutua esclusione, ma ignora <b>chi</b> si trova nella sezione. Un <dfn>mutex</dfn> lo sa: ha un proprietario, e solo il proprietario può rilasciarlo.</p>
+
+<table id="tab-confronto">
+<caption>Semaforo binario e mutex</caption>
+<thead><tr><th></th><th>Semaforo binario</th><th>Mutex</th></tr></thead>
+<tbody>
+<tr><td>Proprietario</td><td>nessuno</td><td>il task che l'ha acquisito</td></tr>
+<tr><td>Chi rilascia</td><td>chiunque, anche un'interruzione</td><td>solo il proprietario</td></tr>
+<tr><td>Seconda acquisizione dello stesso task</td><td>si blocca da solo</td><td>errore, blocco o conteggio, secondo il tipo</td></tr>
+<tr><td>Ereditarietà di priorità</td><td>impossibile: non si sa a chi darla</td><td>possibile ([[cap:12]])</td></tr>
+<tr><td>Morte del proprietario</td><td>non rilevabile</td><td>rilevabile</td></tr>
+<tr><td>Uso naturale</td><td>segnalare</td><td>proteggere dati</td></tr>
+</tbody></table>
+
+<p>La regola pratica: se la <code>Wait</code> e la <code>Post</code> sono eseguite dallo <b>stesso</b> task, serve un mutex; se da task diversi, un semaforo.</p>
+
+<p>Un mutex <dfn>ricorsivo</dfn> può essere acquisito più volte dal proprietario e si libera dopo altrettanti rilasci. I mutex di MagentaRTOS lo sono. È comodo quando una funzione protetta ne chiama un'altra, ma nasconde un rischio: la funzione interna trova i dati nello stato lasciato a metà da quella esterna, e l'invariante potrebbe non valere.</p>
+
+<h2 id="monitor">Monitor e variabili di condizione</h2>
+
+<p>Con i semafori la correttezza dipende da operazioni sparse nel codice: basta dimenticarne una. Un <dfn>monitor</dfn> [@hoare74] raccoglie dati, operazioni e protezione in un unico modulo. Una sola operazione alla volta è attiva al suo interno. Per attendere si usano le <dfn>variabili di condizione</dfn>:</p>
+
+<ul>
+<li><code>Wait(c, m)</code> rilascia il mutex $m$ e sospende il task con un'azione <b>indivisibile</b>; al risveglio riacquisisce $m$ prima di ritornare;</li>
+<li><code>Signal(c)</code> risveglia uno di coloro che attendono; se non attende nessuno, <b>non ha effetto</b>;</li>
+<li><code>Broadcast(c)</code> li risveglia tutti.</li>
+</ul>
+
+<p>A differenza di un semaforo, una variabile di condizione non ricorda nulla. La memoria si trova nei dati protetti dal mutex.</p>
+
+<div class="alg" id="alg-monitor" data-titolo="Il buffer limitato con un monitor">
+<pre><code>PRODUCI(x):                              CONSUMA():
+  Lock(m)                                  Lock(m)
+  finché quanti = N: Wait(non_pieno, m)    finché quanti = 0: Wait(non_vuoto, m)
+  inserisci x; quanti ← quanti + 1         x ← preleva; quanti ← quanti − 1
+  Signal(non_vuoto)                        Signal(non_pieno)
+  Unlock(m)                                Unlock(m); restituisci x</code></pre>
+</div>
+
+<h3 id="finche">Perché «finché» e non «se»</h3>
+
+<p>Nella definizione di Hoare chi riceve il segnale entra <b>immediatamente</b>, e trova la condizione vera. Il sistema Mesa [@lampson80] scelse una regola più semplice da realizzare: il segnale è un suggerimento, chi è risvegliato torna pronto e riacquisisce il mutex quando può. Nel frattempo un altro task può essere entrato e aver consumato l'elemento.</p>
+
+<div class="teo" id="teo-mesa" data-titolo="Regola di Mesa">
+<p>Con la semantica di Mesa, all'uscita da <code>finché non C: Wait(c, m)</code> la condizione $C$ è vera e il mutex è posseduto.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Il ciclo termina solo dopo aver verificato $C$ con il mutex posseduto. Nessun altro può modificare i dati finché il mutex non viene rilasciato. Il ragionamento non dipende dal motivo del risveglio. ∎</p>
+
+<p>POSIX, Java, C++ e Python adottano la regola di Mesa e ammettono anche <dfn>risvegli spuri</dfn>, senza alcun segnale. Il ciclo rende innocui entrambi i casi.</p>
+
+<p><b>MagentaRTOS non offre variabili di condizione.</b> Le code di messaggi ([[cap:13]]) coprono il caso più frequente, quello del buffer. Per attese più complesse si combinano un mutex e un gruppo di eventi, descritto di seguito.</p>
+
+<h2 id="eventi">Gruppi di eventi</h2>
+
+<p>Un task di rete deve attendere che «il collegamento sia attivo <b>e</b> l'indirizzo assegnato», oppure che «arrivi un pacchetto <b>o</b> l'utente annulli». Con i semafori si attende un oggetto per volta. Un <dfn>gruppo di eventi</dfn> è una parola di bit, uno per condizione. Un task attende <b>uno qualsiasi</b> o <b>tutti</b> i bit di una maschera.</p>
+
+<table id="tab-eventi">
+<caption>Semaforo e bit di evento a confronto</caption>
+<thead><tr><th></th><th>Semaforo</th><th>Bit di evento</th></tr></thead>
+<tbody>
+<tr><td>Memoria</td><td>quante volte è accaduto</td><td>solo se è accaduto</td></tr>
+<tr><td>Due segnalazioni ravvicinate</td><td>due risvegli</td><td>possono valere una sola</td></tr>
+<tr><td>Chi viene risvegliato</td><td>un task</td><td>tutti quelli la cui condizione è vera</td></tr>
+<tr><td>Attesa combinata</td><td>no</td><td>sì, «uno» o «tutti»</td></tr>
+</tbody></table>
+
+<p>La seconda riga impone una regola di programmazione. Un bit dice «c'è del lavoro», non «c'è un elemento». Chi si risveglia deve svolgere <b>tutto</b> il lavoro disponibile, non un'unità sola.</p>
+
+<p>Con più task in attesa l'azzeramento dei bit è delicato. Se il primo risvegliato li azzerasse subito, gli altri non li vedrebbero. Il kernel valuta perciò tutte le condizioni sullo stesso valore e azzera alla fine:</p>
+
+{{codice file="Magenta/rtos/src/os_sync.c" da="^    /\* Broadcast: wake ALL waiters" a="ev->bits &= ~clear_mask;" titolo="Impostare bit di evento: risveglio di tutti, azzeramento alla fine"}}
+
+<h2 id="kernel">Dentro il kernel</h2>
+
+<h3 id="attendere">Attendere</h3>
+
+<p>Ecco la parte centrale dell'attesa su un semaforo in MagentaRTOS. L'intera funzione è una sezione critica:</p>
+
+{{codice file="Magenta/rtos/src/os_sync.c" da="^    if \(sem->count > 0U\) \{" a="^    return OS_INTERNAL_BLOCKED;" titolo="OS_Internal_SemWait: prendere subito, rinunciare o sospendersi"}}
+
+<p>Il controllo del contatore, l'uscita dalla coda dei pronti e l'inserimento nella lista di attesa avvengono a interruzioni mascherate. Il produttore può agire prima o dopo, mai nel mezzo: il risveglio perduto è escluso per costruzione. La richiesta di cambio di contesto arriva dopo l'uscita dalla sezione. Anche se un'interruzione risvegliasse il task proprio in quel punto, lo troverebbe già nella lista.</p>
+
+<p>Con un tempo massimo il task si trova in <b>due</b> liste: quella del semaforo e quella dei tempi ([[cap:9]]). Il primo evento che si verifica deve rimuoverlo da entrambe.</p>
+
+<h3 id="risvegliare">Risvegliare</h3>
+
+{{codice file="Magenta/rtos/src/os_sync.c" da="^static os_status_t sem_post_common" a="^}" titolo="Post: consegna diretta oppure incremento"}}
+
+<p>Se qualcuno attende, il contatore <b>non</b> viene incrementato: l'unità passa direttamente al task scelto. Si evita così che un terzo task si inserisca tra l'incremento e il risveglio, sottraendola. Si parla di <dfn>consegna diretta</dfn>.</p>
+
+<p>La scelta cade sul task con priorità <b>attuale</b> più alta; a parità, sul primo arrivato. La lista è in ordine di arrivo e la ricerca costa $O(n)$. Mantenerla ordinata per priorità renderebbe costante l'estrazione, ma imporrebbe di riordinarla ogni volta che una priorità cambia, cosa che l'ereditarietà fa spesso.</p>
+
+<h3 id="punto">Un unico punto di risveglio</h3>
+
+<p>Un task può smettere di attendere per tre motivi: ha ottenuto l'oggetto, il tempo è scaduto, l'oggetto è stato distrutto. Tutti passano dalla stessa funzione:</p>
+
+{{codice file="Magenta/rtos/src/os_kernel.c" da="^void OS_Kernel_WakeTask" a="^}" titolo="Ogni risveglio rimuove il task da entrambe le liste e scrive l'esito"}}
+
+<p>Un problema interessante riguarda il valore di ritorno. Il task ha chiesto il semaforo con una system call e si è sospeso; il gestore è terminato da tempo quando si conosce l'esito. Il kernel conserva allora l'indirizzo della copia di <code>R0</code> nello stack del task e vi scrive il risultato. Quando il task riprenderà, l'hardware caricherà quel valore nel registro, come se la chiamata fosse appena tornata ([[cap:6]]).</p>
+
+<h3 id="ordine">Consegna diretta o concorrenza</h3>
+
+<p>Con la consegna diretta il lock passa a un task che deve ancora ottenere la CPU. Finché non la ottiene, nessuno può usarlo, neppure chi lo ha appena rilasciato e potrebbe riprenderlo subito. Se molti task chiedono spesso lo stesso lock, ogni passaggio impone un cambio di contesto e si forma un <dfn>convoglio</dfn>.</p>
+
+<p>L'alternativa lascia libero il lock e risveglia un candidato, che dovrà competere con gli altri. Migliora il numero di operazioni al secondo, ma permette il sorpasso e rende l'attesa non limitata. I mutex generici di Linux scelgono la prima forma di efficienza, con una correzione: chi attende da troppo tempo ottiene la consegna diretta. Un kernel real-time preferisce la prevedibilità.</p>
+
+<h2 id="futex">Linux: evitare il kernel</h2>
+
+<p>La maggior parte delle acquisizioni trova il lock libero. Pagare una system call ogni volta sarebbe uno spreco. Un <dfn>futex</dfn> (<i>fast userspace mutex</i>) [@franke02] divide il lavoro: lo stato è una parola nella memoria del processo, modificata con istruzioni atomiche; il kernel interviene solo se occorre attendere.</p>
+
+<p>La parola vale 0 se il lock è libero, 1 se è occupato, 2 se è occupato e forse qualcuno attende [@drepper]:</p>
+
+<div class="alg" id="alg-futex" data-titolo="Mutex basato su futex">
+<pre><code>LOCK(v):
+  1  se CAS(v, 0, 1) riesce: termina            // caso frequente: nessuna system call
+  2  finché SCAMBIA(v, 2) ≠ 0:
+  3      futex_wait(v, 2)                       // si sospende solo se v vale ancora 2
+UNLOCK(v):
+  4  se SCAMBIA(v, 0) = 2: futex_wake(v, 1)     // system call solo se forse c'è attesa</code></pre>
+</div>
+
+<p>Il secondo argomento di <code>futex_wait</code> chiude la finestra del risveglio perduto. Il kernel confronta il valore <b>dopo</b> aver preso il lock interno della propria lista di attesa [@linuxfutex]. Se nel frattempo è cambiato, la chiamata ritorna subito e il programma ricontrolla. È ancora la combinazione di controllo e sospensione indivisibili.</p>
+
+<table id="tab-costi">
+<caption>Costo delle operazioni su Linux 7.0, due esecuzioni</caption>
+<thead><tr><th>Operazione</th><th>Tempo</th></tr></thead>
+<tbody>
+<tr><td>Lock e unlock di un mutex libero</td><td>14–17 ns</td></tr>
+<tr><td>Post e Wait su un semaforo disponibile</td><td>16 ns</td></tr>
+<tr><td>Andata e ritorno tra due thread sullo stesso core</td><td>1,2–1,3 µs</td></tr>
+<tr><td>Andata e ritorno tra due thread su core diversi</td><td>3,4–3,9 µs</td></tr>
+</tbody></table>
+
+<p>Attendere davvero costa quindi circa 80–230 volte più che trovare il lock libero. Con core diversi il costo cresce ancora: il core inattivo entra in risparmio energetico e va risvegliato con un'interruzione.</p>
+
+<p>In MagentaRTOS ogni operazione passa dal kernel, anche a lock libero. Il costo è maggiore ma quasi uguale in ogni caso, e il kernel conosce sempre il proprietario. Con i futex questa conoscenza manca: per l'ereditarietà di priorità serve una variante in cui la parola contiene l'identificatore del proprietario.</p>
+
+<h2 id="lettori">Lettori e scrittori</h2>
+
+<p>Se un dato è letto spesso e modificato di rado, escludere i lettori tra loro è inutile. Un <dfn>lock lettori-scrittori</dfn> ammette molti lettori oppure un solo scrittore. La difficoltà è la politica: favorendo i lettori, uno scrittore può attendere all'infinito; favorendo gli scrittori, accade il contrario. Lo stato condiviso va inoltre modificato anche da chi legge, quindi per sezioni brevi il vantaggio può svanire. MagentaRTOS non offre questo tipo di lock.</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nella sincronizzazione</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td><code>if</code> invece di <code>while</code> attorno a un'attesa su condizione</td><td>si prosegue con la condizione falsa</td><td>ricontrollare sempre</td></tr>
+<tr><td>Modificare la condizione senza il mutex</td><td>risveglio perduto</td><td>modificare con il mutex posseduto</td></tr>
+<tr><td>Attendere un semaforo possedendo un mutex che serve a chi segnala</td><td>deadlock</td><td>attendere prima, proteggere poi</td></tr>
+<tr><td>Usare un semaforo per proteggere dati tra task a priorità diversa</td><td>inversione di priorità</td><td>mutex</td></tr>
+<tr><td>Ignorare l'esito di un'attesa con tempo massimo</td><td>si usa un dato mai arrivato</td><td>controllare il valore restituito</td></tr>
+<tr><td>Trattare un bit di evento come un contatore</td><td>elementi dimenticati</td><td>svuotare tutta la coda a ogni risveglio</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Il controllo di una condizione e la sospensione devono essere indivisibili, oppure l'avviso va memorizzato.</li>
+<li>Un semaforo conta e ricorda; un mutex ha un proprietario; una variabile di condizione non ricorda nulla; un bit di evento ricorda solo «almeno una volta».</li>
+<li>Con la semantica di Mesa una condizione si attende sempre in un ciclo.</li>
+<li>La consegna diretta rende prevedibile l'attesa; la concorrenza al risveglio favorisce la quantità di lavoro.</li>
+<li>Un futex evita il kernel quando il lock è libero. Attendere costa circa cento volte di più.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Un semaforo parte da 2. Avvengono, nell'ordine: Wait, Wait, Wait, Post, Post, Wait. Indicare dopo ogni operazione il contatore e i task in attesa.</li>
+<li>Tre task devono stampare «A», «B», «C» sempre in quest'ordine, ciclicamente. Risolvere con tre semafori.</li>
+<li>Per ciascun caso scegliere lo strumento: (a) una periferica segnala la fine di un trasferimento; (b) due task aggiornano la stessa tabella; (c) si attende rete pronta e orologio regolato; (d) quattro buffer DMA condivisi da molti task.</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Nell'[[alg-monitor]] si sostituisca «finché» con «se». Descrivere un intreccio con un produttore e due consumatori che preleva da un buffer vuoto.</li>
+<li>Nello stesso algoritmo si usi un'unica variabile di condizione per produttori e consumatori, con <code>Signal</code>. Mostrare come tutti possono restare in attesa e proporre due correzioni.</li>
+<li>Realizzare una barriera per $n$ task: nessuno prosegue finché non sono arrivati tutti. Deve essere riutilizzabile più volte.</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Nell'[[alg-futex]], perché al passo 2 si scrive 2 anche quando il lock risulta poi libero? Che cosa accadrebbe scrivendo 1? Quante system call inutili comporta la scelta?</li>
+<li>Progettare le variabili di condizione per MagentaRTOS. Specificare la struttura, l'operazione indivisibile di rilascio e attesa, che cosa accade alla priorità ereditata, dove attende il task dopo un <code>Broadcast</code> e che cosa restituire allo scadere del tempo.</li>
+<li><i>Laboratorio.</i> Compilare <code>docs/libro/src/misure/cap11_attese.c</code> e contare le system call con <code>strace -fc</code>. Quale parte del programma le genera? Ripetere legando i thread allo stesso core.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>L'articolo su Mesa: poche pagine che spiegano perché quasi tutti i linguaggi usano «finché» [@lampson80].</li>
+<li>«Futexes Are Tricky»: un mutex costruito in tre tentativi, con gli errori dei primi due [@drepper].</li>
+<li>Il testo originale di Dijkstra sui semafori [@dijkstra68].</li>
+</ul>

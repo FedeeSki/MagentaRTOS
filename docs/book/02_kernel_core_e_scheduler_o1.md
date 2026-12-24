@@ -97,7 +97,7 @@ Come stabilito in [`ADR-0002`](adr/ADR-0002-o1-scheduler-32-priorities.md), lo s
 flowchart LR
     A["PendSV Entry<br/>(BASEPRI_MAX = 0xA0)"] --> B["Contabilizza cpu_time_us<br/>via timer0_hw->timerawl"]
     B --> C{"currentTCB è<br/>RUNNING?"}
-    C -->|Sì| D["state = READY<br/>Ruota head solo se head == currentTCB"]
+    C -->|Sì| D["state = READY<br/>Ruota head solo se il turno è finito<br/>e head == currentTCB"]
     C -->|No| E["Salta rotazione"]
     D & E --> F["highest = 31 - CLZ(ready_bitmap)<br/>(1 istruzione ARM!)"]
     F --> G["next = ready_heads[highest]<br/>next->state = RUNNING"]

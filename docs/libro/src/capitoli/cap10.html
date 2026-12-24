@@ -1,0 +1,285 @@
+<div class="sommario"><p>Due flussi di istruzioni corretti possono produrre insieme un risultato sbagliato. Perché accade, che cosa significa rendere indivisibile una sequenza e quali strumenti offrono il processore e il kernel.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>riconoscere una corsa critica e costruire l'ordine di esecuzione che la provoca;</li>
+<li>enunciare i requisiti della mutua esclusione e verificarli su un algoritmo;</li>
+<li>spiegare come funzionano le istruzioni atomiche, gli spinlock e la mascheratura delle interruzioni;</li>
+<li>scegliere lo strumento adatto a chi condivide il dato: task, interruzioni o core.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:2]], [[cap:5]] e [[cap:7]].</p>
+</div>
+
+<h2 id="problema">Il problema: venti milioni di incrementi scomparsi</h2>
+
+<p>Due thread incrementano lo stesso contatore, 20 milioni di volte ciascuno. Il risultato atteso è 40 milioni. Su un PC con Linux si ottiene questo:</p>
+
+<table id="tab-corsa">
+<caption>40 milioni di incrementi da due thread, Linux 7.0, due esecuzioni</caption>
+<thead><tr><th>Incremento</th><th>Core</th><th>Incrementi perduti</th><th>Tempo per incremento</th></tr></thead>
+<tbody>
+<tr><td>semplice: <code>c = c + 1</code></td><td>due</td><td><b>46–49%</b></td><td>1,0 ns</td></tr>
+<tr><td>semplice: <code>c = c + 1</code></td><td>uno solo</td><td><b>39%</b></td><td>1,3 ns</td></tr>
+<tr><td>istruzione atomica</td><td>due</td><td>0</td><td>20–22 ns</td></tr>
+<tr><td>istruzione atomica</td><td>uno solo</td><td>0</td><td>6,3 ns</td></tr>
+<tr><td>protetto da spinlock</td><td>due</td><td>0</td><td>62–63 ns</td></tr>
+<tr><td>protetto da mutex</td><td>due</td><td>0</td><td>72–83 ns</td></tr>
+<tr><td>protetto da mutex</td><td>uno solo</td><td>0</td><td>16 ns</td></tr>
+</tbody></table>
+
+<p>Il programma non segnala errori: restituisce un numero plausibile, diverso a ogni esecuzione. La seconda riga è la più sorprendente. Con un solo core i due thread non sono mai in esecuzione nello stesso istante, eppure si perdono quattro incrementi su dieci.</p>
+
+<h2 id="corse">Corse critiche</h2>
+
+<h3 id="intreccio">Un'istruzione C, quattro istruzioni macchina</h3>
+
+<p>Un processore Cortex-M33 non sa incrementare una parola di memoria. Il compilatore traduce <code>c = c + 1</code> in una sequenza:</p>
+
+<pre class="libero"><code>ldr   r2, =c        ; indirizzo del contatore
+ldr   r3, [r2]      ; 1. lettura
+adds  r3, r3, #1    ; 2. somma, in un registro privato
+str   r3, [r2]      ; 3. scrittura</code></pre>
+
+<p>Tra la lettura e la scrittura il valore aggiornato esiste solo in un registro. Un altro flusso che legge la memoria in quel momento vede il valore vecchio, e uno dei due incrementi va perduto.</p>
+
+<figure id="fig-intreccio" data-fig="intreccio">Due incrementi di un contatore che vale 5. A sinistra il risultato è 7, a destra 6.</figure>
+
+<div class="def" id="def-corsa" data-titolo="Corsa critica">
+<p>Si ha una <b>corsa critica</b> (<i>race condition</i>) quando la correttezza del risultato dipende dall'ordine in cui si intrecciano le operazioni di flussi diversi, e quell'ordine non è controllato.</p>
+</div>
+
+<p>I flussi possono essere thread su core diversi, task che si alternano sullo stesso core, oppure un task e un gestore di interruzione.</p>
+
+<p>Con tre passi per flusso esistono $6! / (3! \cdot 3!) = 20$ intrecci. Il risultato è corretto solo se un flusso termina prima che l'altro legga: 2 casi su 20. Nella realtà gli intrecci non sono equiprobabili, e proprio questo rende l'errore insidioso: può presentarsi una volta al mese.</p>
+
+<figure id="sim-intreccio" data-sim="sim10">Costruire a mano un intreccio di due incrementi. Provare a ottenere 6, poi attivare la sezione critica e riprovare.</figure>
+
+<h3 id="un-core">Perché con un solo core si perde tanto</h3>
+
+<p>Con un core l'interferenza richiede una prelazione tra lettura e scrittura. È un evento raro, ma il danno è grande. Il thread A legge 1000 e viene sospeso. B lavora per un intero turno, qualche millisecondo, e porta il contatore a due milioni. Quando A riprende scrive 1001: <b>tutto</b> il lavoro di B in quel turno è cancellato.</p>
+
+<p>Un sistema con un solo core, come MagentaRTOS, non è quindi protetto. Le interferenze sono meno frequenti, perciò più difficili da scoprire con le prove.</p>
+
+<h3 id="dati">Corse sui dati e altre corse</h3>
+
+<p>Lo standard C chiama <dfn>corsa sui dati</dfn> (<i>data race</i>) l'accesso contemporaneo di due thread alla stessa locazione, almeno uno in scrittura, senza operazioni atomiche né sincronizzazione. In quel caso il comportamento è <b>indefinito</b>: il compilatore può presumere che non accada e trasformare il codice di conseguenza.</p>
+
+<p>Eliminare le corse sui dati non elimina quelle critiche. In questo esempio ogni accesso è atomico, ma due task possono superare insieme il controllo e prelevare entrambi l'ultima unità:</p>
+
+<pre class="libero"><code>if (atomic_load(&amp;disponibili) &gt; 0) {
+    atomic_fetch_sub(&amp;disponibili, 1);     /* tra le due righe il valore può cambiare */
+}</code></pre>
+
+<p>Lo schema «controlla, poi agisci» è molto comune: verificare che un file esista e poi aprirlo, che una coda non sia piena e poi inserire. Il [[cap:6]] ne ha mostrato la variante ostile, in cui un altro flusso cambia di proposito un argomento già controllato.</p>
+
+<h3 id="volatile"><code>volatile</code> non basta</h3>
+
+<p>La parola chiave <code>volatile</code> obbliga il compilatore a eseguire ogni accesso, senza ometterlo né fonderlo con altri. Serve per i registri delle periferiche. Non rende indivisibile una sequenza e non ordina gli accessi rispetto alle altre variabili: il contatore della [[tab-corsa]] <b>era</b> <code>volatile</code>.</p>
+
+<h2 id="requisiti">La mutua esclusione</h2>
+
+<p>Una <dfn>sezione critica</dfn> è un tratto di codice che accede a dati condivisi e non deve sovrapporsi ad altri tratti sugli stessi dati. Un protocollo di ingresso e uscita è una buona soluzione se soddisfa tre proprietà:</p>
+
+<div class="def" id="def-mutua" data-titolo="Requisiti della mutua esclusione">
+<p><b>Mutua esclusione</b>: al massimo un flusso si trova nella sezione critica. <b>Progresso</b>: se la sezione è libera e qualcuno vuole entrare, qualcuno entra in un tempo finito, senza dipendere da chi non è interessato. <b>Attesa limitata</b>: dopo che un flusso ha chiesto di entrare, gli altri possono precederlo solo un numero limitato di volte.</p>
+</div>
+
+<p>La prima è una proprietà di <i>sicurezza</i>: non accade nulla di male. Le altre sono di <i>vitalità</i>: prima o poi accade qualcosa di buono. Un protocollo che non fa mai entrare nessuno rispetta la prima e viola le altre. In un sistema real-time non basta che l'attesa sia finita: serve un limite in millisecondi, il termine $B_i$ del [[cap:8]].</p>
+
+<h2 id="software">Una soluzione senza hardware</h2>
+
+<p>È possibile ottenere la mutua esclusione con sole letture e scritture. L'algoritmo di Peterson [@peterson81] lo fa per due flussi, 0 e 1. Per il flusso $i$ si indichi con $j$ l'altro:</p>
+
+<div class="alg" id="alg-peterson" data-titolo="Algoritmo di Peterson">
+<pre><code>ENTRA(i):
+  1  interessato[i] ← vero
+  2  precedenza ← j                     // cede il passo all'altro
+  3  finché interessato[j] e precedenza = j: attendi
+ESCI(i):
+  4  interessato[i] ← falso</code></pre>
+</div>
+
+<div class="teo" id="teo-peterson" data-titolo="Correttezza">
+<p>Se le operazioni sulla memoria appaiono a tutti nell'ordine del programma, l'algoritmo garantisce la mutua esclusione, e un flusso in attesa viene preceduto al massimo una volta.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Si supponga che entrambi siano nella sezione critica, e sia $i$ l'ultimo ad aver eseguito il passo 2. Da allora <code>precedenza</code> vale $j$. L'altro aveva già eseguito il passo 1, quindi <code>interessato[j]</code> è vero. Al passo 3 il flusso $i$ trova vere entrambe le condizioni e attende: contraddizione. Per il secondo punto, se $j$ esce e tenta di rientrare, al passo 2 assegna la precedenza a $i$, che può così procedere. ∎</p>
+
+<p>L'ipotesi iniziale è essenziale e quasi nessun processore moderno la rispetta. Una scrittura può restare in un buffer mentre le letture successive proseguono ([[cap:2]]). Entrambi i flussi possono allora leggere <code>interessato[j] = falso</code> ed entrare. Per usare l'algoritmo occorre una barriera completa tra i passi 2 e 3.</p>
+
+<p>Oggi Peterson ha soprattutto valore di studio. Mostra due fatti generali: ragionare sugli intrecci richiede una dimostrazione, non qualche prova; e una dimostrazione vale solo se il modello della memoria è quello giusto.</p>
+
+<h2 id="atomiche">Istruzioni atomiche</h2>
+
+<p>Un'operazione è <dfn>atomica</dfn> se gli altri flussi la vedono completa oppure non iniziata. I processori ne offrono di due famiglie.</p>
+
+<h3 id="cas">Confronto e scambio</h3>
+
+<p>L'istruzione <i>compare-and-swap</i>, su x86 <code>CMPXCHG</code>, scrive un nuovo valore solo se la memoria contiene ancora quello atteso. Con essa si costruisce qualsiasi modifica di una parola:</p>
+
+<div class="alg" id="alg-cas" data-titolo="Modifica atomica con confronto e scambio">
+<pre><code>MODIFICA(p, f):
+  1  v ← *p
+  2  n ← f(v)
+  3  se CAS(p, v, n) riesce: termina    // *p valeva ancora v
+  4  altrimenti ricomincia da 1</code></pre>
+</div>
+
+<p>Nessun flusso attende un altro. Se un tentativo fallisce, il valore è cambiato, di norma perché un altro è riuscito: il sistema nel suo complesso avanza sempre. Un algoritmo con questa proprietà si dice <dfn>lock-free</dfn>. Il singolo flusso può però ritentare a lungo.</p>
+
+<p>Il confronto ha un punto debole, il <dfn>problema ABA</dfn>. Se il valore passa da A a B e torna ad A, la CAS riesce, benché nel frattempo il mondo sia cambiato. È grave quando il valore è un puntatore a memoria liberata e riutilizzata. Un rimedio consiste nell'affiancargli un contatore che cresce a ogni modifica.</p>
+
+<h3 id="llsc">Lettura e scrittura esclusive</h3>
+
+<p>Arm usa una coppia di istruzioni. La lettura esclusiva annota l'indirizzo in un <dfn>monitor</dfn>; la scrittura esclusiva riesce solo se il monitor è ancora valido. Lo stesso incremento, dichiarato atomico, diventa:</p>
+
+<pre class="libero"><code>1: ldaex  r1, [r3]       ; legge e attiva il monitor
+   adds   r1, r1, #1
+   stlex  r2, r1, [r3]   ; r2 = 0 se la scrittura è riuscita
+   cmp    r2, #0
+   bne    1b             ; qualcuno è intervenuto: riprova</code></pre>
+
+<p>Sui Cortex-M l'ingresso e l'uscita da un'eccezione invalidano il monitor. Una prelazione tra le due istruzioni fa quindi fallire la scrittura e il ciclo riparte con il valore corretto. Il problema ABA non si presenta, perché si controlla che nessuno abbia interferito, non che il valore sia uguale.</p>
+
+<h3 id="ordine">L'ordine degli altri dati</h3>
+
+<p>Un'operazione atomica spesso annuncia qualcosa: «il messaggio è pronto». Chi legge l'annuncio deve trovare anche il messaggio. Servono due garanzie complementari:</p>
+
+<ul>
+<li><dfn>release</dfn>, in scrittura: tutto ciò che precede nel programma è visibile prima della scrittura;</li>
+<li><dfn>acquire</dfn>, in lettura: tutto ciò che segue avviene dopo la lettura.</li>
+</ul>
+
+<p>Se una lettura <i>acquire</i> ottiene il valore scritto da una <i>release</i>, chi legge vede anche tutto ciò che l'altro aveva scritto prima. Un lock usa la stessa coppia: <i>acquire</i> all'ingresso, <i>release</i> all'uscita, e gli accessi restano confinati nella sezione. La <code>a</code> e la <code>l</code> di <code>ldaex</code> e <code>stlex</code> indicano proprio questo. Il [[cap:13]] ne farà uso per una coda senza lock.</p>
+
+<h3 id="costo">Quanto costa</h3>
+
+<p>Nella [[tab-corsa]] l'incremento atomico costa circa 20 volte quello semplice con due core, 5 volte con uno. Con due core la linea di cache del contatore deve spostarsi continuamente dall'uno all'altro ([[cap:2]]). Il costo dominante è la <b>condivisione</b>, non l'istruzione. La soluzione più veloce è spesso non condividere: un contatore per core, sommati solo quando serve il totale.</p>
+
+<h2 id="spinlock">Spinlock</h2>
+
+<p>Quando i dati da proteggere occupano più di una parola, si protegge la sequenza con un lock. Il più semplice attende ripetendo il tentativo:</p>
+
+<div class="alg" id="alg-biglietto" data-titolo="Spinlock a biglietti">
+<pre><code>BLOCCA(l):
+  1  mio ← INCREMENTA-ATOMICO(l.prossimo)     // prende un numero, come allo sportello
+  2  finché LEGGI-ACQUIRE(l.servito) ≠ mio: attendi
+SBLOCCA(l):
+  3  SCRIVI-RELEASE(l.servito, l.servito + 1)</code></pre>
+</div>
+
+<p>I biglietti garantiscono l'ordine di arrivo e quindi l'attesa limitata. Uno spinlock elementare, che tenta di portare un bit da 0 a 1, garantisce solo i primi due requisiti: un core sfortunato può restare escluso a lungo. Linux usa una variante più elaborata, in cui ogni core attende su una propria locazione per ridurre il traffico tra le cache [@linuxqspin].</p>
+
+<p>L'attesa attiva spreca CPU, ma conviene se è più breve di due cambi di contesto. Richiede però che chi possiede il lock <b>stia avanzando</b>. Con un solo core ciò è impossibile: se un task attende girando a vuoto, il possessore non è in esecuzione. Peggio, se chi attende ha priorità maggiore, il possessore non lo sarà mai e il sistema si ferma. Per questo nel kernel Linux acquisire uno spinlock disabilita la prelazione su quel core.</p>
+
+<h2 id="interruzioni">Mascherare le interruzioni</h2>
+
+<p>Su un solo core l'altro flusso può inserirsi soltanto a causa di un'interruzione: il tick, una periferica, la richiesta di cambio di contesto. Basta quindi impedirle per il tempo della sequenza. È la tecnica più antica, ed è quella di MagentaRTOS:</p>
+
+{{codice file="Magenta/rtos/port/os_port.h" da="Nestable critical sections using ARMv8-M" a="^}" titolo="Ingresso in una sezione critica del kernel"}}
+
+{{codice file="Magenta/rtos/port/os_port.h" da="msr basepri, %0" a="^}" prima="1" titolo="Uscita: si ripristina il livello precedente"}}
+
+<p>Tre dettagli sono essenziali.</p>
+
+<p><b>Si annida.</b> L'uscita non «abilita» le interruzioni: ripristina lo stato trovato all'ingresso. Se una funzione con una propria sezione critica viene chiamata dentro un'altra, l'uscita interna non apre un varco in quella esterna.</p>
+
+<p><b>Non abbassa mai la protezione.</b> La scrittura su <code>BASEPRI_MAX</code> ha effetto solo se rende la maschera più restrittiva. Entrare in una sezione critica non può indebolire quella in corso.</p>
+
+<p><b>Non blocca tutto.</b> La maschera <code>0xA0</code> ferma le interruzioni di priorità pari o inferiore, cioè system call, driver del Wi-Fi, tick e cambio di contesto. L'interruzione USB, a <code>0x80</code>, continua a essere servita.</p>
+
+<figure id="fig-maschera" data-fig="maschera">Durante la sezione critica il tick attende, l'interruzione USB no.</figure>
+
+<h3 id="patto">Il patto con le interruzioni non mascherate</h3>
+
+<p>Lasciare passare alcune interruzioni riduce la loro latenza, ma ha un prezzo: i loro gestori possono arrivare a metà di una modifica del kernel, quindi <b>non devono chiamarlo</b>. Una regola scritta solo nella documentazione prima o poi viene violata. MagentaRTOS la controlla a ogni chiamata delle funzioni destinate ai gestori:</p>
+
+{{codice file="Magenta/rtos/port/os_port.h" da="Thread Mode \(Privileged caller\)" a="OS_BASEPRI_KERNEL;" prima="2" titolo="OS_Port_IsSafeFromISR: chi chiama può essere escluso dalla sezione critica?"}}
+
+<p>Il registro <code>IPSR</code> indica quale eccezione è in corso. Se la sua priorità è più urgente della maschera, la funzione restituisce falso e l'operazione viene rifiutata, invece di corrompere una lista una volta al mese.</p>
+
+<h3 id="limiti">Limiti</h3>
+
+<ul>
+<li><b>La durata si paga ovunque.</b> Ogni sezione critica ritarda tutte le interruzioni mascherate e ogni task urgente. La più lunga del sistema entra nel blocco $B_i$ di <b>tutti</b> i task.</li>
+<li><b>Non funziona tra core.</b> Le maschere valgono per il core che le imposta. MagentaRTOS usa un solo core anche per questa ragione.</li>
+<li><b>È riservata al kernel.</b> Un task non privilegiato che scrive <code>BASEPRI</code> non ottiene alcun effetto; altrimenti potrebbe bloccare il sistema. Per proteggere i propri dati usa un mutex ([[cap:11]]).</li>
+</ul>
+
+<h2 id="scelta">Scegliere lo strumento</h2>
+
+<table id="tab-scelta">
+<caption>Come proteggere un dato, secondo chi lo condivide</caption>
+<thead><tr><th>Condiviso tra</th><th>Kernel con un core</th><th>Kernel Linux, più core</th><th>Codice utente</th></tr></thead>
+<tbody>
+<tr><td>Task o thread</td><td>maschera breve, oppure mutex</td><td><code>mutex_lock</code>, o <code>spin_lock</code> se breve</td><td>mutex</td></tr>
+<tr><td>Task e interruzione</td><td>maschera nel task</td><td><code>spin_lock_irqsave</code></td><td>il kernel fa da tramite</td></tr>
+<tr><td>Un solo contatore</td><td>maschera o istruzione atomica</td><td><code>atomic_t</code>, contatori per core</td><td>istruzione atomica</td></tr>
+<tr><td>Dati quasi sempre letti</td><td>maschera breve</td><td>RCU</td><td>lock lettori-scrittori</td></tr>
+</tbody></table>
+
+<p>In Linux il caso «task e interruzione» richiede <b>entrambe</b> le protezioni. Lo spinlock esclude gli altri core; la maschera impedisce che un gestore interrompa chi possiede il lock sullo stesso core. Senza la maschera, il gestore attenderebbe un lock che non può essere rilasciato finché lui non termina.</p>
+
+<p><dfn>RCU</dfn> (<i>read-copy-update</i>) adotta un'altra idea: chi legge non acquisisce alcun lock; chi modifica prepara una copia, sostituisce un puntatore in modo atomico e libera la versione vecchia solo quando nessun lettore può più usarla. Le letture costano quasi nulla, le modifiche molto di più.</p>
+
+<h2 id="progettare">Progettare sezioni critiche</h2>
+
+<ol>
+<li><b>Proteggere i dati, non il codice.</b> A ogni struttura condivisa va associato il lock che la protegge, da scrivere accanto alla dichiarazione. Tutti gli accessi, letture comprese, devono rispettarlo.</li>
+<li><b>Proteggere l'invariante intero.</b> In una lista doppia i due puntatori devono cambiare nella stessa sezione. Due sezioni corrette e separate non formano un'operazione corretta.</li>
+<li><b>Preparare fuori, pubblicare dentro.</b> Calcoli, controlli e copie private precedono l'ingresso. Dentro restano poche istruzioni di durata nota.</li>
+<li><b>Mai attendere dentro.</b> Una sezione critica del kernel non può contenere un'operazione che si blocca: chi dovrebbe concluderla non potrebbe essere eseguito.</li>
+</ol>
+
+<p>In MagentaRTOS molte funzioni con il suffisso <code>Locked</code> o un commento equivalente presuppongono di essere chiamate a interruzioni già mascherate. È una convenzione utile, perché rende visibile nel nome chi è responsabile della protezione.</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nelle sezioni critiche</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Usare <code>volatile</code> come protezione</td><td>aggiornamenti perduti</td><td>operazione atomica o lock</td></tr>
+<tr><td>Riabilitare le interruzioni all'uscita invece di ripristinarle</td><td>varco nella sezione esterna</td><td>salvare e ripristinare lo stato</td></tr>
+<tr><td>Proteggere le scritture ma non le letture</td><td>si legge uno stato a metà</td><td>stesso lock per entrambe</td></tr>
+<tr><td>Uscire dalla funzione senza rilasciare il lock</td><td>blocco permanente, spesso solo nei casi di errore</td><td>un'unica uscita, o controllo di ogni <code>return</code></td></tr>
+<tr><td>Attesa attiva con un solo core</td><td>il possessore non avanza</td><td>sospendersi</td></tr>
+<tr><td>Dedurre l'assenza di corse da prove riuscite</td><td>guasto raro sul campo</td><td>ragionamento sugli intrecci, strumenti come ThreadSanitizer</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Una corsa critica nasce quando un'operazione logicamente unica è composta da passi che altri possono intercalare. Accade anche con un solo core.</li>
+<li>Una buona soluzione garantisce mutua esclusione, progresso e attesa limitata.</li>
+<li>Le istruzioni atomiche risolvono il caso di una parola; per strutture più grandi serve un lock.</li>
+<li>Su un core il kernel può mascherare le interruzioni, per tratti brevi e ripristinando sempre lo stato precedente.</li>
+<li>Il costo dominante è la condivisione: il dato più facile da proteggere è quello non condiviso.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Una variabile vale 5. Un flusso esegue <code>x = x + 3</code>, un altro <code>x = x * 2</code>. Elencare tutti i valori finali possibili e un intreccio per ciascuno.</li>
+<li>Due flussi si alternano rigidamente: 0 entra se <code>turno = 0</code> e uscendo pone <code>turno = 1</code>, e viceversa. Quale dei tre requisiti è violato?</li>
+<li>Una funzione usa <code>CPSID i</code> all'ingresso e <code>CPSIE i</code> all'uscita. Mostrare con un esempio perché non può essere chiamata da un'altra sezione critica.</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Con $n$ flussi che eseguono ciascuno un incremento in tre passi, quanti sono gli intrecci? In quanti il risultato è corretto? Calcolare il rapporto per $n = 3$.</li>
+<li>Due flussi eseguono $N \ge 2$ incrementi non protetti ciascuno. Dimostrare che il valore finale può essere 2 e descrivere l'intreccio.</li>
+<li>In <code>os_port_enter_critical</code> un'interruzione arriva dopo la lettura di <code>BASEPRI</code> e prima della scrittura. Perché non è un errore? Che cosa si dovrebbe pretendere dal gestore?</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Una pila concatenata realizza l'estrazione con <code>CAS(&amp;testa, vecchia, vecchia-&gt;next)</code>. Costruire una sequenza in cui il problema ABA la corrompe e proporre due rimedi.</li>
+<li>Dimostrare che lo spinlock a biglietti soddisfa i tre requisiti. Quali ipotesi servono sul numero di core e sul comportamento di chi possiede il lock?</li>
+<li><i>Laboratorio.</i> Compilare <code>docs/libro/src/misure/cap10_corsa.c</code> ed eseguirlo su due core diversi, poi due volte sullo stesso core. Spiegare perché la percentuale perduta con un core è così alta e prevedere che cosa accade riducendo gli incrementi a 1000 per thread.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>Il testo di Dijkstra che ha posto il problema e introdotto i semafori: ancora oggi un modello di ragionamento [@dijkstra68].</li>
+<li>Peterson, due pagine per la soluzione più elegante [@peterson81].</li>
+<li>I capitoli sui lock di <i>Operating Systems: Three Easy Pieces</i> [@ostep].</li>
+</ul>
