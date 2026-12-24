@@ -32,18 +32,21 @@ MBED_SRCS=(
     ecp_curves_new.c memory_buffer_alloc.c platform.c platform_util.c sha256.c
 )
 
+SHELL_SRCS=(Magenta/shell/shell.c Magenta/shell/shell_line.c Magenta/shell/shell_util.c Magenta/shell/cmd_system.c
+    Magenta/shell/cmd_net.c Magenta/shell/cmd_fs.c Magenta/shell/cmd_apps.c Magenta/shell/cmd_villain.c)
+
 # Phase 5A suites: MagentaFS, nano, mcc, shell + isolated C runtime behind the real syscall handler.
 # -no-pie keeps globals and .rodata below 4 GB, so 32-bit SVC frames can carry real pointers.
 FS_FLAGS=(-O1 -g -Wall -Wextra -Wshadow -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
     -no-pie -pthread -DMAGENTA_HOST_TEST -DMAGENTA_FS_ENABLED=1
-    -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/fs -IMagenta/user)
+    -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/fs -IMagenta/user -IMagenta/shell)
 FS_CORE=(
     Magenta/rtos/src/os_kernel.c Magenta/rtos/src/os_fault_core.c Magenta/rtos/src/os_sync.c
     Magenta/rtos/src/os_fifo.c Magenta/rtos/src/os_time.c Magenta/rtos/src/os_syscall.c
     Magenta/rtos/src/os_fmt.c Magenta/rtos/src/os_mpu.c
     Magenta/fs/flash_hal.c Magenta/fs/magenta_fs.c
 )
-FS_USER=(Magenta/rtos/src/os_shell.c Magenta/user/os_nano.c Magenta/user/mcc.c Magenta/user/os_userapp.c)
+FS_USER=("${SHELL_SRCS[@]}" Magenta/user/os_nano.c Magenta/user/mcc.c Magenta/user/os_userapp.c)
 
 if [ "${PART}" != coverage ]; then
 echo "=== [1/15] Gate [NO-PRINTF-NET] (Magenta/net/) ==="
@@ -178,12 +181,12 @@ gcc -O1 -g -Wall -Wextra -Wshadow -Werror -fsanitize=address,undefined -fno-omit
 echo "=== [7/15] Host Suite: test_ssh_host (Mbed TLS 3.6.6 + ML-KEM-768 + Real OpenSSH E2E, ASan+UBSan) ==="
 gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -DMAGENTA_HOST_TEST -DMBEDTLS_CONFIG_FILE='"magenta_mbedtls_config.h"' \
-    -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/net/ssh -I"${MBED_DIR}/include" \
+    -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/shell -IMagenta/net/ssh -I"${MBED_DIR}/include" \
     Magenta/tests/host/test_ssh_host.c \
     Magenta/net/ssh/mlkem768.c \
     Magenta/net/ssh/ssh_crypto.c \
     Magenta/net/ssh/ssh_server.c \
-    Magenta/rtos/src/os_shell.c \
+    "${SHELL_SRCS[@]}" \
     Magenta/rtos/src/os_syscall.c \
     Magenta/rtos/src/os_kernel.c \
     Magenta/rtos/src/os_fault_core.c \
@@ -260,9 +263,9 @@ for src in \
     Magenta/rtos/src/os_syscall.c \
     Magenta/rtos/src/os_fmt.c \
     Magenta/rtos/src/os_mpu.c \
-    Magenta/rtos/src/os_shell.c; do
+    "${SHELL_SRCS[@]}"; do
     base="$(basename "${src}" .c)"
-    gcc "${COV_FLAGS[@]}" -IMagenta/rtos/inc -IMagenta/rtos/port \
+    gcc "${COV_FLAGS[@]}" -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/shell \
         -c "${REPO_ROOT}/${src}" -o "${COV_OBJ}/${base}.o"
 done
 
@@ -309,10 +312,10 @@ gcc --coverage -fprofile-update=atomic "${COV_DIR}/test_mlkem768_host.o" \
     "${COV_OBJ}/mlkem768.o" "${COV_DIR}/libmbed_cov.a" -o "${COV_DIR}/cov_mlkem768"
 
 gcc -O0 -g -pthread -DMAGENTA_HOST_TEST -DMBEDTLS_CONFIG_FILE='"magenta_mbedtls_config.h"' \
-    -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/net/ssh -I"${MBED_DIR}/include" \
+    -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/shell -IMagenta/net/ssh -I"${MBED_DIR}/include" \
     -c "${REPO_ROOT}/Magenta/tests/host/test_ssh_host.c" -o "${COV_DIR}/test_ssh_host.o"
 gcc --coverage -fprofile-update=atomic -pthread "${COV_DIR}/test_ssh_host.o" \
-    "${COV_OBJ}/mlkem768.o" "${COV_OBJ}/ssh_crypto.o" "${COV_OBJ}/ssh_server.o" "${COV_OBJ}/os_shell.o" \
+    "${COV_OBJ}/mlkem768.o" "${COV_OBJ}/ssh_crypto.o" "${COV_OBJ}/ssh_server.o" "${COV_OBJ}"/shell*.o "${COV_OBJ}"/cmd_*.o \
     "${COV_OBJ}/os_syscall.o" "${COV_OBJ}/os_kernel.o" "${COV_OBJ}/os_fault_core.o" \
     "${COV_OBJ}/os_sync.o" "${COV_OBJ}/os_fifo.o" "${COV_OBJ}/os_time.o" "${COV_OBJ}/os_fmt.o" \
     "${COV_DIR}/libmbed_cov.a" -lutil -o "${COV_DIR}/cov_ssh"
@@ -329,13 +332,13 @@ COV_FS="${COV_DIR}/fsobj"
 mkdir -p "${COV_FS}"
 COV_FS_FLAGS=("${COV_FLAGS[@]}" -DMAGENTA_FS_ENABLED=1 -no-pie -pthread
     -I"${REPO_ROOT}/Magenta/rtos/inc" -I"${REPO_ROOT}/Magenta/rtos/port"
-    -I"${REPO_ROOT}/Magenta/fs" -I"${REPO_ROOT}/Magenta/user")
+    -I"${REPO_ROOT}/Magenta/fs" -I"${REPO_ROOT}/Magenta/user" -I"${REPO_ROOT}/Magenta/shell")
 for src in "${FS_CORE[@]}" "${FS_USER[@]}"; do
     gcc "${COV_FS_FLAGS[@]}" -c "${REPO_ROOT}/${src}" -o "${COV_FS}/$(basename "${src}" .c).o"
 done
 for t in fs nano mcc shell; do
     gcc -O0 -g -DMAGENTA_HOST_TEST -DMAGENTA_FS_ENABLED=1 -no-pie -pthread \
-        -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/fs -IMagenta/user \
+        -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/fs -IMagenta/user -IMagenta/shell \
         -c "${REPO_ROOT}/Magenta/tests/host/test_${t}_host.c" -o "${COV_DIR}/test_${t}_host.o"
     objs=("${COV_FS}"/*.o)
     if [ "${t}" = fs ]; then

@@ -33,7 +33,7 @@
  * Build & run (alongside test_kernel_host, test_ipc_host -DMAGENTA_TEST_SYS_ARCH, and [NO-PRINTF-NET]):
  *     ./Magenta/scripts/run_host_tests.sh
  *
- * Links the REAL MagentaRTOS ssh_crypto.c, ssh_server.c, os_shell.c, os_syscall.c,
+ * Links the REAL MagentaRTOS ssh_crypto.c, ssh_server.c, shell, os_syscall.c,
  * os_kernel.c, os_ipc.c, os_fifo.c, os_fmt.c and Mbed TLS 3.6.6 under ASan + UBSan.
  *
  * Includes:
@@ -41,13 +41,13 @@
  *   2. 2-thread in-process concurrency test (single-SHA-256 HW lock shim!) + key revocation
  *   3. Protocol negative tests (bad banner, pkt overflow, bad pad, bad MAC, silent peer,
  *      1-byte-at-a-time framing, auth rate-limit & persistent backoff, exec >= 64 reject)
- *   4. Real os_shell.c session contract (exec clean output, exit codes 0/1/127, mid-line
+ *   4. Real shell session contract (exec clean output, exit codes 0/1/127, mid-line
  *      disconnect zero stale leak, rapid reconnect acked_gen, small-window backpressure)
  *   5. Real OpenSSH_10.2p1 E2E loopback tests (StrictHostKeyChecking=yes, persistent hostkey
  *      across server restart, -o SendEnv=LANG, interactive PTY -tt help+exit, unauth key deny)
  */
 
-/* ================= Host RTOS Syscall/Time Bridge for Real os_shell.c ================= */
+/* ================= Host RTOS Syscall/Time Bridge for Real shell ================= */
 
 static pthread_mutex_t g_console_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t monotonic_ms(void) {
@@ -56,7 +56,7 @@ static uint64_t monotonic_ms(void) {
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
 }
 
-/* Host wrappers for User-Mode syscalls called by real os_shell.c */
+/* Host wrappers for User-Mode syscalls called by the real shell */
 os_tick_t OS_GetTicks(void) { return monotonic_ms(); }
 void OS_Delay(uint32_t ms) {
     struct timespec ts = { (time_t)(ms / 1000U), (long)((ms % 1000U) * 1000000UL) };
@@ -397,7 +397,7 @@ static ssh_io_t make_client_io(posix_sock_ctx_t *ctx) {
     return io;
 }
 
-/* ================= Real os_shell.c Background Thread ================= */
+/* ================= Real shell Background Thread ================= */
 
 static void *shell_thread_fn(void *arg) {
     (void)arg;
@@ -526,7 +526,7 @@ static void test_two_thread_concurrency_and_revocation(void) {
     uint16_t port = 0U;
     int lfd = open_loopback_listener(&port);
 
-    /* Case A: Loopback accepted with ephemeral self-test key + real os_shell.c exec "uptime" */
+    /* Case A: Loopback accepted with ephemeral self-test key + the real shell exec "uptime" */
     srv_thread_arg_t sarg;
     memset(&sarg, 0, sizeof(sarg));
     sarg.listen_fd = lfd;
@@ -770,10 +770,10 @@ static void test_protocol_negative_and_framing(void) {
     printf("    PASS\n");
 }
 
-/* ================= Test 4: Real os_shell.c Session Contract ================= */
+/* ================= Test 4: Real shell Session Contract ================= */
 
 static void test_real_shell_session_contract(void) {
-    printf("[4] Testing real os_shell.c session contract (exit codes, disconnect hygiene, reconnect)...\n");
+    printf("[4] Testing the real shell session contract (exit codes, disconnect hygiene, reconnect)...\n");
     ssh_p256_keypair_t host_kp, cli_kp;
     assert(ssh_crypto_p256_load_hex(TEST_HOST_PRIV_HEX, &host_kp));
     assert(ssh_crypto_p256_gen_ephemeral(&cli_kp));
@@ -1254,7 +1254,7 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN);
     OS_Syscall_Init();
 
-    /* Start background User-Mode shell thread running the REAL Magenta/rtos/src/os_shell.c */
+    /* Start background User-Mode shell thread running the REAL Magenta/shell/ */
     pthread_t shell_thr;
     assert(pthread_create(&shell_thr, NULL, shell_thread_fn, NULL) == 0);
 

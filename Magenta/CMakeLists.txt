@@ -26,8 +26,21 @@ set(PICO_MBEDTLS_CONFIG_FILE "magenta_mbedtls_config.h")
 # 2. Initialize the SDK
 pico_sdk_init()
 
-set(TEST "L1" CACHE STRING "Test suite to build (L1, L2, L3 or L4)")
-set_property(CACHE TEST PROPERTY STRINGS "L1" "L2" "L3" "L4")
+# Firmware image to build. The descriptive names are aliases of the historical L1..L4:
+#   core = L1 (kernel + USB shell)      net       = L3 (Wi-Fi, SSH, file system, C runtime)
+#   ipc  = L2 (user-mode IPC suite)     isolation = L4 (MPU, capabilities, fault containment)
+set(TEST "L1" CACHE STRING "Firmware image: core|ipc|net|isolation (or L1|L2|L3|L4)")
+set_property(CACHE TEST PROPERTY STRINGS "L1" "L2" "L3" "L4" "core" "ipc" "net" "isolation")
+set(TEST_ALIAS_core "L1")
+set(TEST_ALIAS_ipc "L2")
+set(TEST_ALIAS_net "L3")
+set(TEST_ALIAS_isolation "L4")
+if(DEFINED TEST_ALIAS_${TEST})
+    set(TEST "${TEST_ALIAS_${TEST}}") # Shadows the cache entry, which keeps the name typed
+endif()
+if(NOT "${TEST}" MATCHES "^L[1-4]$")
+    message(FATAL_ERROR "Unknown TEST '${TEST}': use core, ipc, net, isolation or L1..L4")
+endif()
 option(OS_DISABLE_FPU_SCRUB_FOR_TEST "Diagnostic negative control ONLY: disable FPU scrubbing in isr_pendsv" OFF)
 
 if("${TEST}" STREQUAL "L2")
@@ -55,11 +68,20 @@ set(MAGENTA_C_SOURCES
     rtos/src/os_sync.c
     rtos/src/os_fifo.c
 
-    # Layer 3 / Syscalls / User-mode Shell & Formatter
+    # Syscalls, MPU domains and formatter
     rtos/src/os_fmt.c
     rtos/src/os_syscall.c
     rtos/src/os_mpu.c
-    rtos/src/os_shell.c
+
+    # User-Mode shell (module map in shell/shell_internal.h)
+    shell/shell.c
+    shell/shell_line.c
+    shell/shell_util.c
+    shell/cmd_system.c
+    shell/cmd_net.c
+    shell/cmd_fs.c
+    shell/cmd_apps.c
+    shell/cmd_villain.c
 )
 
 if("${TEST}" STREQUAL "L3")
@@ -102,7 +124,7 @@ endif()
 target_include_directories(Magenta PUBLIC
     ${CMAKE_CURRENT_LIST_DIR}/rtos/inc
     ${CMAKE_CURRENT_LIST_DIR}/rtos/port
-    ${CMAKE_CURRENT_LIST_DIR}/drivers
+    ${CMAKE_CURRENT_LIST_DIR}/shell
 )
 
 # 4. Link to Pico libraries

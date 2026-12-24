@@ -217,6 +217,20 @@ static void test_posix_commands(void) {
     EXPECT_EXEC("cd /nowhere", 1);
     EXPECT_EXEC("df", 0);                                EXPECT_OUT("MOUNTED");
     EXPECT_EXEC("help", 0);                              EXPECT_OUT("check <file.c>");
+    EXPECT_OUT("villain <test>");                        EXPECT_OUT("mkfs --force");
+    /* Dispatcher: arguments are checked against the command table */
+    EXPECT_EXEC("  pwd  ", 0);                           EXPECT_OUT("/home\r\n");
+    EXPECT_EXEC("pwd x", 1);                             EXPECT_OUT("Usage: pwd");
+    EXPECT_EXEC("mkdir", 1);                             EXPECT_OUT("Usage: mkdir <dir>");
+    EXPECT_EXEC("mv a", 1);                              EXPECT_OUT("Usage: mv <src> <dst>");
+    EXPECT_EXEC("cp", 1);                                EXPECT_OUT("Usage: cp <src> <dst>");
+    EXPECT_EXEC("echo hi >", 1);                         EXPECT_OUT("Usage: echo");
+    EXPECT_EXEC("echo", 0);                              EXPECT_OUT("\r\n");
+    EXPECT_EXEC("mkfs", 1);                              EXPECT_OUT("Usage: mkfs --force");
+    EXPECT_EXEC("run -bg", 1);                           EXPECT_OUT("Usage: run");
+    EXPECT_EXEC("helpx", 127);                           EXPECT_OUT("Unknown command: 'helpx'");
+    EXPECT_EXEC("pwdpwdpwdpwdpwd", 127);
+    EXPECT_EXEC("", 0);
     EXPECT_EXEC("nosuchcmd", 127);
     assert(open_fds(&g_sh->tcb) == 0U);
     assert(OS_Fs_HostValidateActiveSb());

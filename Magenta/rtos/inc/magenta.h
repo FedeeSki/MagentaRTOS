@@ -1,6 +1,8 @@
 #ifndef MAGENTA_H
 #define MAGENTA_H
 
+#define MAGENTA_VERSION "5.0-phase5a"
+
 /* Standard types */
 #include <stdint.h>
 #include <stddef.h>

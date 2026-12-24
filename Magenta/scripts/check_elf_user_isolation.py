@@ -167,10 +167,16 @@ USER_ROOT_PREFIXES = (
     "Task_SysProbe_Func",
 )
 
+# Shell command handlers are only reached through pointers (k_commands in shell/shell.c), which a
+# call graph cannot follow: the SHELL_COMMAND macro gives them all this prefix, so each is a root.
+SHELL_COMMAND_PREFIX = "shell_cmd_"
+
 MANDATORY_ROOTS = {
     "L1": (
         "OS_SafePrintf",
         "OS_Shell_Run",
+        "shell_cmd_help",
+        "shell_cmd_villain",
         "OS_GetIpcInfo",
         "Task_Heart_Func",
         "Task_Period_Func",
@@ -197,6 +203,10 @@ MANDATORY_ROOTS = {
     ),
     "L3": (
         "OS_SafePrintf",
+        "shell_cmd_help",
+        "shell_cmd_villain",
+        "shell_cmd_cat",
+        "shell_cmd_run",
         "OS_Shell_RunChannelWithMem",
         "OS_Shell_ResolvePath",
         "OS_Nano_Run",
@@ -257,6 +267,8 @@ MANDATORY_ROOTS = {
     "L4": (
         "OS_SafePrintf",
         "OS_Shell_Run",
+        "shell_cmd_help",
+        "shell_cmd_villain",
         "OS_GetTaskCaps",
         "OS_GetFaultRing",
         "Task_Heart_Func",
@@ -514,7 +526,8 @@ def main():
                 errors.append(f"MANDATORY-ROOT-MISSING ({args.test}): expected symbol `{req}` not found in ELF!")
 
     # 3. Transitive closure from User-Mode roots
-    roots = [name for name in funcs if any(name == p or name.startswith(p + ".") for p in USER_ROOT_PREFIXES)]
+    roots = [name for name in funcs if name.startswith(SHELL_COMMAND_PREFIX)
+             or any(name == p or name.startswith(p + ".") for p in USER_ROOT_PREFIXES)]
     if not roots:
         errors.append("No User-Mode root symbols found in ELF!")
 
