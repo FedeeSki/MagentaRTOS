@@ -111,6 +111,16 @@ static const char *selftest_name(uint8_t st) {
     }
 }
 
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+static const char *kex_alg_name(uint8_t kex_alg) {
+    switch (kex_alg) {
+        case OS_SSH_KEX_PQ_MLKEM768_X25519: return "mlkem768x25519-sha256";
+        case OS_SSH_KEX_CLASSIC_X25519:     return "curve25519-sha256";
+        default:                            return "none";
+    }
+}
+#endif
+
 static void cmd_net(void) {
     os_net_info_t ni;
     if (OS_GetNetInfo(&ni) != OS_OK) {
@@ -150,6 +160,12 @@ static void cmd_net(void) {
                   (unsigned long)ni.ssh_auth_ok,
                   (unsigned long)ni.ssh_auth_fail,
                   (unsigned long)ni.ssh_tx_dropped);
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+    OS_SafePrintf("  KEX      : last=%s (pq=%lu classic=%lu)\r\n",
+                  kex_alg_name(ni.ssh_last_kex),
+                  (unsigned long)ni.ssh_kex_pq,
+                  (unsigned long)ni.ssh_kex_classic);
+#endif
 }
 
 static void cmd_ipc(void) {

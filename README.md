@@ -1,6 +1,6 @@
 # MagentaRTOS
 
-Preemptive Real-Time Microkernel Operating System (RTOS) engineered for the **Raspberry Pi Pico 2 W / WH (RP2350)** with native ARMv8-M (Cortex-M33) hardware isolation, Wi-Fi CYW43439, native `lwIP NO_SYS=0`, and an embedded **SSHv2 server (`magenta_sshd`)**.
+Preemptive Real-Time Microkernel Operating System (RTOS) engineered for the **Raspberry Pi Pico 2 W / WH (RP2350)** with native ARMv8-M (Cortex-M33) hardware isolation, PMSAv8 MPU domains, Fault Containment without reboot, Wi-Fi CYW43439, native `lwIP NO_SYS=0`, and an embedded **Post-Quantum SSHv2 server (`magenta_sshd`, `mlkem768x25519-sha256`)**.
 
 <img src="https://docs.sunfounder.com/projects/pico-2w-kit/en/latest/_images/pin_pic3.png" alt="Pi Pico 2" width="50%"/>
 
@@ -11,11 +11,11 @@ Preemptive Real-Time Microkernel Operating System (RTOS) engineered for the **Ra
 
 ![Layer 2](https://img.shields.io/badge/Layer_2%3A_IPC_%26_Synchronization_(User_Mode_SVC)-COMPLETED-brightgreen?style=for-the-badge)  
 
-![Phase 3](https://img.shields.io/badge/Phase_3%3A_Wi--Fi_CYW43_%2B_lwIP_%2B_SSHv2-COMPLETED-brightgreen?style=for-the-badge)  
+![Phase 3](https://img.shields.io/badge/Phase_3%3A_Wi--Fi_CYW43_%2B_lwIP_%2B_PQ_SSHv2-COMPLETED-brightgreen?style=for-the-badge)  
 
-![Layer 3](https://img.shields.io/badge/Phase_4%3A_Full_MPU_Driver_Isolation-HARDENED_%2F_NEXT-blue?style=for-the-badge)  
+![Layer 3](https://img.shields.io/badge/Layer_3%3A_MPU_Domains%2C_Capabilities_%26_Fault_Containment-COMPLETED-brightgreen?style=for-the-badge)  
 
-![Layer 4](https://img.shields.io/badge/Phase_5%3A_Low_Power_Tickless_%26_Domotics-PLANNED-lightgrey?style=for-the-badge)  
+![Layer 4](https://img.shields.io/badge/Phase_5%3A_Flash_FS%2C_Nano%2C_User_Apps%2C_Tickless_%26_Domotics-NEXT-blue?style=for-the-badge)  
 
 
 ## Contents
@@ -23,8 +23,8 @@ Preemptive Real-Time Microkernel Operating System (RTOS) engineered for the **Ra
 2. [Study Book & Architecture Docs](#study-book--architecture-docs)
 3. [Milestone: Layer 1 (Microkernel Core O(1))](#milestone-layer-1-microkernel-core-o1)
 4. [Milestone: Layer 2 (IPC & Synchronization)](#milestone-layer-2-ipc--synchronization)
-5. [Milestone: Phase 3 (Wi-Fi CYW43439, lwIP & SSHv2)](#milestone-phase-3-wi-fi-cyw43439-lwip--sshv2)
-6. [Milestone: Protection & Safety (MPU / CPACR / SVC)](#milestone-protection--safety-mpu--cpacr--svc)
+5. [Milestone: Phase 3 (Wi-Fi CYW43439, lwIP & Post-Quantum SSHv2)](#milestone-phase-3-wi-fi-cyw43439-lwip--post-quantum-sshv2)
+6. [Milestone: Layer 3 (MPU Domains, Capabilities & Fault Containment)](#milestone-layer-3-mpu-domains-capabilities--fault-containment)
 7. [Observational Notes](#observational-notes)
 8. [Prerequisites](#prerequisites)
 9. [Building, Testing & Flashing](#building-testing--flashing)
@@ -33,7 +33,7 @@ Preemptive Real-Time Microkernel Operating System (RTOS) engineered for the **Ra
 ---
 
 ## Overview
-MagentaRTOS provides a deterministic **O(1) priority preemptive + Round-Robin** execution environment engineered specifically for the **RP2350 (ARM Cortex-M33 / ARMv8-M)** architecture. It combines hardware stack-limit enforcement (`PSPLIM` / `MSPLIM`), PMSAv8 MPU isolation, RP2350 coprocessor hardening (`CPACR`), Lazy FPU stacking, a validated `SVC` syscall gatekeeper (`0..34`), full **User-Mode IPC & Synchronization** via opaque kernel handles, native **CYW43439 Wi-Fi + `lwIP NO_SYS=0`**, and an embedded **SSHv2 server (`magenta_sshd`)** connected directly to the **Unprivileged User-Mode Magenta Shell**.
+MagentaRTOS provides a deterministic **O(1) priority preemptive + Round-Robin** execution environment engineered specifically for the **RP2350 (ARM Cortex-M33 / ARMv8-M)** architecture. It combines hardware stack-limit enforcement (`PSPLIM` / `MSPLIM`), multi-region PMSAv8 MPU isolation (`REG 2..5`), per-task capabilities & IPC quotas, RP2350 coprocessor hardening (`CPACR`), Lazy FPU stacking with selective FPU register scrubbing, **Fault Containment & Task Recovery without reboot**, a validated `SVC` syscall gatekeeper (`0..36`), full **User-Mode IPC & Synchronization** via opaque kernel handles, native **CYW43439 Wi-Fi + `lwIP NO_SYS=0`**, and an embedded **Post-Quantum SSHv2 server (`magenta_sshd`, `mlkem768x25519-sha256`)** connected directly to the **Unprivileged User-Mode Magenta Shell**.
 
 ## Study Book & Architecture Docs
 All theoretical foundations, ARMv8-M / RP2350 hardware details, architectural decisions (ADRs), and real silicon measurements are documented in the **[MagentaRTOS Study Book](docs/book/README.md)**:
@@ -41,8 +41,9 @@ All theoretical foundations, ARMv8-M / RP2350 hardware details, architectural de
 * [Chapter 1 — Hardware Foundations: ARMv8-M (Cortex-M33) & RP2350](docs/book/01_architettura_rp2350_armv8m.md)
 * [Chapter 2 — Microkernel Core, Porting & O(1) Scheduler](docs/book/02_kernel_core_e_scheduler_o1.md)
 * [Chapter 3 — Synchronization, IPC & Message Passing in User Mode](docs/book/03_ipc_e_sincronizzazione.md)
-* [Chapter 5 — Embedded Networking, Wi-Fi CYW43439 & SSHv2 Server](docs/book/05_networking_wifi_lwip_e_ssh.md)
-* ADRs: [ADR-0001](docs/book/adr/ADR-0001-microkernel-architecture.md) · [ADR-0002](docs/book/adr/ADR-0002-o1-scheduler-32-priorities.md) · [ADR-0003](docs/book/adr/ADR-0003-kernel-object-handles-and-ipc.md) · [ADR-0004](docs/book/adr/ADR-0004-networking-lwip-cyw43-and-sshv2.md)
+* [Chapter 4 — Hardware Isolation, Capabilities & Fault Containment](docs/book/04_isolamento_mpu_capability_e_fault_recovery.md)
+* [Chapter 5 — Embedded Networking, Wi-Fi CYW43439 & Post-Quantum SSHv2 Server](docs/book/05_networking_wifi_lwip_e_ssh.md)
+* ADRs: [ADR-0001](docs/book/adr/ADR-0001-microkernel-architecture.md) · [ADR-0002](docs/book/adr/ADR-0002-o1-scheduler-32-priorities.md) · [ADR-0003](docs/book/adr/ADR-0003-kernel-object-handles-and-ipc.md) · [ADR-0004](docs/book/adr/ADR-0004-networking-lwip-cyw43-and-sshv2.md) · [ADR-0005](docs/book/adr/ADR-0005-mpu-domains-capabilities-and-fault-containment.md) · [ADR-0006](docs/book/adr/ADR-0006-post-quantum-sshv2-mlkem768x25519.md)
 
 ## Milestone: Layer 1 (Microkernel Core O(1))
 
@@ -67,27 +68,27 @@ All theoretical foundations, ARMv8-M / RP2350 hardware details, architectural de
 * **Recursive Mutexes**: Timeout, circular deadlock detection (`OS_ERR_DEADLOCK`), and **3-level Transitive Priority Inheritance** up to `OS_MAX_MUTEXES` hops, verified live on Pico 2 W/WH in **100% User Mode** (`TEST=L2`, 0 privileged app tasks).
 * **Message Queues (`os_fifo`)**: Thread-safe ring buffers with direct handoff, atomic FIFO sender promotion on `Recv`, timeout, `Destroy` waking send & recv waiters, and `OS_QueueSendFromISR`.
 
-## Milestone: Phase 3 (Wi-Fi CYW43439, lwIP & SSHv2)
+## Milestone: Phase 3 (Wi-Fi CYW43439, lwIP & Post-Quantum SSHv2)
 
-### Native Networking & Embedded SSHv2 (`TEST=L3`, `ADR-0004`)
+### Native Networking & Post-Quantum Embedded SSHv2 (`TEST=L3`, `ADR-0004`, `ADR-0006`)
 * **CYW43439 Driver (`async_context_magenta`)**: Hooks `pico_cyw43_arch` via `PICO_CYW43_ARCH_HEADER=cyw43_arch_magenta.h`. `IO_IRQ_BANK0` (GPIO 24 `WL_HOST_WAKE`) runs at `OS_BASEPRI_KERNEL (0xA0)` and wakes `Task_Cyw43` via `OS_EventSetFromISR()` (verified live over WPA2-AES with `0` ISR errors).
 * **Native `lwIP NO_SYS=0` Port**: `sys_sem_t`, `sys_mutex_t`, `sys_mbox_t` (over `os_fifo`), `sys_thread_new`, and `pico_lwip_custom_lock_tcpip_core` (sharing `cyw43_mtx`), plus a pure reconnection FSM (`10s → 20s → 40s` backoff, `LEAVE` + `500 ms` settle on stall, `SO_KEEPALIVE 30s/10s/3`).
-* **Embedded SSHv2 Server (`magenta_sshd`)**: Built with zero external dependencies on **Mbed TLS 3.6.6** (`pico-sdk`) + **RP2350 Hardware SHA-256 (`0x400F8000`, `MBEDTLS_SHA256_ALT`, MMIO direct)** + **`pico_rand`**.
+* **Post-Quantum Embedded SSHv2 Server (`magenta_sshd`)**: Built with zero external dependencies on **Mbed TLS 3.6.6** (`pico-sdk`), **RP2350 Hardware SHA-256 (`0x400F8000`, `MBEDTLS_SHA256_ALT`, MMIO direct)**, **`pico_rand`**, and a pure-C99 constant-time zero-malloc **FIPS 202 + ML-KEM-768 (FIPS 203)** engine (`8,960 B` `.text`, `0 data`, `0 bss` under ARM `-O3`).
+  * Negotiates **`mlkem768x25519-sha256`** (`draft-ietf-sshm-mlkem-hybrid-kex`) out-of-the-box with **`OpenSSH_10.2p1`** (**zero post-quantum warnings**, verified live OTA on Pico 2 W/WH), with automatic RFC 4253 §7.1 fallback to `curve25519-sha256`, `ecdsa-sha2-nistp256` (persistent host key + publickey auth), `aes128-ctr`, `hmac-sha2-256`, lossless `rx_pend[1024]` flow control, complete TX drain post-`DONE`, and pipe-safe `CHANNEL_EOF`.
   * Disables `MBEDTLS_ENTROPY_C` to avoid permanent `BOOTROM_LOCK_SHA_256` deadlocks, enforces single-SHA-256-context serialization via `g_crypto_mutex`, and confines all Mbed TLS allocations to a deterministic **32 KB static pool** (measured peak: **`3912 B`**, `0 B` leaks).
-  * Negotiates modern RFC 4251–4254 + RFC 8731/5656/4344/6668 algorithms out-of-the-box with **`OpenSSH_10.2p1`**: `curve25519-sha256`, `ecdsa-sha2-nistp256` (persistent host key + publickey auth), `aes128-ctr`, `hmac-sha2-256`, lossless `rx_pend[1024]` flow control, complete TX drain post-`DONE`, and pipe-safe `CHANNEL_EOF`.
-* **User-Mode SSH Shell**: Multi-channel console (`SYSCALL_GET_NET_INFO = 33`, `SYSCALL_CONSOLE_SESSION = 34` with `acked_gen`) connects `magenta_sshd` to `Task_SshShell` running in **100% Unprivileged User Mode (`CONTROL = 3`)**.
-* **Mandatory On-Silicon Self-Test (Fail-Closed)**: On boot, `Task_NetSsh` verifies RP2350 hardware crypto KATs and runs a full lwIP loopback (`127.0.0.1:22`) SSHv2 `exec "uptime"` test against User-Mode `Task_SshShell` + ephemeral key revocation check (`~1.27 s`) before opening `0.0.0.0:22`.
-* **Live Over-the-Air Measurements on Pico 2 W/WH** (`TEST=L3`: `454 KB` Flash, `178 KB / 520 KB` static SRAM): verified live over home 2.4 GHz WPA2-AES Wi-Fi + DHCP + real `OpenSSH_10.2p1` interactive session (`Task_Cyw43 620/4096 B`, `tcpip_thread 720/4096 B`, `Task_NetSsh 3128/8192 B`, `Task_SshShell 936/2048 B`, `tx_drop=0`, `drift=0 ms`, `0 faults`).
+* **User-Mode SSH Shell**: Multi-channel console (`SYSCALL_GET_NET_INFO = 33`, `SYSCALL_CONSOLE_SESSION = 34` with `acked_gen`) connects `magenta_sshd` to `Task_SshShell` running in **100% Unprivileged User Mode (`CONTROL = 3`)** with KEX telemetry (`pq` / `classic` counters in `net`).
+* **Mandatory On-Silicon Self-Test (Fail-Closed)**: On boot, `Task_NetSsh` verifies RP2350 hardware crypto + ML-KEM-768 KATs and runs a full dual-KEX lwIP loopback (`127.0.0.1:22`) SSHv2 self-test (PQ `exec "uptime"` + classic revoked-key check, `~1.27 s`) before opening `0.0.0.0:22`.
+* **Live Over-the-Air Measurements on Pico 2 W/WH** (`TEST=L3`: `478 KB` Flash, `204 KB / 520 KB` static SRAM, `~315 KB` free): verified live over 2.4 GHz WPA2-AES Wi-Fi + DHCP + real `OpenSSH_10.2p1` PQ & classic fallback sessions (`Task_NetSsh 2608/8192 B`, `Task_SshSelfTest 3216/6144 B`, `Task_Cyw43 620/4096 B`, `tcpip_thread 720/4096 B`, `tx_drop=0`, `drift=0 ms`, `0 faults`).
 
-## Milestone: Protection & Safety (MPU / CPACR / SVC)
+## Milestone: Layer 3 (MPU Domains, Capabilities & Fault Containment)
 
-### Hardening Active & Next Phases
-* **PMSAv8 MPU**: Zero direct MMIO and NULL-page protection in User Mode (only physical Flash RO+Exec and dynamic per-task Stack RW+XN).
-* **Deferred-Write Syscall Defense**: `OS_Syscall_ValidateBlockingOut` enforces output buffers strictly above `frame + hw_frame_size` (`32 B` / `104 B` FPU) on `QueueRecv` and `EventWait`.
-* **Stack & Coprocessor Guards**: `PSPLIM = stack_base + 104`, `MSPLIM = __StackBottom`, and `CPACR` hardening (`CP0` GPIO, `CP4` double, `CP7` RCP restricted to Privileged-Only).
-* **Stateless User Formatter & ELF Verification**: `os_fmt` + automated post-build ELF check (`--test L1|L2|L3`) verifying `CLZ` and zero transitive SRAM/coprocessor calls from User Mode (`49` clean functions on `L3`).
-* **Anti-Lockup Fault Recorder + Emergency Fault Stack**: `FAULT_TRAMPOLINE` pivots onto a dedicated 512 B `os_fault_stack`, arms `watchdog_reboot` first, records `CFSR`/`HFSR`/`MMFAR`/`BFAR`/task in `.uninitialized_data`, and reports diagnostics on reboot.
-* **Next (Phase 4 & 5)**: Isolate network/console drivers into unprivileged MPU domains + per-task IPC capabilities/quotas (Phase 4), then Tickless Idle / Low Power, Secure Boot/OTP secret storage, and 24/7 home-automation tasks (Phase 5).
+### Full Microkernel Hardening (`TEST=L4`, `ADR-0005`)
+* **Multi-Region PMSAv8 MPU (`REG 2..5`)**: Per-task private domains (`USER_RW_DATA`, `USER_RO_DATA`, allowlisted 4 KB `USER_DEVICE_MMIO` via `MAIR Attr1`), strict 32-byte alignment & overlap validation, automatic `rlar = 0` cleanup on context switch, and `.magenta_kernel_secrets` linker-section isolation keeping kernel secrets unreadable from User Mode.
+* **Per-Task Capabilities, IPC Quotas & `KERNEL_ONLY` ACLs**: Fine-grained capability bitmask (`OS_CAP_*`), per-task `allowed_gpio_mask`, IPC creation quotas with privileged reserve pools (`OS_IPC_PRIV_RESERVE`), and automatic `OS_IPC_FLAG_KERNEL_ONLY` protection preventing User tasks from touching kernel/driver IPC handles (`OS_ERR_PERM`).
+* **Fault Containment & Task Recovery Without Reboot**: Separates unprivileged User Faults from Kernel Faults. Contained User Faults clear `CFSR`, disarm `FPCCR.LSPACT`, record diagnostics in a live FNV-1a-protected **Fault Ring Buffer**, release owned mutexes with transitive PI recalculation (`OS_ERR_OWNER_DEAD`), scrub private MPU domains + FPU registers (`S0–S31` + `FPSCR`), support controlled `OS_TASK_FLAG_RESTARTABLE` recovery with anti-crash-loop quarantine, and tail-chain directly to `PendSV` while USB, Wi-Fi, and SSH stay alive at `drift = 0 ms`.
+* **Stack, Coprocessor & Syscall Guards**: `PSPLIM = stack_base + 104`, `MSPLIM = __StackBottom`, `CPACR` hardening (`CP0` GPIO, `CP4` double, `CP7` RCP restricted to Privileged-Only), deferred-write defense (`OS_Syscall_ValidateBlockingOut`), and automated post-build ELF isolation checks (`--test L1|L2|L3|L4`).
+* **Adversarial & Red-Team Verification**: 10-stage host verification pipeline (ASan + UBSan + `gcov` coverage gate across 7 critical files + 896-iteration SSHv2 pre/post-`NEWKEYS` fuzzer + ARM Cortex-M33 constant-time disassembly gate `[ARM-CT-DISASM]` with negative mutation test) plus live silicon verification (`TEST=L4` & OTA SSH quarantine on `TEST=L3`).
+* **Next (Phase 5 — Layer 4)**: Persistent Flash filesystem + POSIX shell (`ls`, `cd`, `mkdir`, `touch`, `nano`), on-device User-Mode C app runtime, User-Space BSP drivers (`USER_DEVICE_MMIO` + IRQ forwarding), Tickless Idle / Low Power, conditioned hardware TRNG (`0x400F0000`), and 24/7 private home-automation tasks.
 
 ---
 
@@ -108,11 +109,11 @@ The hardware emits a faint ~1 kHz tone during idle cycles due to MLCC piezoelect
 
 ## Building, Testing & Flashing
 
-1. **Run All Host Unit & Real OpenSSH E2E Tests (ASan + UBSan + `[NO-PRINTF-NET]`)**:
+1. **Run All 10 Host Verification Stages (ASan + UBSan + `gcov` + `[ARM-CT-DISASM]`)**:
    ```bash
    ./Magenta/scripts/run_host_tests.sh
    ```
-   Runs `[NO-PRINTF-NET]`, `test_kernel_host` (6/6), `test_ipc_host -DMAGENTA_TEST_SYS_ARCH` (10/10), and `test_ssh_host` (5/5 blocks including 6 real `OpenSSH` E2E scenarios, 1-bit MAC/ciphertext flip, 64 B backpressure drain, and 21.6 KB lossless shell streaming).
+   Runs `[NO-PRINTF-NET]`, `test_kernel_host`, `test_ipc_host -DMAGENTA_TEST_SYS_ARCH`, `test_l3_adversarial_host`, `test_mlkem768_host` (FIPS 202/203 KATs), `test_ssh_host` (9 real `OpenSSH` E2E scenarios incl. PQ zero-warning & classic fallback), `test_ssh_fuzz_host` (896 iterations / 21 states), `gcov` coverage gate (7 files), and `[ARM-CT-DISASM]` + `[ARM-CT-NEG-TEST]`.
 
 2. **Configure Local Wi-Fi & SSH Secrets for `TEST=L3`** *(excluded from git)*:
    ```bash
@@ -122,7 +123,7 @@ The hardware emits a faint ~1 kHz tone during idle cycles due to MLCC piezoelect
      --pass "YOUR_WIFI_PASSWORD" \
      --pubkey ~/.ssh/id_magenta_ecdsa.pub
    ```
-   *(If `Magenta/config/wifi_secrets.h` is omitted, `TEST=L3` still initializes CYW43439 and passes all hardware crypto & loopback SSH self-tests in `UNCONFIGURED` mode.)*
+   *(If `Magenta/config/wifi_secrets.h` is omitted, `TEST=L3` still initializes CYW43439 and passes all hardware crypto, ML-KEM-768 & loopback SSH self-tests in `UNCONFIGURED` mode.)*
 
 3. **Build for Raspberry Pi Pico 2 W / WH (RP2350)**:
    * **Layer 1 (Microkernel + IPC + USB Shell, `tests/main.c`):**
@@ -133,9 +134,13 @@ The hardware emits a faint ~1 kHz tone during idle cycles due to MLCC piezoelect
      ```bash
      cmake -G Ninja -S Magenta -B build_l2 -DTEST=L2 && cmake --build build_l2
      ```
-   * **Phase 3 (CYW43439 Wi-Fi + `lwIP NO_SYS=0` + `magenta_sshd` + User-Mode SSH Shell, `tests/test_net_ssh.c`):**
+   * **Phase 3 (CYW43439 Wi-Fi + `lwIP NO_SYS=0` + Post-Quantum `magenta_sshd` + User-Mode SSH Shell, `tests/test_net_ssh.c`):**
      ```bash
      cmake -G Ninja -S Magenta -B build_l3 -DTEST=L3 && cmake --build build_l3
+     ```
+   * **Layer 3 (MPU Domains `REG 2..5` + Capabilities + FPU Scrubbing + Fault Containment, `tests/test_isolation.c`):**
+     ```bash
+     cmake -G Ninja -S Magenta -B build_l4 -DTEST=L4 && cmake --build build_l4
      ```
    *(Every build automatically runs `Magenta/scripts/check_elf_user_isolation.py --test ${TEST}` on `Magenta.elf`.)*
 
@@ -143,7 +148,8 @@ The hardware emits a faint ~1 kHz tone during idle cycles due to MLCC piezoelect
    ```bash
    picotool load -f -x build/Magenta.uf2      # Layer 1 + Shell
    picotool load -f -x build_l2/Magenta.uf2   # Layer 2 Full User-Mode IPC Suite
-   picotool load -f -x build_l3/Magenta.uf2   # Phase 3 Wi-Fi + lwIP + SSHv2
+   picotool load -f -x build_l3/Magenta.uf2   # Phase 3 Wi-Fi + lwIP + Post-Quantum SSHv2
+   picotool load -f -x build_l4/Magenta.uf2   # Layer 3 Isolation & Fault Containment Suite
    ```
 
 ---
@@ -157,10 +163,10 @@ picocom -b 115200 /dev/cu.usbmodem101 # macOS
 ```
 *(Exit `picocom` with `Ctrl+A` then `Ctrl+Q`.)*
 
-### SSH Over Wi-Fi (`TEST=L3`)
+### Post-Quantum SSH Over Wi-Fi (`TEST=L3`)
 Check the assigned IPv4 address and persistent host-key fingerprint via `net` on USB CDC, then connect:
 ```bash
 ssh -i ~/.ssh/id_magenta_ecdsa magenta@<PICO_IP>
 ```
 
-Available commands in the User-Mode shell (both USB and SSH): `help`, `ps`, `ipc`, `net`, `uptime`, `mem`, `faults`, `reboot`, `exit`, and `villain <timer|resets|gpio|stkof|stkedge|spbad|syscall|ipc_sp>`.
+Available commands in the User-Mode shell (both USB and SSH): `help`, `ps`, `caps`, `ipc`, `net`, `uptime`, `mem`, `faults`, `reboot`, `exit`, and `villain <timer|resets|gpio|stkof|stkedge|spbad|syscall|ipc_sp|null>`.

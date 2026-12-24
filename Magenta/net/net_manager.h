@@ -41,6 +41,7 @@ void OS_Net_PollWifi(void);
 void OS_Net_SetHostKeyInfo(const uint8_t fp32[32], bool ephemeral);
 void OS_Net_SetSelfTestStatus(uint8_t crypto_st, uint8_t loopback_st);
 void OS_Net_RecordSshEvent(bool active, bool inc_session, bool inc_auth_ok, bool inc_auth_fail);
+void OS_Net_RecordSshKex(uint8_t kex_alg);
 #endif
 
 #endif /* MAGENTA_NET_MANAGER_H */

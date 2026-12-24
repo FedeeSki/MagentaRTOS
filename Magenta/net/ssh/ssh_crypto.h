@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "mlkem768.h"
 
 /*
  * MagentaRTOS SSHv2 Cryptographic Primitives Layer (Mbed TLS 3.6.6 + RP2350 HW TRNG/SHA-256)
@@ -49,7 +50,13 @@ typedef struct {
 
 /* Lifecycle & Self-Test */
 bool ssh_crypto_init(void);
+bool ssh_crypto_selftest_with_scratch(uint8_t ek_buf[MLKEM768_EK_BYTES],
+                                      uint8_t dk_buf[MLKEM768_DK_BYTES],
+                                      uint8_t ct_buf[MLKEM768_CT_BYTES],
+                                      mlkem768_work_t *mw);
+#ifdef MAGENTA_HOST_TEST
 bool ssh_crypto_selftest(void);
+#endif
 void ssh_crypto_zeroize(void *buf, size_t len);
 void ssh_crypto_get_heap_stats(size_t *out_max_used, size_t *out_cur_used);
 

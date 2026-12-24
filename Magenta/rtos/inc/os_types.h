@@ -174,6 +174,11 @@ typedef struct {
 #define OS_SELFTEST_PASS           1U
 #define OS_SELFTEST_FAIL           2U
 
+/* Negotiated SSHv2 KEX algorithm identifiers (for net telemetry) */
+#define OS_SSH_KEX_NONE                0U
+#define OS_SSH_KEX_CLASSIC_X25519      1U
+#define OS_SSH_KEX_PQ_MLKEM768_X25519  2U
+
 /* Network stack status codes */
 typedef enum {
     OS_NET_DISABLED     = 0,
@@ -373,6 +378,12 @@ typedef struct {
     uint32_t ssh_tx_dropped;           /* Dropped TX bytes on SSH console channel */
     char     ssid[33];                 /* Configured Wi-Fi SSID (NUL-terminated) */
     uint8_t  reserved2[3];
+#if defined(MAGENTA_NET_ENABLED) || defined(MAGENTA_HOST_TEST)
+    uint8_t  ssh_last_kex;             /* OS_SSH_KEX_* of most recent public SSH handshake */
+    uint8_t  reserved3[3];
+    uint32_t ssh_kex_pq;               /* Public SSH sessions negotiated with mlkem768x25519-sha256 */
+    uint32_t ssh_kex_classic;          /* Public SSH sessions negotiated with curve25519-sha256 */
+#endif
 } os_net_info_t;
 
 /* User-space DTO for SYSCALL_CONSOLE_SESSION(POLL) (channel 1 SSH shell only) */

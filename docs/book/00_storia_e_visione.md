@@ -88,7 +88,7 @@ flowchart TB
         D1["Driver Task: UART / USB"]
         D2["Driver Task: CYW43 Wi-Fi"]
         N1["Service Task: lwIP TCP/IP"]
-        S1["Service Task: wolfSSH + Shell"]
+        S1["Service Task: magenta_sshd (PQ) + Shell"]
         A1["App Task: Domotica / Sensori"]
     end
 
@@ -107,10 +107,10 @@ flowchart TB
     FT -.->|"Contiene / riavvia solo il task guasto"| US
 ```
 
-Ogni blocco verrà costruito e validato sul Pico 2 WH reale secondo questa sequenza:
-1. **Fase 0**: Toolchain ARM, Pico SDK 2.x, `picotool`, permessi seriale/USB, prima build verificata.
-2. **Fase 1 (Layer 1)**: Microkernel Core $O(1)$ + fix di tutti i bug di porting + Magenta Shell su USB.
-3. **Fase 2 (Layer 2)**: IPC & Sync completi (Mutex/Sem con timeout e `FromISR`, Priority Inheritance transitiva, Message Queues, Event Flags).
-4. **Fase 3 (Networking & SSHv2 — Completata)**: Stack Wi-Fi CYW43439 (`async_context_magenta` + `IO_IRQ_BANK0@0xA0`), `lwIP NO_SYS=0` nativo su IPC Layer 2 e server SSHv2 embedded `magenta_sshd` (su Mbed TLS 3.6.6 + SHA-256 hardware RP2350, scelto al posto di `wolfSSH` per zero dipendenze esterne — vedi [ADR-0004](adr/ADR-0004-networking-lwip-cyw43-and-sshv2.md)) collegato alla Magenta Shell in User Mode sul Pico 2 W/WH.
-5. **Fase 4 (Layer 3)**: Blindatura Microkernel completa (MPU RP2350, isolamento user-space di servizi e driver, validazione syscall, Fault Recovery).
-6. **Fase 5 (Layer 4)**: BSP user-space, Tickless Low Power, eventuale Dual-Core SMP e primi task domotici privati.
+Ogni blocco viene costruito e validato sul Pico 2 WH reale secondo questa sequenza:
+1. **Fase 0 *(Completata)***: Toolchain ARM, Pico SDK 2.x, `picotool`, permessi seriale/USB, prima build verificata.
+2. **Fase 1 — Layer 1 *(Completata)***: Microkernel Core $O(1)$ + fix di tutti i bug di porting + Magenta Shell su USB.
+3. **Fase 2 — Layer 2 *(Completata)***: IPC & Sync completi in User Mode via `SVC` (Mutex/Sem con timeout e `FromISR`, Priority Inheritance transitiva, Message Queues `os_fifo`, Event Flags).
+4. **Fase 3 — Networking & SSHv2 Post-Quantum *(Completata)***: Stack Wi-Fi CYW43439 (`async_context_magenta` + `IO_IRQ_BANK0@0xA0`), `lwIP NO_SYS=0` nativo su IPC Layer 2 e server SSHv2 embedded `magenta_sshd` (su Mbed TLS 3.6.6 + SHA-256 hardware RP2350 + KEX Post-Quantum ibrido **`mlkem768x25519-sha256`**, vedi [ADR-0004](adr/ADR-0004-networking-lwip-cyw43-and-sshv2.md) e [ADR-0006](adr/ADR-0006-post-quantum-sshv2-mlkem768x25519.md)) collegato alla Magenta Shell in User Mode sul Pico 2 W/WH.
+5. **Fase 4 — Layer 3 *(Completata)***: Blindatura Microkernel completa (domini MPU PMSAv8 `REG 2..5`, capability & quote IPC, protezione `KERNEL_ONLY`, FPU Register Scrubbing, Fault Containment & Task Recovery senza reboot, fuzzing SSHv2 e verifica adversarial — vedi [ADR-0005](adr/ADR-0005-mpu-domains-capabilities-and-fault-containment.md)).
+6. **Fase 5 — Layer 4 *(Prossima)***: Filesystem persistente su Flash + Shell POSIX (`ls`, `cd`, `mkdir`, `touch`, `nano`) + runtime User-Space per programmi C sul Pico, BSP User-Mode, Tickless Low Power e nodi domotici privati H24.

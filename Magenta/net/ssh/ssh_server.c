@@ -49,11 +49,13 @@ void ssh_host_cov_get(ssh_host_cov_t *out) { if (out != NULL) *out = g_ssh_host_
 #define SSH_OPEN_ADMINISTRATIVELY_PROHIB  1U
 #define SSH_OPEN_UNKNOWN_CHANNEL_TYPE     3U
 
-#define SSH_ALG_KEX       "curve25519-sha256"
-#define SSH_ALG_HOSTKEY   "ecdsa-sha2-nistp256"
-#define SSH_ALG_CIPHER    "aes128-ctr"
-#define SSH_ALG_MAC       "hmac-sha2-256"
-#define SSH_ALG_COMP      "none"
+#define SSH_ALG_KEX_PQ          "mlkem768x25519-sha256"
+#define SSH_ALG_KEX_CLASSIC     "curve25519-sha256"
+#define SSH_ALG_KEX_SERVER_LIST "mlkem768x25519-sha256,curve25519-sha256"
+#define SSH_ALG_HOSTKEY         "ecdsa-sha2-nistp256"
+#define SSH_ALG_CIPHER          "aes128-ctr"
+#define SSH_ALG_MAC             "hmac-sha2-256"
+#define SSH_ALG_COMP            "none"
 
 /* ================= Safe Buffer Reader / Writer ================= */
 
@@ -177,6 +179,56 @@ static bool namelist_first_is(const uint8_t *list, size_t list_len, const char *
     }
     return (i == tlen) && (memcmp(list, token, tlen) == 0);
 }
+
+static bool namelist_first_eq(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len) {
+    size_t i = 0U, j = 0U;
+    while (i < a_len && a[i] != ',') i++;
+    while (j < b_len && b[j] != ',') j++;
+    return (i > 0U) && (i == j) && (memcmp(a, b, i) == 0);
+}
+
+/*
+ * RFC 4253 Section 7.1 KEX algorithm selection (symmetric for server and client):
+ * Always iterates the CLIENT name-list in preference order and selects the first
+ * algorithm that also appears in the SERVER name-list and is supported by MagentaRTOS.
+ */
+static bool select_kex_alg(const uint8_t *client_kex, size_t client_len,
+                           const uint8_t *server_kex, size_t server_len,
+                           uint8_t *out_alg) {
+    if (client_kex == NULL || server_kex == NULL || out_alg == NULL) {
+        return false;
+    }
+    size_t i = 0U;
+    while (i <= client_len) {
+        size_t start = i;
+        while (i < client_len && client_kex[i] != ',') {
+            i++;
+        }
+        size_t seg_len = i - start;
+        if (str_eq_lit(client_kex + start, seg_len, SSH_ALG_KEX_PQ) &&
+            namelist_contains(server_kex, server_len, SSH_ALG_KEX_PQ)) {
+            *out_alg = OS_SSH_KEX_PQ_MLKEM768_X25519;
+            return true;
+        }
+        if (str_eq_lit(client_kex + start, seg_len, SSH_ALG_KEX_CLASSIC) &&
+            namelist_contains(server_kex, server_len, SSH_ALG_KEX_CLASSIC)) {
+            *out_alg = OS_SSH_KEX_CLASSIC_X25519;
+            return true;
+        }
+        i++;
+    }
+    *out_alg = OS_SSH_KEX_NONE;
+    return false;
+}
+
+#ifdef MAGENTA_HOST_TEST
+bool ssh_test_select_kex(const char *client_kex_list, const char *server_kex_list, uint8_t *out_alg) {
+    if (client_kex_list == NULL || server_kex_list == NULL) return false;
+    return select_kex_alg((const uint8_t *)client_kex_list, strlen(client_kex_list),
+                          (const uint8_t *)server_kex_list, strlen(server_kex_list),
+                          out_alg);
+}
+#endif
 
 /* ================= Lossless RX Pending FIFO (in ssh_session_work_t) ================= */
 
@@ -455,16 +507,16 @@ static int ssh_pkt_recv(const ssh_io_t *io, ssh_session_work_t *w,
     return 1;
 }
 
-/* ================= KEX Helpers (RFC 4253 §7 + RFC 8731) ================= */
+/* ================= KEX Helpers (RFC 4253 §7 + RFC 8731 + ML-KEM-768 Hybrid) ================= */
 
-static bool build_kexinit(uint8_t *out, size_t out_cap, size_t *out_len) {
+static bool build_kexinit(const char *kex_list, uint8_t *out, size_t out_cap, size_t *out_len) {
     ssh_wr_t wr;
     wr_init(&wr, out, out_cap);
     wr_u8(&wr, SSH_MSG_KEXINIT);
     uint8_t cookie[16];
     if (!ssh_crypto_random(cookie, sizeof(cookie))) return false;
     wr_bytes(&wr, cookie, sizeof(cookie));
-    wr_cstr(&wr, SSH_ALG_KEX);
+    wr_cstr(&wr, kex_list);
     wr_cstr(&wr, SSH_ALG_HOSTKEY);
     wr_cstr(&wr, SSH_ALG_CIPHER);
     wr_cstr(&wr, SSH_ALG_CIPHER);
@@ -481,7 +533,15 @@ static bool build_kexinit(uint8_t *out, size_t out_cap, size_t *out_len) {
     return true;
 }
 
-static bool parse_peer_kexinit(const uint8_t *pl, size_t len, bool *out_drop_guessed) {
+typedef struct {
+    const uint8_t *kex;
+    size_t         kex_len;
+    const uint8_t *hostkey;
+    size_t         hostkey_len;
+    uint8_t        first_follows;
+} kexinit_peer_t;
+
+static bool parse_kexinit_lists(const uint8_t *pl, size_t len, kexinit_peer_t *out_peer) {
     ssh_rd_t rd;
     rd_init(&rd, pl, len);
     uint8_t msg = 0U;
@@ -501,8 +561,7 @@ static bool parse_peer_kexinit(const uint8_t *pl, size_t len, bool *out_drop_gue
         return false;
     }
 
-    if (!namelist_contains(lists[0], list_lens[0], SSH_ALG_KEX) ||
-        !namelist_contains(lists[1], list_lens[1], SSH_ALG_HOSTKEY) ||
+    if (!namelist_contains(lists[1], list_lens[1], SSH_ALG_HOSTKEY) ||
         !namelist_contains(lists[2], list_lens[2], SSH_ALG_CIPHER) ||
         !namelist_contains(lists[3], list_lens[3], SSH_ALG_CIPHER) ||
         !namelist_contains(lists[4], list_lens[4], SSH_ALG_MAC) ||
@@ -512,11 +571,11 @@ static bool parse_peer_kexinit(const uint8_t *pl, size_t len, bool *out_drop_gue
         return false;
     }
 
-    if (out_drop_guessed != NULL) {
-        bool guess_right = namelist_first_is(lists[0], list_lens[0], SSH_ALG_KEX) &&
-                           namelist_first_is(lists[1], list_lens[1], SSH_ALG_HOSTKEY);
-        *out_drop_guessed = (first_follows != 0U) && !guess_right;
-    }
+    out_peer->kex           = lists[0];
+    out_peer->kex_len       = list_lens[0];
+    out_peer->hostkey       = lists[1];
+    out_peer->hostkey_len   = list_lens[1];
+    out_peer->first_follows = first_follows;
     return true;
 }
 
@@ -525,18 +584,18 @@ static bool compute_exchange_hash(const char *v_c, size_t v_c_len,
                                   const uint8_t *i_c, size_t i_c_len,
                                   const uint8_t *i_s, size_t i_s_len,
                                   const uint8_t *k_s, size_t k_s_len,
-                                  const uint8_t q_c[SSH_X25519_KEY_LEN],
-                                  const uint8_t q_s[SSH_X25519_KEY_LEN],
-                                  const uint8_t *k_mpint, size_t k_mpint_len,
+                                  const uint8_t *c_init, size_t c_init_len,
+                                  const uint8_t *s_reply, size_t s_reply_len,
+                                  const uint8_t *k_encoded, size_t k_encoded_len,
                                   uint8_t out_h[SSH_SHA256_LEN]) {
-    uint8_t l_vc[4], l_vs[4], l_ic[4], l_is[4], l_ks[4], l_qc[4], l_qs[4];
+    uint8_t l_vc[4], l_vs[4], l_ic[4], l_is[4], l_ks[4], l_ci[4], l_sr[4];
     ssh_put_u32(l_vc, (uint32_t)v_c_len);
     ssh_put_u32(l_vs, (uint32_t)v_s_len);
     ssh_put_u32(l_ic, (uint32_t)i_c_len);
     ssh_put_u32(l_is, (uint32_t)i_s_len);
     ssh_put_u32(l_ks, (uint32_t)k_s_len);
-    ssh_put_u32(l_qc, (uint32_t)SSH_X25519_KEY_LEN);
-    ssh_put_u32(l_qs, (uint32_t)SSH_X25519_KEY_LEN);
+    ssh_put_u32(l_ci, (uint32_t)c_init_len);
+    ssh_put_u32(l_sr, (uint32_t)s_reply_len);
 
     ssh_chunk_t chunks[15] = {
         { l_vc, 4U }, { (const uint8_t *)v_c, v_c_len },
@@ -544,20 +603,20 @@ static bool compute_exchange_hash(const char *v_c, size_t v_c_len,
         { l_ic, 4U }, { i_c, i_c_len },
         { l_is, 4U }, { i_s, i_s_len },
         { l_ks, 4U }, { k_s, k_s_len },
-        { l_qc, 4U }, { q_c, SSH_X25519_KEY_LEN },
-        { l_qs, 4U }, { q_s, SSH_X25519_KEY_LEN },
-        { k_mpint, k_mpint_len }
+        { l_ci, 4U }, { c_init, c_init_len },
+        { l_sr, 4U }, { s_reply, s_reply_len },
+        { k_encoded, k_encoded_len }
     };
     return ssh_crypto_sha256_chunks(chunks, 15U, out_h);
 }
 
-static bool derive_key_rfc4253(const uint8_t *k_mpint, size_t k_mpint_len,
+static bool derive_key_rfc4253(const uint8_t *k_encoded, size_t k_encoded_len,
                                const uint8_t h[SSH_SHA256_LEN],
                                uint8_t letter,
                                const uint8_t session_id[SSH_SHA256_LEN],
                                uint8_t out32[SSH_SHA256_LEN]) {
     ssh_chunk_t chunks[4] = {
-        { k_mpint, k_mpint_len },
+        { k_encoded, k_encoded_len },
         { h, SSH_SHA256_LEN },
         { &letter, 1U },
         { session_id, SSH_SHA256_LEN }
@@ -565,15 +624,15 @@ static bool derive_key_rfc4253(const uint8_t *k_mpint, size_t k_mpint_len,
     return ssh_crypto_sha256_chunks(chunks, 4U, out32);
 }
 
-static bool derive_all_session_keys(ssh_session_work_t *w, size_t k_mpint_len,
+static bool derive_all_session_keys(ssh_session_work_t *w, size_t k_encoded_len,
                                     const uint8_t exch_h[SSH_SHA256_LEN]) {
-    bool ok = derive_key_rfc4253(w->k_mpint, k_mpint_len, exch_h, 'A', w->session_id, w->iv_c2s) &&
-              derive_key_rfc4253(w->k_mpint, k_mpint_len, exch_h, 'B', w->session_id, w->iv_s2c) &&
-              derive_key_rfc4253(w->k_mpint, k_mpint_len, exch_h, 'C', w->session_id, w->enc_c2s) &&
-              derive_key_rfc4253(w->k_mpint, k_mpint_len, exch_h, 'D', w->session_id, w->enc_s2c) &&
-              derive_key_rfc4253(w->k_mpint, k_mpint_len, exch_h, 'E', w->session_id, w->mac_c2s) &&
-              derive_key_rfc4253(w->k_mpint, k_mpint_len, exch_h, 'F', w->session_id, w->mac_s2c);
-    ssh_crypto_zeroize(w->k_mpint, sizeof(w->k_mpint));
+    bool ok = derive_key_rfc4253(w->k_encoded, k_encoded_len, exch_h, 'A', w->session_id, w->iv_c2s) &&
+              derive_key_rfc4253(w->k_encoded, k_encoded_len, exch_h, 'B', w->session_id, w->iv_s2c) &&
+              derive_key_rfc4253(w->k_encoded, k_encoded_len, exch_h, 'C', w->session_id, w->enc_c2s) &&
+              derive_key_rfc4253(w->k_encoded, k_encoded_len, exch_h, 'D', w->session_id, w->enc_s2c) &&
+              derive_key_rfc4253(w->k_encoded, k_encoded_len, exch_h, 'E', w->session_id, w->mac_c2s) &&
+              derive_key_rfc4253(w->k_encoded, k_encoded_len, exch_h, 'F', w->session_id, w->mac_s2c);
+    ssh_crypto_zeroize(w->k_encoded, sizeof(w->k_encoded));
     if (!ok) {
         ssh_crypto_zeroize(w->iv_c2s, sizeof(w->iv_c2s));
         ssh_crypto_zeroize(w->iv_s2c, sizeof(w->iv_s2c));
@@ -586,7 +645,8 @@ static bool derive_all_session_keys(ssh_session_work_t *w, size_t k_mpint_len,
 }
 
 static void zeroize_kex_scratch(ssh_session_work_t *w) {
-    ssh_crypto_zeroize(w->k_mpint, sizeof(w->k_mpint));
+    ssh_crypto_zeroize(&w->kex, sizeof(w->kex));
+    ssh_crypto_zeroize(w->k_encoded, sizeof(w->k_encoded));
     ssh_crypto_zeroize(w->iv_c2s, sizeof(w->iv_c2s));
     ssh_crypto_zeroize(w->iv_s2c, sizeof(w->iv_s2c));
     ssh_crypto_zeroize(w->enc_c2s, sizeof(w->enc_c2s));
@@ -721,8 +781,13 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         goto cleanup;
     }
 
-    /* 2. KEXINIT exchange */
-    if (!build_kexinit(work->i_s, sizeof(work->i_s), &work->i_s_len)) {
+    /* 2. KEXINIT exchange (RFC 4253 §7.1: prefer mlkem768x25519-sha256, fallback curve25519-sha256) */
+#ifdef MAGENTA_HOST_TEST
+    const char *srv_kex_list = cfg->disable_pq_kex ? SSH_ALG_KEX_CLASSIC : SSH_ALG_KEX_SERVER_LIST;
+#else
+    const char *srv_kex_list = SSH_ALG_KEX_SERVER_LIST;
+#endif
+    if (!build_kexinit(srv_kex_list, work->i_s, sizeof(work->i_s), &work->i_s_len)) {
         res = SSH_SRV_ERR_CRYPTO;
         goto cleanup;
     }
@@ -732,6 +797,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
     const uint8_t *pl = NULL;
     size_t pl_len = 0U;
     bool drop_guessed = false;
+    uint8_t kex_alg = OS_SSH_KEX_NONE;
     for (;;) {
         int pr = ssh_pkt_recv(io, work, &pl, &pl_len, login_deadline, true, 50U);
         if (pr <= 0) { res = (pr == 0) ? SSH_SRV_ERR_TIMEOUT : (ssh_server_result_t)pr; goto cleanup; }
@@ -745,11 +811,19 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         SSH_COV_INC(kexinit_rx);
         memcpy(work->i_c, pl, pl_len);
         work->i_c_len = pl_len;
-        if (!parse_peer_kexinit(work->i_c, work->i_c_len, &drop_guessed)) {
+        kexinit_peer_t peer_kex;
+        if (!parse_kexinit_lists(work->i_c, work->i_c_len, &peer_kex) ||
+            !select_kex_alg(peer_kex.kex, peer_kex.kex_len,
+                            (const uint8_t *)srv_kex_list, strlen(srv_kex_list),
+                            &kex_alg)) {
             ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "No common KEX");
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
         }
+        bool guess_right = namelist_first_eq(peer_kex.kex, peer_kex.kex_len,
+                                             (const uint8_t *)srv_kex_list, strlen(srv_kex_list)) &&
+                           namelist_first_is(peer_kex.hostkey, peer_kex.hostkey_len, SSH_ALG_HOSTKEY);
+        drop_guessed = (peer_kex.first_follows != 0U) && !guess_right;
         break;
     }
 
@@ -758,8 +832,12 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
         if (pr <= 0) { res = (pr == 0) ? SSH_SRV_ERR_TIMEOUT : (ssh_server_result_t)pr; goto cleanup; }
     }
 
-    /* 3. KEX_ECDH_INIT -> KEX_ECDH_REPLY + NEWKEYS (curve25519-sha256) */
-    uint8_t q_c[SSH_X25519_KEY_LEN];
+    /* 3. KEX_INIT (30) -> KEX_REPLY (31) + NEWKEYS (mlkem768x25519-sha256 or curve25519-sha256) */
+    const bool is_pq = (kex_alg == OS_SSH_KEX_PQ_MLKEM768_X25519);
+    const size_t expected_c_init_len = is_pq ? SSH_PQ_C_INIT_LEN : SSH_X25519_KEY_LEN;
+    const size_t s_reply_len         = is_pq ? SSH_PQ_S_REPLY_LEN : SSH_X25519_KEY_LEN;
+    uint8_t *c_init_buf = work->kex.c_init_pkt + 5U;
+
     for (;;) {
         int pr = ssh_pkt_recv(io, work, &pl, &pl_len, login_deadline, true, 50U);
         if (pr <= 0) { res = (pr == 0) ? SSH_SRV_ERR_TIMEOUT : (ssh_server_result_t)pr; goto cleanup; }
@@ -771,44 +849,82 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
             goto cleanup;
         }
         SSH_COV_INC(kex_ecdh_rx);
+        if (is_pq) { SSH_COV_INC(kex_pq_rx); } else { SSH_COV_INC(kex_classic_rx); }
         ssh_rd_t rd;
         rd_init(&rd, pl + 1U, pl_len - 1U);
-        const uint8_t *qc_ptr = NULL;
-        size_t qc_len = 0U;
-        if (!rd_str(&rd, &qc_ptr, &qc_len) || qc_len != SSH_X25519_KEY_LEN) {
+        const uint8_t *ci_ptr = NULL;
+        size_t ci_len = 0U;
+        if (!rd_str(&rd, &ci_ptr, &ci_len) || ci_len != expected_c_init_len) {
             ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "Invalid Q_C");
             res = SSH_SRV_ERR_PROTO;
             goto cleanup;
         }
-        memcpy(q_c, qc_ptr, SSH_X25519_KEY_LEN);
+        memcpy(c_init_buf, ci_ptr, expected_c_init_len);
         break;
     }
 
-    uint8_t s_priv[SSH_X25519_KEY_LEN], q_s[SSH_X25519_KEY_LEN], shared[SSH_X25519_KEY_LEN];
     uint8_t exch_h[SSH_SHA256_LEN];
     uint8_t sig_blob[144];
     size_t sig_len = 0U;
+    size_t k_encoded_len = 0U;
 
-    bool kex_ok = ssh_crypto_x25519_gen_keypair(s_priv, q_s) &&
-                  ssh_crypto_x25519_shared(s_priv, q_c, shared);
-    ssh_crypto_zeroize(s_priv, sizeof(s_priv));
-    if (!kex_ok) {
-        ssh_crypto_zeroize(shared, sizeof(shared));
-        ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "X25519 failed");
-        res = SSH_SRV_ERR_CRYPTO;
-        goto cleanup;
+    if (is_pq) {
+        /* FIPS 203 Section 7.2 modulus check + ML-KEM-768 Encaps + X25519 + K = string(SHA-256(K_PQ || K_CL)) */
+        if (!mlkem768_ek_is_valid(c_init_buf)) {
+            ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "Invalid ML-KEM ek");
+            res = SSH_SRV_ERR_PROTO;
+            goto cleanup;
+        }
+        bool pq_ok = mlkem768_encaps(&work->kex.mlkem, c_init_buf, ssh_crypto_random,
+                                     work->kex.s_reply, work->kex.k_pq) &&
+                     ssh_crypto_x25519_gen_keypair(work->kex.s_priv, work->kex.s_reply + MLKEM768_CT_BYTES) &&
+                     ssh_crypto_x25519_shared(work->kex.s_priv, c_init_buf + MLKEM768_EK_BYTES, work->kex.k_cl);
+        ssh_crypto_zeroize(work->kex.s_priv, sizeof(work->kex.s_priv));
+        if (!pq_ok) {
+            ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "Hybrid KEX failed");
+            res = SSH_SRV_ERR_CRYPTO;
+            goto cleanup;
+        }
+        ssh_chunk_t k_parts[2] = {
+            { work->kex.k_pq, MLKEM768_SS_BYTES },
+            { work->kex.k_cl, SSH_X25519_KEY_LEN }
+        };
+        bool hash_ok = ssh_crypto_sha256_chunks(k_parts, 2U, work->kex.k_comb);
+        ssh_crypto_zeroize(work->kex.k_pq, sizeof(work->kex.k_pq));
+        ssh_crypto_zeroize(work->kex.k_cl, sizeof(work->kex.k_cl));
+        if (!hash_ok) {
+            ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "Hybrid KEX hash failed");
+            res = SSH_SRV_ERR_CRYPTO;
+            goto cleanup;
+        }
+        /* draft-ietf-sshm-mlkem-hybrid-kex §3.3: K is encoded as SSH string (NOT mpint!) */
+        k_encoded_len = ssh_encode_string(work->kex.k_comb, SSH_SHA256_LEN,
+                                          work->k_encoded, sizeof(work->k_encoded));
+        ssh_crypto_zeroize(work->kex.k_comb, sizeof(work->kex.k_comb));
+    } else {
+        bool kex_ok = ssh_crypto_x25519_gen_keypair(work->kex.s_priv, work->kex.s_reply) &&
+                      ssh_crypto_x25519_shared(work->kex.s_priv, c_init_buf, work->kex.k_cl);
+        ssh_crypto_zeroize(work->kex.s_priv, sizeof(work->kex.s_priv));
+        if (!kex_ok) {
+            ssh_crypto_zeroize(work->kex.k_cl, sizeof(work->kex.k_cl));
+            ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "X25519 failed");
+            res = SSH_SRV_ERR_CRYPTO;
+            goto cleanup;
+        }
+        k_encoded_len = ssh_encode_mpint(work->kex.k_cl, SSH_X25519_KEY_LEN,
+                                         work->k_encoded, sizeof(work->k_encoded));
+        ssh_crypto_zeroize(work->kex.k_cl, sizeof(work->kex.k_cl));
     }
 
-    size_t k_mpint_len = ssh_encode_mpint(shared, SSH_X25519_KEY_LEN,
-                                          work->k_mpint, sizeof(work->k_mpint));
-    ssh_crypto_zeroize(shared, sizeof(shared));
-    if (k_mpint_len == 0U ||
+    if (k_encoded_len == 0U ||
         !compute_exchange_hash(work->v_c, work->v_c_len,
                                SSH_SERVER_BANNER, strlen(SSH_SERVER_BANNER),
                                work->i_c, work->i_c_len,
                                work->i_s, work->i_s_len,
                                cfg->host_key->ssh_blob, cfg->host_key->ssh_blob_len,
-                               q_c, q_s, work->k_mpint, k_mpint_len, exch_h) ||
+                               c_init_buf, expected_c_init_len,
+                               work->kex.s_reply, s_reply_len,
+                               work->k_encoded, k_encoded_len, exch_h) ||
         !ssh_crypto_p256_sign_ssh(cfg->host_key, exch_h, SSH_SHA256_LEN,
                                   sig_blob, sizeof(sig_blob), &sig_len)) {
         ssh_send_disconnect(io, work, SSH_DISCONNECT_KEY_EXCHANGE_FAIL, "Host sign failed");
@@ -818,19 +934,18 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
 
     memcpy(work->session_id, exch_h, SSH_SHA256_LEN);
 
-    /* Send SSH_MSG_KEX_ECDH_REPLY */
-    uint8_t reply[384];
+    /* Send SSH_MSG_KEX_ECDH_REPLY / SSH_MSG_KEX_HYBRID_REPLY (built in work->kex.role.reply_buf) */
     ssh_wr_t wr;
-    wr_init(&wr, reply, sizeof(reply));
+    wr_init(&wr, work->kex.role.reply_buf, sizeof(work->kex.role.reply_buf));
     wr_u8(&wr, SSH_MSG_KEX_ECDH_REPLY);
     wr_str(&wr, cfg->host_key->ssh_blob, cfg->host_key->ssh_blob_len);
-    wr_str(&wr, q_s, SSH_X25519_KEY_LEN);
+    wr_str(&wr, work->kex.s_reply, s_reply_len);
     wr_str(&wr, sig_blob, sig_len);
     if (wr.err) {
         res = SSH_SRV_ERR_PROTO;
         goto cleanup;
     }
-    res = ssh_pkt_send(io, work, reply, wr.pos);
+    res = ssh_pkt_send(io, work, work->kex.role.reply_buf, wr.pos);
     if (res != SSH_SRV_OK) goto cleanup;
 
     /* Send SSH_MSG_NEWKEYS and derive all 6 keys inside work (zeroized on every exit path) */
@@ -838,7 +953,7 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
     res = ssh_pkt_send(io, work, &nk_msg, 1U);
     if (res != SSH_SRV_OK) goto cleanup;
 
-    if (!derive_all_session_keys(work, k_mpint_len, exch_h)) {
+    if (!derive_all_session_keys(work, k_encoded_len, exch_h)) {
         res = SSH_SRV_ERR_CRYPTO;
         goto cleanup;
     }
@@ -868,9 +983,13 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
     /* Activate RX decryption immediately after receiving client NEWKEYS */
     ssh_aes_ctr_init(&work->aes_rx, work->enc_c2s, work->iv_c2s);
     memcpy(work->mac_key_rx, work->mac_c2s, SSH_HMAC_KEY_LEN);
-    work->enc_rx_active = true;
-    work->kex_done = true;
+    work->enc_rx_active  = true;
+    work->kex_done       = true;
+    work->negotiated_kex = kex_alg;
     zeroize_kex_scratch(work);
+    if (io->on_kex_event != NULL) {
+        io->on_kex_event(io->ctx, kex_alg);
+    }
 
     /* 4. Service Request ("ssh-userauth") */
     for (;;) {
@@ -1433,18 +1552,19 @@ cleanup:
 
 /* ================= Minimal Loopback SSHv2 Client ================= */
 
-ssh_client_result_t ssh_loopback_client_exec_window(const ssh_io_t *io,
-                                                    const uint8_t *expected_host_blob,
-                                                    size_t expected_host_blob_len,
-                                                    const char *username,
-                                                    const ssh_p256_keypair_t *client_kp,
-                                                    const char *exec_cmd,
-                                                    uint32_t initial_window,
-                                                    char *out_buf,
-                                                    size_t out_buf_max,
-                                                    size_t *out_len,
-                                                    int32_t *out_exit_status,
-                                                    ssh_session_work_t *work) {
+ssh_client_result_t ssh_loopback_client_exec_kex(const ssh_io_t *io,
+                                                 const uint8_t *expected_host_blob,
+                                                 size_t expected_host_blob_len,
+                                                 const char *username,
+                                                 const ssh_p256_keypair_t *client_kp,
+                                                 const char *exec_cmd,
+                                                 uint32_t initial_window,
+                                                 bool use_pq,
+                                                 char *out_buf,
+                                                 size_t out_buf_max,
+                                                 size_t *out_len,
+                                                 int32_t *out_exit_status,
+                                                 ssh_session_work_t *work) {
     if (io == NULL || expected_host_blob == NULL || username == NULL ||
         client_kp == NULL || exec_cmd == NULL || work == NULL) {
         return SSH_CLI_ERR_PROTO;
@@ -1458,6 +1578,11 @@ ssh_client_result_t ssh_loopback_client_exec_window(const ssh_io_t *io,
     uint64_t deadline = io->get_time_ms(io->ctx) + 15000ULL;
     ssh_client_result_t res = SSH_CLI_OK;
 
+    const char *cli_kex_list = use_pq ? SSH_ALG_KEX_PQ : SSH_ALG_KEX_CLASSIC;
+    const uint8_t expected_kex = use_pq ? OS_SSH_KEX_PQ_MLKEM768_X25519 : OS_SSH_KEX_CLASSIC_X25519;
+    const size_t c_init_len  = use_pq ? SSH_PQ_C_INIT_LEN : SSH_X25519_KEY_LEN;
+    const size_t s_reply_len = use_pq ? SSH_PQ_S_REPLY_LEN : SSH_X25519_KEY_LEN;
+
     /* 1. Banner */
     if (!send_banner(io, SSH_CLIENT_BANNER)) { res = SSH_CLI_ERR_IO; goto done; }
     if (recv_banner(io, work->v_c, &work->v_c_len, deadline) != SSH_SRV_OK) {
@@ -1465,8 +1590,8 @@ ssh_client_result_t ssh_loopback_client_exec_window(const ssh_io_t *io,
         goto done;
     }
 
-    /* 2. KEXINIT */
-    if (!build_kexinit(work->i_s, sizeof(work->i_s), &work->i_s_len)) {
+    /* 2. KEXINIT (advertise strictly requested KEX so silent downgrade is impossible) */
+    if (!build_kexinit(cli_kex_list, work->i_s, sizeof(work->i_s), &work->i_s_len)) {
         res = SSH_CLI_ERR_PROTO;
         goto done;
     }
@@ -1477,66 +1602,105 @@ ssh_client_result_t ssh_loopback_client_exec_window(const ssh_io_t *io,
 
     const uint8_t *pl = NULL;
     size_t pl_len = 0U;
+    kexinit_peer_t srv_kex;
+    uint8_t kex_alg = OS_SSH_KEX_NONE;
     if (ssh_pkt_recv(io, work, &pl, &pl_len, deadline, true, 50U) <= 0 ||
         pl[0] != SSH_MSG_KEXINIT || pl_len > sizeof(work->i_c) ||
-        !parse_peer_kexinit(pl, pl_len, NULL)) {
+        !parse_kexinit_lists(pl, pl_len, &srv_kex) ||
+        !select_kex_alg((const uint8_t *)cli_kex_list, strlen(cli_kex_list),
+                        srv_kex.kex, srv_kex.kex_len, &kex_alg) ||
+        kex_alg != expected_kex) {
         res = SSH_CLI_ERR_PROTO;
         goto done;
     }
     memcpy(work->i_c, pl, pl_len);
     work->i_c_len = pl_len;
 
-    /* 3. X25519 KEX_ECDH_INIT -> KEX_ECDH_REPLY */
-    uint8_t c_priv[SSH_X25519_KEY_LEN], q_c[SSH_X25519_KEY_LEN], shared[SSH_X25519_KEY_LEN];
-    if (!ssh_crypto_x25519_gen_keypair(c_priv, q_c)) { res = SSH_CLI_ERR_PROTO; goto done; }
+    /* 3. KEX_INIT (30) -> KEX_REPLY (31) (PQ mlkem768x25519-sha256 or classic curve25519-sha256) */
+    uint8_t *c_init_buf = work->kex.c_init_pkt + 5U;
+    work->kex.c_init_pkt[0] = SSH_MSG_KEX_ECDH_INIT;
+    ssh_put_u32(work->kex.c_init_pkt + 1U, (uint32_t)c_init_len);
 
-    uint8_t init_msg[1U + 4U + SSH_X25519_KEY_LEN];
-    init_msg[0] = SSH_MSG_KEX_ECDH_INIT;
-    ssh_put_u32(init_msg + 1U, SSH_X25519_KEY_LEN);
-    memcpy(init_msg + 5U, q_c, SSH_X25519_KEY_LEN);
-    if (ssh_pkt_send(io, work, init_msg, sizeof(init_msg)) != SSH_SRV_OK) {
-        ssh_crypto_zeroize(c_priv, sizeof(c_priv));
+    if (use_pq) {
+        if (!mlkem768_keygen(&work->kex.mlkem, ssh_crypto_random, c_init_buf, work->kex.role.mlkem_dk) ||
+            !ssh_crypto_x25519_gen_keypair(work->kex.s_priv, c_init_buf + MLKEM768_EK_BYTES)) {
+            res = SSH_CLI_ERR_PROTO;
+            goto done;
+        }
+    } else {
+        if (!ssh_crypto_x25519_gen_keypair(work->kex.s_priv, c_init_buf)) {
+            res = SSH_CLI_ERR_PROTO;
+            goto done;
+        }
+    }
+
+    if (ssh_pkt_send(io, work, work->kex.c_init_pkt, 5U + c_init_len) != SSH_SRV_OK) {
         res = SSH_CLI_ERR_IO;
         goto done;
     }
 
     if (ssh_pkt_recv(io, work, &pl, &pl_len, deadline, true, 50U) <= 0 ||
         pl[0] != SSH_MSG_KEX_ECDH_REPLY) {
-        ssh_crypto_zeroize(c_priv, sizeof(c_priv));
         res = SSH_CLI_ERR_PROTO;
         goto done;
     }
 
     ssh_rd_t rd;
     rd_init(&rd, pl + 1U, pl_len - 1U);
-    const uint8_t *ks = NULL, *qs = NULL, *sig = NULL;
-    size_t ks_len = 0U, qs_len = 0U, sig_len = 0U;
-    if (!rd_str(&rd, &ks, &ks_len) || !rd_str(&rd, &qs, &qs_len) || !rd_str(&rd, &sig, &sig_len) ||
-        qs_len != SSH_X25519_KEY_LEN) {
-        ssh_crypto_zeroize(c_priv, sizeof(c_priv));
+    const uint8_t *ks = NULL, *sr_ptr = NULL, *sig = NULL;
+    size_t ks_len = 0U, sr_len = 0U, sig_len = 0U;
+    if (!rd_str(&rd, &ks, &ks_len) || !rd_str(&rd, &sr_ptr, &sr_len) || !rd_str(&rd, &sig, &sig_len) ||
+        sr_len != s_reply_len) {
         res = SSH_CLI_ERR_PROTO;
         goto done;
     }
 
     if (ks_len != expected_host_blob_len || !ssh_ct_memeq(ks, expected_host_blob, ks_len)) {
-        ssh_crypto_zeroize(c_priv, sizeof(c_priv));
         res = SSH_CLI_ERR_HOSTKEY;
         goto done;
     }
+    memcpy(work->kex.s_reply, sr_ptr, s_reply_len);
 
-    bool sh_ok = ssh_crypto_x25519_shared(c_priv, qs, shared);
-    ssh_crypto_zeroize(c_priv, sizeof(c_priv));
-    size_t k_mpint_len = sh_ok ? ssh_encode_mpint(shared, SSH_X25519_KEY_LEN,
-                                                  work->k_mpint, sizeof(work->k_mpint)) : 0U;
-    ssh_crypto_zeroize(shared, sizeof(shared));
+    size_t k_encoded_len = 0U;
+    if (use_pq) {
+        bool pq_ok = mlkem768_decaps(&work->kex.mlkem, work->kex.role.mlkem_dk,
+                                     work->kex.s_reply, work->kex.k_pq) &&
+                     ssh_crypto_x25519_shared(work->kex.s_priv,
+                                              work->kex.s_reply + MLKEM768_CT_BYTES,
+                                              work->kex.k_cl);
+        ssh_crypto_zeroize(work->kex.role.mlkem_dk, sizeof(work->kex.role.mlkem_dk));
+        ssh_crypto_zeroize(work->kex.s_priv, sizeof(work->kex.s_priv));
+        if (pq_ok) {
+            ssh_chunk_t k_parts[2] = {
+                { work->kex.k_pq, MLKEM768_SS_BYTES },
+                { work->kex.k_cl, SSH_X25519_KEY_LEN }
+            };
+            if (ssh_crypto_sha256_chunks(k_parts, 2U, work->kex.k_comb)) {
+                k_encoded_len = ssh_encode_string(work->kex.k_comb, SSH_SHA256_LEN,
+                                                  work->k_encoded, sizeof(work->k_encoded));
+            }
+        }
+        ssh_crypto_zeroize(work->kex.k_pq, sizeof(work->kex.k_pq));
+        ssh_crypto_zeroize(work->kex.k_cl, sizeof(work->kex.k_cl));
+        ssh_crypto_zeroize(work->kex.k_comb, sizeof(work->kex.k_comb));
+    } else {
+        bool sh_ok = ssh_crypto_x25519_shared(work->kex.s_priv, work->kex.s_reply, work->kex.k_cl);
+        ssh_crypto_zeroize(work->kex.s_priv, sizeof(work->kex.s_priv));
+        k_encoded_len = sh_ok ? ssh_encode_mpint(work->kex.k_cl, SSH_X25519_KEY_LEN,
+                                                 work->k_encoded, sizeof(work->k_encoded)) : 0U;
+        ssh_crypto_zeroize(work->kex.k_cl, sizeof(work->kex.k_cl));
+    }
 
     uint8_t exch_h[SSH_SHA256_LEN];
-    if (k_mpint_len == 0U ||
+    if (k_encoded_len == 0U ||
         !compute_exchange_hash(SSH_CLIENT_BANNER, strlen(SSH_CLIENT_BANNER),
                                work->v_c, work->v_c_len,
                                work->i_s, work->i_s_len,
                                work->i_c, work->i_c_len,
-                               ks, ks_len, q_c, qs, work->k_mpint, k_mpint_len, exch_h) ||
+                               ks, ks_len,
+                               c_init_buf, c_init_len,
+                               work->kex.s_reply, s_reply_len,
+                               work->k_encoded, k_encoded_len, exch_h) ||
         !ssh_crypto_p256_verify_ssh(ks, ks_len, exch_h, SSH_SHA256_LEN, sig, sig_len)) {
         res = SSH_CLI_ERR_HOSTKEY;
         goto done;
@@ -1556,7 +1720,7 @@ ssh_client_result_t ssh_loopback_client_exec_window(const ssh_io_t *io,
     }
 
     /* Derive all 6 keys inside work (zeroized on every exit path) */
-    if (!derive_all_session_keys(work, k_mpint_len, exch_h)) {
+    if (!derive_all_session_keys(work, k_encoded_len, exch_h)) {
         res = SSH_CLI_ERR_PROTO;
         goto done;
     }
@@ -1567,7 +1731,8 @@ ssh_client_result_t ssh_loopback_client_exec_window(const ssh_io_t *io,
 
     ssh_aes_ctr_init(&work->aes_rx, work->enc_s2c, work->iv_s2c);
     memcpy(work->mac_key_rx, work->mac_s2c, SSH_HMAC_KEY_LEN);
-    work->enc_rx_active = true;
+    work->enc_rx_active  = true;
+    work->negotiated_kex = kex_alg;
     zeroize_kex_scratch(work);
 
     /* 4. SERVICE_REQUEST "ssh-userauth" */
@@ -1724,6 +1889,25 @@ done:
     return res;
 }
 
+ssh_client_result_t ssh_loopback_client_exec_window(const ssh_io_t *io,
+                                                    const uint8_t *expected_host_blob,
+                                                    size_t expected_host_blob_len,
+                                                    const char *username,
+                                                    const ssh_p256_keypair_t *client_kp,
+                                                    const char *exec_cmd,
+                                                    uint32_t initial_window,
+                                                    char *out_buf,
+                                                    size_t out_buf_max,
+                                                    size_t *out_len,
+                                                    int32_t *out_exit_status,
+                                                    ssh_session_work_t *work) {
+    return ssh_loopback_client_exec_kex(io, expected_host_blob, expected_host_blob_len,
+                                        username, client_kp, exec_cmd,
+                                        initial_window, true,
+                                        out_buf, out_buf_max, out_len,
+                                        out_exit_status, work);
+}
+
 ssh_client_result_t ssh_loopback_client_exec(const ssh_io_t *io,
                                              const uint8_t *expected_host_blob,
                                              size_t expected_host_blob_len,
@@ -1735,9 +1919,9 @@ ssh_client_result_t ssh_loopback_client_exec(const ssh_io_t *io,
                                              size_t *out_len,
                                              int32_t *out_exit_status,
                                              ssh_session_work_t *work) {
-    return ssh_loopback_client_exec_window(io, expected_host_blob, expected_host_blob_len,
-                                           username, client_kp, exec_cmd,
-                                           SSH_LOCAL_WINDOW_SIZE,
-                                           out_buf, out_buf_max, out_len,
-                                           out_exit_status, work);
+    return ssh_loopback_client_exec_kex(io, expected_host_blob, expected_host_blob_len,
+                                        username, client_kp, exec_cmd,
+                                        SSH_LOCAL_WINDOW_SIZE, true,
+                                        out_buf, out_buf_max, out_len,
+                                        out_exit_status, work);
 }

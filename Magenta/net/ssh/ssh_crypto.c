@@ -765,7 +765,13 @@ bool ssh_crypto_parse_openssh_p256_pubkey(const char *line,
 
 /* ================= Hardware + Software Known-Answer Self-Test ================= */
 
-bool ssh_crypto_selftest(void) {
+bool ssh_crypto_selftest_with_scratch(uint8_t ek_buf[MLKEM768_EK_BYTES],
+                                      uint8_t dk_buf[MLKEM768_DK_BYTES],
+                                      uint8_t ct_buf[MLKEM768_CT_BYTES],
+                                      mlkem768_work_t *mw) {
+    if (ek_buf == NULL || dk_buf == NULL || ct_buf == NULL || mw == NULL) {
+        return false;
+    }
     if (!ssh_crypto_init()) {
         return false;
     }
@@ -818,9 +824,104 @@ bool ssh_crypto_selftest(void) {
     const uint8_t msg[] = "MagentaRTOS-SSH-SelfTest";
     uint8_t sig[128];
     size_t sig_len = 0U;
-    bool ok = ssh_crypto_p256_sign_ssh(&kp, msg, sizeof(msg) - 1U, sig, sizeof(sig), &sig_len) &&
-              ssh_crypto_p256_verify_ssh(kp.ssh_blob, kp.ssh_blob_len, msg, sizeof(msg) - 1U, sig, sig_len) &&
-              !ssh_crypto_p256_verify_ssh(kp.ssh_blob, kp.ssh_blob_len, (const uint8_t *)"tampered", 8U, sig, sig_len);
+    bool ec_ok = ssh_crypto_p256_sign_ssh(&kp, msg, sizeof(msg) - 1U, sig, sizeof(sig), &sig_len) &&
+                 ssh_crypto_p256_verify_ssh(kp.ssh_blob, kp.ssh_blob_len, msg, sizeof(msg) - 1U, sig, sig_len) &&
+                 !ssh_crypto_p256_verify_ssh(kp.ssh_blob, kp.ssh_blob_len, (const uint8_t *)"tampered", 8U, sig, sig_len);
     ssh_crypto_zeroize(&kp, sizeof(kp));
-    return ok;
+    if (!ec_ok) {
+        return false;
+    }
+
+    /*
+     * 5. ML-KEM-768 deterministic KAT (FIPS 203 KeyGen/Encaps/Decaps + Implicit Rejection + §7.2 check)
+     * Provenance: cross-verified against OpenSSL 3.5.5 native ML-KEM-768 (hexseed/hexikme).
+     * Runs outside g_crypto_mutex using caller-provided scratch buffers (zero extra BSS/stack).
+     */
+    static const uint8_t kat_d[32] = {
+        0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,
+        0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f
+    };
+    static const uint8_t kat_z[32] = {
+        0x20,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x29,0x2a,0x2b,0x2c,0x2d,0x2e,0x2f,
+        0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x3a,0x3b,0x3c,0x3d,0x3e,0x3f
+    };
+    static const uint8_t kat_m[32] = {
+        0x40,0x41,0x42,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x4a,0x4b,0x4c,0x4d,0x4e,0x4f,
+        0x50,0x51,0x52,0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5a,0x5b,0x5c,0x5d,0x5e,0x5f
+    };
+    static const uint8_t exp_ek_h[32] = {
+        0x0b,0x79,0x34,0xc8,0x31,0x25,0xc7,0x88,0x99,0x5e,0x2b,0xa6,0xbd,0x76,0x1e,0x33,
+        0x04,0x6b,0x3e,0x40,0x57,0x1b,0xe5,0x3e,0x02,0x33,0x09,0xa2,0x9f,0x39,0x8c,0xc9
+    };
+    static const uint8_t exp_dk_h[32] = {
+        0xda,0xc2,0x68,0xbd,0xe6,0xa8,0xdd,0x23,0x8e,0x98,0x87,0x11,0x7d,0x6b,0x66,0x4e,
+        0x7a,0x7a,0x93,0x50,0xad,0x6b,0x7c,0x08,0xa9,0x48,0xe5,0x04,0x80,0x95,0x72,0xa5
+    };
+    static const uint8_t exp_ct_h[32] = {
+        0xdb,0xf4,0xe9,0xaa,0x48,0xb0,0x78,0xad,0x46,0xec,0x1c,0x9c,0x47,0xbd,0xa8,0xc2,
+        0xd2,0xfe,0xc9,0xd0,0xe7,0xa2,0x1b,0xd4,0x8d,0x22,0x38,0xa2,0xab,0xed,0xb8,0x56
+    };
+    static const uint8_t exp_ss_ok[32] = {
+        0x9c,0xdd,0xd0,0x89,0xff,0xe7,0x0e,0x39,0x96,0xe7,0x6f,0x7c,0x8d,0x06,0x74,0x6d,
+        0xf3,0x4d,0x07,0xe8,0x65,0x7b,0xc0,0xfc,0xf2,0xbb,0x0e,0x1c,0x30,0x84,0xae,0xa1
+    };
+    static const uint8_t exp_ss_rej[32] = {
+        0xdc,0xfc,0x80,0xc6,0xdb,0x46,0xff,0x70,0x28,0xe3,0xa4,0x39,0x86,0x51,0xc0,0x63,
+        0xae,0x7a,0x42,0xc1,0x07,0xa6,0xdc,0x8c,0xb0,0x71,0x41,0x86,0x16,0x98,0xab,0x92
+    };
+
+    uint8_t ss_enc[MLKEM768_SS_BYTES];
+    uint8_t ss_dec[MLKEM768_SS_BYTES];
+    ssh_chunk_t ch;
+    bool pq_ok = mlkem768_keygen_internal(mw, kat_d, kat_z, ek_buf, dk_buf);
+    if (pq_ok) {
+        ch.data = ek_buf; ch.len = MLKEM768_EK_BYTES;
+        pq_ok = ssh_crypto_sha256_chunks(&ch, 1U, digest) && ssh_ct_memeq(digest, exp_ek_h, 32U);
+    }
+    if (pq_ok) {
+        ch.data = dk_buf; ch.len = MLKEM768_DK_BYTES;
+        pq_ok = ssh_crypto_sha256_chunks(&ch, 1U, digest) && ssh_ct_memeq(digest, exp_dk_h, 32U);
+    }
+    if (pq_ok) {
+        pq_ok = mlkem768_encaps_internal(mw, ek_buf, kat_m, ct_buf, ss_enc) &&
+                ssh_ct_memeq(ss_enc, exp_ss_ok, MLKEM768_SS_BYTES);
+    }
+    if (pq_ok) {
+        ch.data = ct_buf; ch.len = MLKEM768_CT_BYTES;
+        pq_ok = ssh_crypto_sha256_chunks(&ch, 1U, digest) && ssh_ct_memeq(digest, exp_ct_h, 32U);
+    }
+    if (pq_ok) {
+        pq_ok = mlkem768_decaps_internal(mw, dk_buf, ct_buf, ss_dec) &&
+                ssh_ct_memeq(ss_dec, exp_ss_ok, MLKEM768_SS_BYTES);
+    }
+    if (pq_ok) {
+        /* Implicit rejection KAT (ct[0] ^= 0x01) */
+        ct_buf[0] ^= 0x01U;
+        pq_ok = mlkem768_decaps_internal(mw, dk_buf, ct_buf, ss_dec) &&
+                ssh_ct_memeq(ss_dec, exp_ss_rej, MLKEM768_SS_BYTES);
+    }
+    if (pq_ok) {
+        /* FIPS 203 §7.2 negative check: coeff 0 = 3329 MUST be rejected */
+        ek_buf[0] = (uint8_t)(3329U & 0xFFU);
+        ek_buf[1] = (uint8_t)((ek_buf[1] & 0xF0U) | ((3329U >> 8) & 0x0FU));
+        pq_ok = !mlkem768_encaps_internal(mw, ek_buf, kat_m, ct_buf, ss_enc);
+    }
+
+    ssh_crypto_zeroize(ss_enc, sizeof(ss_enc));
+    ssh_crypto_zeroize(ss_dec, sizeof(ss_dec));
+    ssh_crypto_zeroize(ek_buf, MLKEM768_EK_BYTES);
+    ssh_crypto_zeroize(dk_buf, MLKEM768_DK_BYTES);
+    ssh_crypto_zeroize(ct_buf, MLKEM768_CT_BYTES);
+    mlkem768_zeroize(mw, sizeof(*mw));
+    return pq_ok;
 }
+
+#ifdef MAGENTA_HOST_TEST
+bool ssh_crypto_selftest(void) {
+    uint8_t ek[MLKEM768_EK_BYTES];
+    uint8_t dk[MLKEM768_DK_BYTES];
+    uint8_t ct[MLKEM768_CT_BYTES];
+    mlkem768_work_t mw;
+    return ssh_crypto_selftest_with_scratch(ek, dk, ct, &mw);
+}
+#endif

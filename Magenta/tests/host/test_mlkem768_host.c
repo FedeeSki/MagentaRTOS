@@ -1,0 +1,449 @@
+/*
+ * Host Unit & KAT Verification Suite for MagentaRTOS ML-KEM-768 & FIPS 202 (ASan + UBSan)
+ *
+ * Covers:
+ *   1. FIPS 202 KATs: SHA3-256, SHA3-512, SHAKE128, SHAKE256 (empty, "abc", multi-block)
+ *   2. Exhaustive divisionless Compress_d / Decompress_d verification across all 3329 residues
+ *      for d in {1, 4, 10} against exact integer rounding math
+ *   3. ML-KEM-768 deterministic KAT vectors (KeyGen, Encaps, Decaps, Implicit Rejection)
+ *      generated & cross-verified against OpenSSL 3.5.5 native ML-KEM-768 (hexseed/hexikme)
+ *   4. FIPS 203 Section 7.2 negative tests: ek modulus check rejects coeff == 3329 and 4095
+ *      at every position (even and odd 12-bit lanes)
+ *   5. FIPS 203 Section 7.3 negative tests: dk hash check rejects tampered H(ek) or ek
+ *   6. Implicit rejection verification: mutated ciphertext yields exact J(z || ct)
+ *   7. Randomized KeyGen/Encaps/Decaps roundtrips + RNG failure paths + workspace zeroization
+ */
+#include "mlkem768.h"
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "mbedtls/sha256.h"
+
+#if defined(__SANITIZE_ADDRESS__)
+const char *__asan_default_options(void) {
+    return "abort_on_error=1:detect_leaks=1";
+}
+#endif
+
+static void sha256_buf(const uint8_t *buf, size_t len, uint8_t out[32]) {
+    mbedtls_sha256_context ctx;
+    mbedtls_sha256_init(&ctx);
+    assert(mbedtls_sha256_starts(&ctx, 0) == 0);
+    assert(mbedtls_sha256_update(&ctx, buf, len) == 0);
+    assert(mbedtls_sha256_finish(&ctx, out) == 0);
+    mbedtls_sha256_free(&ctx);
+}
+
+static void assert_all_zero(const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    for (size_t i = 0U; i < len; i++) {
+        assert(p[i] == 0U);
+    }
+}
+
+/* Deterministic PRNG for host roundtrip tests */
+static uint64_t g_prng = 0x50514D4C4B454D37ULL;
+static bool     g_rng_fail = false;
+static uint32_t g_rng_fail_after = 0xFFFFFFFFU;
+
+static bool host_rng(uint8_t *out, size_t len) {
+    if (g_rng_fail || g_rng_fail_after == 0U) {
+        return false;
+    }
+    if (g_rng_fail_after != 0xFFFFFFFFU) {
+        g_rng_fail_after--;
+    }
+    for (size_t i = 0U; i < len; i++) {
+        g_prng ^= g_prng >> 12;
+        g_prng ^= g_prng << 25;
+        g_prng ^= g_prng >> 27;
+        out[i] = (uint8_t)((g_prng * 2685821657736338717ULL) >> 56);
+    }
+    return true;
+}
+
+static void test_fips202_kats(void) {
+    uint64_t st[25];
+    uint8_t out32[32], out64[64];
+
+    /* NIST FIPS 202 SHA3-256("") */
+    static const uint8_t exp_sha3_256_empty[32] = {
+        0xa7,0xff,0xc6,0xf8,0xbf,0x1e,0xd7,0x66,0x51,0xc1,0x47,0x56,0xa0,0x61,0xd6,0x62,
+        0xf5,0x80,0xff,0x4d,0xe4,0x3b,0x49,0xfa,0x82,0xd8,0x0a,0x4b,0x80,0xf8,0x43,0x4a
+    };
+    mlkem_sha3_256(st, (const uint8_t *)"", 0U, out32);
+    assert(memcmp(out32, exp_sha3_256_empty, 32U) == 0);
+
+    /* NIST FIPS 202 SHA3-256("abc") */
+    static const uint8_t exp_sha3_256_abc[32] = {
+        0x3a,0x98,0x5d,0xa7,0x4f,0xe2,0x25,0xb2,0x04,0x5c,0x17,0x2d,0x6b,0xd3,0x90,0xbd,
+        0x85,0x5f,0x08,0x6e,0x3e,0x9d,0x52,0x5b,0x46,0xbf,0xe2,0x45,0x11,0x43,0x15,0x32
+    };
+    mlkem_sha3_256(st, (const uint8_t *)"abc", 3U, out32);
+    assert(memcmp(out32, exp_sha3_256_abc, 32U) == 0);
+
+    /* NIST FIPS 202 SHA3-512("abc") */
+    static const uint8_t exp_sha3_512_abc[64] = {
+        0xb7,0x51,0x85,0x0b,0x1a,0x57,0x16,0x8a,0x56,0x93,0xcd,0x92,0x4b,0x6b,0x09,0x6e,
+        0x08,0xf6,0x21,0x82,0x74,0x44,0xf7,0x0d,0x88,0x4f,0x5d,0x02,0x40,0xd2,0x71,0x2e,
+        0x10,0xe1,0x16,0xe9,0x19,0x2a,0xf3,0xc9,0x1a,0x7e,0xc5,0x76,0x47,0xe3,0x93,0x40,
+        0x57,0x34,0x0b,0x4c,0xf4,0x08,0xd5,0xa5,0x65,0x92,0xf8,0x27,0x4e,0xec,0x53,0xf0
+    };
+    mlkem_sha3_512(st, (const uint8_t *)"abc", 3U, out64);
+    assert(memcmp(out64, exp_sha3_512_abc, 64U) == 0);
+
+    /* NIST FIPS 202 SHAKE128("", 32) */
+    static const uint8_t exp_shake128_empty[32] = {
+        0x7f,0x9c,0x2b,0xa4,0xe8,0x8f,0x82,0x7d,0x61,0x60,0x45,0x50,0x76,0x05,0x85,0x3e,
+        0xd7,0x3b,0x80,0x93,0xf6,0xef,0xbc,0x88,0xeb,0x1a,0x6e,0xac,0xfa,0x66,0xef,0x26
+    };
+    mlkem_shake128(st, (const uint8_t *)"", 0U, out32, 32U);
+    assert(memcmp(out32, exp_shake128_empty, 32U) == 0);
+
+    /* NIST FIPS 202 SHAKE256("abc", 32) */
+    static const uint8_t exp_shake256_abc[32] = {
+        0x48,0x33,0x66,0x60,0x13,0x60,0xa8,0x77,0x1c,0x68,0x63,0x08,0x0c,0xc4,0x11,0x4d,
+        0x8d,0xb4,0x45,0x30,0xf8,0xf1,0xe1,0xee,0x4f,0x94,0xea,0x37,0xe7,0x8b,0x57,0x39
+    };
+    mlkem_shake256(st, (const uint8_t *)"abc", 3U, out32, 32U);
+    assert(memcmp(out32, exp_shake256_abc, 32U) == 0);
+
+    /* Multi-block SHAKE128 & SHAKE256 absorb/squeeze (> 168 B) verified against independent FIPS 202 digests */
+    static const uint8_t exp_shake128_400_sha256[32] = {
+        0x77,0x7e,0xaa,0x2d,0x64,0x38,0x70,0x78,0xfe,0x0e,0xc7,0x5b,0x49,0x00,0x94,0x19,
+        0x6c,0xbc,0xe3,0x83,0x10,0xe5,0x7f,0x46,0xea,0xd4,0xc3,0xed,0x66,0x59,0xba,0xce
+    };
+    static const uint8_t exp_shake256_400_sha256[32] = {
+        0x58,0x64,0xaf,0x1a,0x6e,0x60,0x4c,0xc3,0xa5,0xfd,0xd4,0xbe,0xdf,0x06,0x17,0x15,
+        0x6d,0xfb,0x12,0xe2,0xa1,0x30,0xf7,0x50,0xd7,0xf3,0xc2,0x92,0xd6,0x27,0xb4,0x00
+    };
+    uint8_t big_in[400];
+    uint8_t big_out[400];
+    uint8_t dig[32];
+    memset(big_in, 0xA5, sizeof(big_in));
+    mlkem_shake128(st, big_in, sizeof(big_in), big_out, sizeof(big_out));
+    sha256_buf(big_out, sizeof(big_out), dig);
+    assert(memcmp(dig, exp_shake128_400_sha256, 32U) == 0);
+    mlkem_shake256(st, big_in, sizeof(big_in), big_out, sizeof(big_out));
+    sha256_buf(big_out, sizeof(big_out), dig);
+    assert(memcmp(dig, exp_shake256_400_sha256, 32U) == 0);
+    mlkem768_zeroize(NULL, 0U); /* NULL-safe no-op */
+    printf("[PASS] test_fips202_kats\n");
+}
+
+static void test_compress_decompress_exhaustive(void) {
+    const uint32_t ds[3] = { 1U, 4U, 10U };
+    for (size_t di = 0U; di < 3U; di++) {
+        uint32_t d = ds[di];
+        uint32_t mask = (1U << d) - 1U;
+        for (uint32_t x = 0U; x < (uint32_t)MLKEM768_Q; x++) {
+            /* Exact mathematical FIPS 203 Compress_d(x) = floor(((x << d) + floor(q/2)) / q) mod 2^d */
+            uint32_t exact = (((x << d) + 1664U) / 3329U) & mask;
+            uint16_t got   = mlkem768_test_compress_d((uint16_t)x, d);
+            assert((uint32_t)got == exact);
+        }
+        for (uint32_t y = 0U; y < (1U << d); y++) {
+            /* Exact mathematical FIPS 203 Decompress_d(y) = round((q / 2^d) * y) = ((q * y) + 2^(d-1)) >> d */
+            uint32_t exact = (y * 3329U + (1U << (d - 1U))) >> d;
+            uint16_t got   = mlkem768_test_decompress_d((uint16_t)y, d);
+            assert((uint32_t)got == exact);
+        }
+    }
+    assert(mlkem768_test_compress_d(0U, 99U) == 0U);
+    assert(mlkem768_test_decompress_d(0U, 99U) == 0U);
+    printf("[PASS] test_compress_decompress_exhaustive (all 3329 residues x d={1,4,10})\n");
+}
+
+/*
+ * ML-KEM-768 Deterministic KAT Vectors
+ * Provenance: generated & cross-verified against OpenSSL 3.5.5 default provider
+ * (`EVP_PKEY` ML-KEM-768 with `OSSL_PKEY_PARAM_ML_KEM_SEED` = d||z and `OSSL_KEM_PARAM_IKME` = m).
+ */
+typedef struct {
+    uint8_t d[32];
+    uint8_t z[32];
+    uint8_t m[32];
+    uint8_t exp_ek_sha256[32];
+    uint8_t exp_dk_sha256[32];
+    uint8_t exp_ct_sha256[32];
+    uint8_t exp_ss_ok[32];
+    uint8_t exp_ss_rej[32]; /* ct[0] ^= 0x01 */
+} mlkem_kat_vec_t;
+
+static void test_mlkem768_openssl355_kats(void) {
+    static const mlkem_kat_vec_t VECS[3] = {
+        {
+            .d = {
+                0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,
+                0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f
+            },
+            .z = {
+                0x20,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x29,0x2a,0x2b,0x2c,0x2d,0x2e,0x2f,
+                0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x3a,0x3b,0x3c,0x3d,0x3e,0x3f
+            },
+            .m = {
+                0x40,0x41,0x42,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x4a,0x4b,0x4c,0x4d,0x4e,0x4f,
+                0x50,0x51,0x52,0x53,0x54,0x55,0x56,0x57,0x58,0x59,0x5a,0x5b,0x5c,0x5d,0x5e,0x5f
+            },
+            .exp_ek_sha256 = {
+                0x0b,0x79,0x34,0xc8,0x31,0x25,0xc7,0x88,0x99,0x5e,0x2b,0xa6,0xbd,0x76,0x1e,0x33,
+                0x04,0x6b,0x3e,0x40,0x57,0x1b,0xe5,0x3e,0x02,0x33,0x09,0xa2,0x9f,0x39,0x8c,0xc9
+            },
+            .exp_dk_sha256 = {
+                0xda,0xc2,0x68,0xbd,0xe6,0xa8,0xdd,0x23,0x8e,0x98,0x87,0x11,0x7d,0x6b,0x66,0x4e,
+                0x7a,0x7a,0x93,0x50,0xad,0x6b,0x7c,0x08,0xa9,0x48,0xe5,0x04,0x80,0x95,0x72,0xa5
+            },
+            .exp_ct_sha256 = {
+                0xdb,0xf4,0xe9,0xaa,0x48,0xb0,0x78,0xad,0x46,0xec,0x1c,0x9c,0x47,0xbd,0xa8,0xc2,
+                0xd2,0xfe,0xc9,0xd0,0xe7,0xa2,0x1b,0xd4,0x8d,0x22,0x38,0xa2,0xab,0xed,0xb8,0x56
+            },
+            .exp_ss_ok = {
+                0x9c,0xdd,0xd0,0x89,0xff,0xe7,0x0e,0x39,0x96,0xe7,0x6f,0x7c,0x8d,0x06,0x74,0x6d,
+                0xf3,0x4d,0x07,0xe8,0x65,0x7b,0xc0,0xfc,0xf2,0xbb,0x0e,0x1c,0x30,0x84,0xae,0xa1
+            },
+            .exp_ss_rej = {
+                0xdc,0xfc,0x80,0xc6,0xdb,0x46,0xff,0x70,0x28,0xe3,0xa4,0x39,0x86,0x51,0xc0,0x63,
+                0xae,0x7a,0x42,0xc1,0x07,0xa6,0xdc,0x8c,0xb0,0x71,0x41,0x86,0x16,0x98,0xab,0x92
+            }
+        },
+        {
+            .d = {
+                0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+                0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00
+            },
+            .z = {
+                0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,
+                0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01
+            },
+            .m = {
+                0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,
+                0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02
+            },
+            .exp_ek_sha256 = {
+                0xf9,0x5c,0x18,0x5f,0xe5,0xb2,0x33,0x5d,0x2f,0xc9,0x38,0xdd,0x88,0x9c,0x64,0x25,
+                0x94,0x4a,0xcd,0x74,0x37,0x6b,0x69,0x52,0xbf,0x11,0x30,0xf7,0x20,0xf6,0xba,0x99
+            },
+            .exp_dk_sha256 = {
+                0x19,0x18,0xe0,0x26,0x4d,0xaa,0x7c,0x64,0x2f,0x18,0xc5,0x9d,0x76,0xa5,0xa0,0x20,
+                0x2d,0xe6,0x4c,0xa2,0xde,0xbf,0xcc,0x16,0x12,0xed,0x8b,0x03,0xa9,0xc4,0x67,0xdd
+            },
+            .exp_ct_sha256 = {
+                0x86,0xf6,0x68,0x67,0xd8,0x92,0x82,0xf8,0x2e,0x30,0xc8,0x9f,0xb8,0xa1,0xbc,0xde,
+                0x19,0x0f,0x77,0x75,0x6c,0x3c,0x47,0x5a,0x22,0xbf,0xdc,0xcb,0x4e,0x91,0x90,0x3f
+            },
+            .exp_ss_ok = {
+                0x84,0x8d,0xf5,0x04,0x6b,0xe0,0x6b,0x37,0xce,0xfa,0x3e,0x4f,0xc8,0xd7,0xed,0x85,
+                0xcb,0xfb,0xa7,0xf2,0x65,0xf4,0x0d,0x02,0x93,0x03,0x9c,0x29,0xc0,0x11,0xfe,0x74
+            },
+            .exp_ss_rej = {
+                0xdd,0x87,0xea,0x4e,0x61,0x95,0x08,0xa1,0xd2,0xc7,0x6a,0x98,0xcd,0x00,0xb4,0x81,
+                0x56,0x18,0xa1,0x12,0x3a,0xa1,0x67,0xe1,0x7a,0x99,0x15,0x2c,0xe0,0x5f,0x2f,0xac
+            }
+        },
+        {
+            .d = {
+                0xa5,0xa2,0xab,0xb0,0xb9,0x86,0x8f,0x94,0x9d,0x9a,0xe3,0xe8,0xf1,0xfe,0xc7,0xcc,
+                0xd5,0xd2,0xdb,0x20,0x29,0x36,0x3f,0x04,0x0d,0x0a,0x13,0x18,0x61,0x6e,0x77,0x7c
+            },
+            .z = {
+                0x5a,0x51,0x4c,0x7b,0x76,0x6d,0x18,0x17,0x02,0x39,0x34,0x23,0xde,0xd5,0xc0,0xff,
+                0xea,0xe1,0x9c,0x8b,0x86,0xbd,0xa8,0xa7,0x52,0x49,0x44,0x73,0x6e,0x65,0x10,0x0f
+            },
+            .m = {
+                0xf0,0xfd,0xea,0xd7,0xc4,0xb1,0xbe,0xab,0x98,0x85,0x72,0x7f,0x6c,0x59,0x46,0x33,
+                0x20,0x2d,0x1a,0x07,0xf4,0xe1,0xee,0xdb,0xc8,0xb5,0xa2,0xaf,0x9c,0x89,0x76,0x63
+            },
+            .exp_ek_sha256 = {
+                0x1a,0x9b,0x3c,0x91,0x9b,0x4a,0x03,0xb9,0xbb,0x9a,0xc8,0xe8,0x65,0x2d,0xec,0xfa,
+                0x78,0xf0,0x27,0x20,0x3e,0x8f,0x0b,0x4e,0x62,0xe6,0x37,0x96,0x7d,0xf2,0x67,0xeb
+            },
+            .exp_dk_sha256 = {
+                0xa8,0x75,0x40,0x93,0xb1,0xef,0x07,0x96,0xe4,0x14,0x04,0x0c,0xee,0x25,0xa5,0x04,
+                0xa4,0x6f,0x99,0xba,0x77,0x8f,0x91,0x64,0x31,0x53,0x31,0xe3,0x91,0x38,0xa7,0x8a
+            },
+            .exp_ct_sha256 = {
+                0x9c,0x7e,0x12,0xa4,0x9a,0x8c,0x33,0x0c,0x88,0x08,0x1a,0x9a,0xd4,0xe5,0xd6,0x8e,
+                0x94,0x7b,0xb4,0x3e,0x63,0x60,0xf1,0x33,0xe8,0xf4,0xeb,0xf1,0x37,0x91,0x63,0x5f
+            },
+            .exp_ss_ok = {
+                0xfe,0x38,0x62,0x0a,0xc3,0xd3,0xeb,0x2e,0x99,0xc4,0xe1,0x40,0x50,0xa9,0x28,0x2a,
+                0x30,0xf7,0xd3,0x5f,0x9d,0x52,0x79,0xee,0xd6,0x1f,0x7c,0xb8,0xcf,0x8c,0xde,0xa1
+            },
+            .exp_ss_rej = {
+                0x3c,0x3e,0x7c,0x6e,0x2c,0xbf,0x98,0x83,0x34,0x85,0x84,0xbf,0x75,0x71,0x2e,0xd3,
+                0xf8,0xfa,0xc6,0x6d,0x58,0x04,0x30,0xc8,0xce,0x13,0x42,0x89,0x99,0x1d,0x10,0xc8
+            }
+        }
+    };
+
+    mlkem768_work_t *work = (mlkem768_work_t *)calloc(1U, sizeof(*work));
+    assert(work != NULL);
+
+    uint8_t ek[MLKEM768_EK_BYTES];
+    uint8_t dk[MLKEM768_DK_BYTES];
+    uint8_t ct[MLKEM768_CT_BYTES];
+    uint8_t ct_bad[MLKEM768_CT_BYTES];
+    uint8_t ss_enc[MLKEM768_SS_BYTES];
+    uint8_t ss_dec[MLKEM768_SS_BYTES];
+    uint8_t ss_rej[MLKEM768_SS_BYTES];
+    uint8_t digest[32];
+
+    for (size_t i = 0U; i < 3U; i++) {
+        assert(mlkem768_keygen_internal(work, VECS[i].d, VECS[i].z, ek, dk));
+        assert_all_zero(work, sizeof(*work));
+        assert(mlkem768_ek_is_valid(ek));
+
+        sha256_buf(ek, sizeof(ek), digest);
+        assert(memcmp(digest, VECS[i].exp_ek_sha256, 32U) == 0);
+        sha256_buf(dk, sizeof(dk), digest);
+        assert(memcmp(digest, VECS[i].exp_dk_sha256, 32U) == 0);
+
+        assert(mlkem768_encaps_internal(work, ek, VECS[i].m, ct, ss_enc));
+        assert_all_zero(work, sizeof(*work));
+        sha256_buf(ct, sizeof(ct), digest);
+        assert(memcmp(digest, VECS[i].exp_ct_sha256, 32U) == 0);
+        assert(memcmp(ss_enc, VECS[i].exp_ss_ok, 32U) == 0);
+
+        assert(mlkem768_decaps_internal(work, dk, ct, ss_dec));
+        assert_all_zero(work, sizeof(*work));
+        assert(memcmp(ss_dec, VECS[i].exp_ss_ok, 32U) == 0);
+
+        /* Implicit rejection check: flipping bit 0 of ct MUST produce exact OpenSSL 3.5.5 J(z||ct) */
+        memcpy(ct_bad, ct, sizeof(ct));
+        ct_bad[0] ^= 0x01U;
+        assert(mlkem768_decaps_internal(work, dk, ct_bad, ss_rej));
+        assert_all_zero(work, sizeof(*work));
+        assert(memcmp(ss_rej, VECS[i].exp_ss_rej, 32U) == 0);
+        assert(memcmp(ss_rej, ss_enc, 32U) != 0);
+    }
+
+    free(work);
+    printf("[PASS] test_mlkem768_openssl355_kats (3/3 vectors: KeyGen, Encaps, Decaps, Implicit Rejection)\n");
+}
+
+static void test_fips203_negative_checks_and_roundtrips(void) {
+    mlkem768_work_t *work = (mlkem768_work_t *)calloc(1U, sizeof(*work));
+    assert(work != NULL);
+
+    uint8_t ek[MLKEM768_EK_BYTES], dk[MLKEM768_DK_BYTES], ct[MLKEM768_CT_BYTES];
+    uint8_t ss1[MLKEM768_SS_BYTES], ss2[MLKEM768_SS_BYTES];
+    uint8_t m[32];
+    memset(m, 0x33, sizeof(m));
+
+    /* NULL argument guards */
+    assert(!mlkem768_ek_is_valid(NULL));
+    assert(!mlkem768_keygen_internal(NULL, m, m, ek, dk));
+    assert(!mlkem768_keygen_internal(work, NULL, m, ek, dk));
+    assert(!mlkem768_keygen_internal(work, m, NULL, ek, dk));
+    assert(!mlkem768_keygen_internal(work, m, m, NULL, dk));
+    assert(!mlkem768_keygen_internal(work, m, m, ek, NULL));
+    assert(!mlkem768_encaps_internal(NULL, ek, m, ct, ss1));
+    assert(!mlkem768_encaps_internal(work, NULL, m, ct, ss1));
+    assert(!mlkem768_encaps_internal(work, ek, NULL, ct, ss1));
+    assert(!mlkem768_encaps_internal(work, ek, m, NULL, ss1));
+    assert(!mlkem768_encaps_internal(work, ek, m, ct, NULL));
+    assert(!mlkem768_decaps_internal(NULL, dk, ct, ss1));
+    assert(!mlkem768_decaps_internal(work, NULL, ct, ss1));
+    assert(!mlkem768_decaps_internal(work, dk, NULL, ss1));
+    assert(!mlkem768_decaps_internal(work, dk, ct, NULL));
+    assert(!mlkem768_keygen(NULL, host_rng, ek, dk));
+    assert(!mlkem768_keygen(work, NULL, ek, dk));
+    assert(!mlkem768_encaps(NULL, ek, host_rng, ct, ss1));
+    assert(!mlkem768_encaps(work, ek, NULL, ct, ss1));
+
+    /* RNG failure paths (both first and second seed call in keygen, and encaps) */
+    g_rng_fail = true;
+    assert(!mlkem768_keygen(work, host_rng, ek, dk));
+    assert_all_zero(work, sizeof(*work));
+    assert(!mlkem768_encaps(work, ek, host_rng, ct, ss1));
+    assert_all_zero(work, sizeof(*work));
+    g_rng_fail = false;
+    g_rng_fail_after = 1U;
+    assert(!mlkem768_keygen(work, host_rng, ek, dk));
+    assert_all_zero(work, sizeof(*work));
+    g_rng_fail_after = 0xFFFFFFFFU;
+
+    /* Valid randomized keygen */
+    assert(mlkem768_keygen(work, host_rng, ek, dk));
+    assert_all_zero(work, sizeof(*work));
+
+    /* FIPS 203 §7.2: ek modulus check rejects coeff == 3329 (0xD01) and 4095 (0xFFF) at ALL 768 positions */
+    uint8_t bad_ek[MLKEM768_EK_BYTES];
+    const uint16_t bad_vals[2] = { 3329U, 4095U };
+    for (size_t vi = 0U; vi < 2U; vi++) {
+        uint16_t bv = bad_vals[vi];
+        for (uint32_t pos = 0U; pos < MLKEM768_K * MLKEM768_N; pos++) {
+            memcpy(bad_ek, ek, sizeof(ek));
+            uint32_t pair = pos >> 1;
+            if ((pos & 1U) == 0U) {
+                bad_ek[3U * pair]      = (uint8_t)(bv & 0xFFU);
+                bad_ek[3U * pair + 1U] = (uint8_t)((bad_ek[3U * pair + 1U] & 0xF0U) | ((bv >> 8) & 0x0FU));
+            } else {
+                bad_ek[3U * pair + 1U] = (uint8_t)((bad_ek[3U * pair + 1U] & 0x0FU) | ((bv & 0x0FU) << 4));
+                bad_ek[3U * pair + 2U] = (uint8_t)(bv >> 4);
+            }
+            assert(!mlkem768_ek_is_valid(bad_ek));
+            if (pos == 0U || pos == (MLKEM768_K * MLKEM768_N - 1U)) {
+                assert(!mlkem768_encaps_internal(work, bad_ek, m, ct, ss1));
+                assert_all_zero(work, sizeof(*work));
+            }
+        }
+    }
+
+    /* FIPS 203 §7.3: dk hash check rejects tampered H(ek) or tampered ek inside dk */
+    assert(mlkem768_encaps(work, ek, host_rng, ct, ss1));
+    uint8_t bad_dk[MLKEM768_DK_BYTES];
+    memcpy(bad_dk, dk, sizeof(dk));
+    bad_dk[2336] ^= 0x80U; /* flip H(ek) */
+    assert(!mlkem768_decaps(work, bad_dk, ct, ss2));
+    assert_all_zero(work, sizeof(*work));
+
+    /* Valid H(ek) matching a non-canonical ek inside dk MUST also be rejected */
+    memcpy(bad_dk, dk, sizeof(dk));
+    bad_dk[1152] = (uint8_t)(3329U & 0xFFU);
+    bad_dk[1153] = (uint8_t)((bad_dk[1153] & 0xF0U) | ((3329U >> 8) & 0x0FU));
+    mlkem_sha3_256(work->keccak_st, bad_dk + 1152U, MLKEM768_EK_BYTES, bad_dk + 2336U);
+    assert(!mlkem768_decaps(work, bad_dk, ct, ss2));
+    assert_all_zero(work, sizeof(*work));
+
+    /* 20 randomized KeyGen/Encaps/Decaps roundtrips + implicit rejection at random byte offsets */
+    for (uint32_t it = 0U; it < 20U; it++) {
+        assert(mlkem768_keygen(work, host_rng, ek, dk));
+        assert(mlkem768_encaps(work, ek, host_rng, ct, ss1));
+        assert(mlkem768_decaps(work, dk, ct, ss2));
+        assert(memcmp(ss1, ss2, MLKEM768_SS_BYTES) == 0);
+        assert_all_zero(work, sizeof(*work));
+
+        /* Mutate 1 bit in ciphertext (both u and v sections) -> MUST match J(z || ct_bad) */
+        uint8_t ct_mut[MLKEM768_CT_BYTES];
+        memcpy(ct_mut, ct, sizeof(ct));
+        size_t flip_pos = (it * 53U) % MLKEM768_CT_BYTES;
+        ct_mut[flip_pos] ^= (uint8_t)(1U << (it & 7U));
+        assert(mlkem768_decaps(work, dk, ct_mut, ss2));
+        assert(memcmp(ss1, ss2, MLKEM768_SS_BYTES) != 0);
+
+        uint8_t z_ct[32U + MLKEM768_CT_BYTES];
+        uint8_t exp_rej[32];
+        memcpy(z_ct, dk + 2368U, 32U);
+        memcpy(z_ct + 32U, ct_mut, MLKEM768_CT_BYTES);
+        mlkem_shake256(work->keccak_st, z_ct, sizeof(z_ct), exp_rej, 32U);
+        assert(memcmp(ss2, exp_rej, 32U) == 0);
+    }
+
+    free(work);
+    printf("[PASS] test_fips203_negative_checks_and_roundtrips (20 roundtrips + §7.2/§7.3/implicit-rej)\n");
+}
+
+int main(void) {
+    printf("=== Running MagentaRTOS ML-KEM-768 (FIPS 202/203) Host Suite ===\n");
+    test_fips202_kats();
+    test_compress_decompress_exhaustive();
+    test_mlkem768_openssl355_kats();
+    test_fips203_negative_checks_and_roundtrips();
+    printf("ALL ML-KEM-768 HOST TESTS PASSED!\n");
+    return 0;
+}

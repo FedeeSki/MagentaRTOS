@@ -190,6 +190,13 @@ static void lwip_io_on_auth(void *vctx, bool success) {
     }
 }
 
+static void lwip_io_on_kex(void *vctx, uint8_t kex_alg) {
+    lwip_ssh_ctx_t *c = (lwip_ssh_ctx_t *)vctx;
+    if (c->record_metrics) {
+        OS_Net_RecordSshKex(kex_alg);
+    }
+}
+
 static ssh_io_t make_lwip_server_io(lwip_ssh_ctx_t *ctx) {
     ssh_io_t io;
     memset(&io, 0, sizeof(io));
@@ -205,6 +212,7 @@ static ssh_io_t make_lwip_server_io(lwip_ssh_ctx_t *ctx) {
     io.tx_available  = lwip_io_tx_available;
     io.is_done       = lwip_io_is_done;
     io.on_auth_event = lwip_io_on_auth;
+    io.on_kex_event  = lwip_io_on_kex;
     return io;
 }
 
@@ -261,7 +269,7 @@ OS_TASK_TCB_DEFINE(Task_SshSelfTest);
 static void Task_SshSelfTest_Func(void) {
     os_tick_t t0 = OS_GetTicks();
 
-    /* Phase 1: Full SSHv2 KEX + ECDSA host verify + publickey auth + exec "uptime" over 127.0.0.1 */
+    /* Phase 1: Full PQ SSHv2 KEX (mlkem768x25519-sha256) + ECDSA host verify + publickey auth + exec "uptime" */
     int fd = connect_lwip_loopback((uint16_t)SSH_PORT);
     if (fd >= 0) {
         lwip_ssh_ctx_t cctx = { .fd = fd, .record_metrics = false };
@@ -269,9 +277,10 @@ static void Task_SshSelfTest_Func(void) {
         char out[256];
         size_t out_len = 0U;
         int32_t exit_rc = -1;
-        ssh_client_result_t cr = ssh_loopback_client_exec(
+        ssh_client_result_t cr = ssh_loopback_client_exec_kex(
             &cio, g_host_kp.ssh_blob, g_host_kp.ssh_blob_len,
             SSH_USERNAME, &g_selftest_cli_kp, "uptime",
+            SSH_LOCAL_WINDOW_SIZE, true,
             out, sizeof(out), &out_len, &exit_rc, &g_selftest_cli_work);
         lwip_close(fd);
         g_st_elapsed_ms = (uint32_t)(OS_GetTicks() - t0);
@@ -280,7 +289,7 @@ static void Task_SshSelfTest_Func(void) {
         }
     }
 
-    /* Wait for server to revoke ephemeral loopback key, then verify rejection */
+    /* Phase 2: Classic curve25519-sha256 fallback KEX + revoked temporary key MUST be rejected */
     uint32_t bits = 0U;
     if (OS_EventWait(g_st_event, ST_BIT_REVOKED, OS_EVENT_WAIT_ANY, &bits, 10000U) == OS_OK) {
         fd = connect_lwip_loopback((uint16_t)SSH_PORT);
@@ -290,9 +299,10 @@ static void Task_SshSelfTest_Func(void) {
             char out[64];
             size_t out_len = 0U;
             int32_t exit_rc = -1;
-            ssh_client_result_t cr = ssh_loopback_client_exec(
+            ssh_client_result_t cr = ssh_loopback_client_exec_kex(
                 &cio, g_host_kp.ssh_blob, g_host_kp.ssh_blob_len,
                 SSH_USERNAME, &g_selftest_cli_kp, "uptime",
+                SSH_LOCAL_WINDOW_SIZE, false,
                 out, sizeof(out), &out_len, &exit_rc, &g_selftest_cli_work);
             lwip_close(fd);
             if (cr == SSH_CLI_ERR_AUTH_DENIED) {
@@ -423,10 +433,14 @@ static bool run_loopback_ssh_selftest(void) {
 OS_TASK_STACK_DEFINE(Task_NetSsh, 2048);
 OS_TASK_TCB_DEFINE(Task_NetSsh);
 static void Task_NetSsh_Func(void) {
-    /* 1. Hardware Crypto Self-Test (RP2350 SHA-256 HW + pico_rand + X25519 + ECDSA P-256) */
-    bool crypto_ok = ssh_crypto_selftest();
+    /* 1. Hardware + PQ Crypto Self-Test (RP2350 SHA-256 HW + pico_rand + X25519 + P-256 + ML-KEM-768 KAT) */
+    bool crypto_ok = ssh_crypto_selftest_with_scratch(g_srv_work.kex.c_init_pkt + 5U,
+                                                      g_srv_work.kex.role.mlkem_dk,
+                                                      g_srv_work.kex.s_reply,
+                                                      &g_srv_work.kex.mlkem);
+    ssh_crypto_zeroize(&g_srv_work, sizeof(g_srv_work));
     OS_Net_SetSelfTestStatus(crypto_ok ? OS_SELFTEST_PASS : OS_SELFTEST_FAIL, OS_SELFTEST_PENDING);
-    OS_LogPrintfNonBlocking("[SSH] Crypto HW self-test (SHA-256 0x400F8000 + X25519 + P-256): %s\r\n",
+    OS_LogPrintfNonBlocking("[SSH] Crypto HW+PQ self-test (SHA-256 0x400F8000 + X25519 + P-256 + ML-KEM-768): %s\r\n",
                             crypto_ok ? "PASS" : "FAIL");
 
     /* 2. Load persistent host key (or generate ephemeral key with explicit warning) */
@@ -470,7 +484,7 @@ static void Task_NetSsh_Func(void) {
     if (crypto_ok && host_ok && net_ok) {
         loopback_ok = run_loopback_ssh_selftest();
         loopback_st = loopback_ok ? OS_SELFTEST_PASS : OS_SELFTEST_FAIL;
-        OS_LogPrintfNonBlocking("[SSH] Loopback 127.0.0.1:%u self-test: %s (exec=%s revoked_deny=%s %lums)\r\n",
+        OS_LogPrintfNonBlocking("[SSH] Loopback 127.0.0.1:%u self-test: %s (pq_exec=%s classic_revoked=%s %lums)\r\n",
                                 (unsigned)SSH_PORT,
                                 loopback_ok ? "PASS" : "FAIL",
                                 g_st_phase1_ok ? "OK" : "FAIL",

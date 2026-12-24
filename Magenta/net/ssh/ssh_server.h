@@ -10,7 +10,8 @@
 /*
  * MagentaRTOS Embedded SSHv2 Server & Loopback Self-Test Client
  *
- * Implements RFC 4251-4254 + RFC 8731 (curve25519-sha256) + RFC 5656
+ * Implements RFC 4251-4254 + draft-ietf-sshm-mlkem-hybrid-kex (mlkem768x25519-sha256,
+ * ML-KEM-768 per NIST FIPS 203) + RFC 8731 (curve25519-sha256 fallback) + RFC 5656
  * (ecdsa-sha2-nistp256) + RFC 4344 (aes128-ctr) + RFC 6668 (hmac-sha2-256).
  *
  * Transport-agnostic via ssh_io_t so the exact same state machine runs on:
@@ -23,6 +24,8 @@
 
 #define SSH_MAX_PACKET_SIZE         4096U
 #define SSH_MAX_PAYLOAD_SIZE        (SSH_MAX_PACKET_SIZE - 32U)
+#define SSH_PQ_C_INIT_LEN           (MLKEM768_EK_BYTES + SSH_X25519_KEY_LEN) /* 1216 B */
+#define SSH_PQ_S_REPLY_LEN          (MLKEM768_CT_BYTES + SSH_X25519_KEY_LEN) /* 1120 B */
 /* Local receive window matches the lossless session rx_pend buffer (1024 B) */
 #define SSH_LOCAL_WINDOW_SIZE       1024U
 #define SSH_LOCAL_MAX_PACKET        1024U
@@ -62,8 +65,9 @@ typedef struct {
     uint32_t (*tx_available)(void *ctx);
     bool     (*is_done)(void *ctx, uint32_t gen, int32_t *out_exit_code);
 
-    /* Optional event telemetry callback (auth ok / auth fail) */
+    /* Optional event telemetry callbacks (auth ok/fail, negotiated KEX algorithm) */
     void     (*on_auth_event)(void *ctx, bool success);
+    void     (*on_kex_event)(void *ctx, uint8_t kex_alg);
 } ssh_io_t;
 
 typedef struct {
@@ -91,6 +95,10 @@ typedef struct {
 
     /* Persistent consecutive-failure counter across connections (caller-owned, optional) */
     uint32_t                 *consec_auth_fails;
+#ifdef MAGENTA_HOST_TEST
+    /* Host-only negative-control switch: advertise only curve25519-sha256 (0 bytes on RP2350) */
+    bool                      disable_pq_kex;
+#endif
 } ssh_server_config_t;
 
 typedef enum {
@@ -129,8 +137,21 @@ typedef struct {
     /* Banners without CRLF */
     char                v_c[256];
     size_t              v_c_len;
-    /* Ephemeral KEX key derivation scratch (always zeroized with work on every exit path) */
-    uint8_t             k_mpint[40];
+    /* Ephemeral KEX workspace & key derivation scratch (always zeroized on NEWKEYS & exit) */
+    struct {
+        uint8_t         c_init_pkt[5U + SSH_PQ_C_INIT_LEN]; /* [0]=30, [1..4]=len, [5..]=C_INIT (1216 B) */
+        uint8_t         s_reply[SSH_PQ_S_REPLY_LEN];        /* S_REPLY (1120 B: ct || X25519) */
+        union {
+            uint8_t     mlkem_dk[MLKEM768_DK_BYTES];        /* 2400 B (loopback client only) */
+            uint8_t     reply_buf[1536];                    /* 1536 B (server KEX_REPLY only) */
+        } role;
+        mlkem768_work_t mlkem;                              /* 7280 B (streaming A_hat workspace) */
+        uint8_t         s_priv[SSH_X25519_KEY_LEN];         /* Ephemeral X25519 scalar */
+        uint8_t         k_pq[MLKEM768_SS_BYTES];            /* ML-KEM-768 shared secret */
+        uint8_t         k_cl[SSH_X25519_KEY_LEN];           /* X25519 shared secret */
+        uint8_t         k_comb[SSH_SHA256_LEN];             /* SHA-256(k_pq || k_cl) */
+    } kex;
+    uint8_t             k_encoded[40];                      /* SSH string(36 B) for PQ or mpint for classic */
     uint8_t             iv_c2s[SSH_SHA256_LEN];
     uint8_t             iv_s2c[SSH_SHA256_LEN];
     uint8_t             enc_c2s[SSH_SHA256_LEN];
@@ -155,10 +176,13 @@ typedef struct {
     uint32_t            seq_tx;
     uint64_t            bytes_rx;
     uint64_t            bytes_tx;
+    uint8_t             negotiated_kex;                     /* OS_SSH_KEX_* */
     bool                enc_rx_active;
     bool                enc_tx_active;
     bool                kex_done;
 } ssh_session_work_t;
+
+_Static_assert(sizeof(ssh_session_work_t) <= 27648U, "ssh_session_work_t exceeds 27648 B SRAM budget");
 
 ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
                                                    const ssh_server_config_t *cfg,
@@ -166,8 +190,10 @@ ssh_server_result_t magenta_sshd_handle_connection(const ssh_io_t *io,
 
 /*
  * Minimal SSHv2 loopback client for on-silicon RP2350 lwIP self-test & host tests.
- * Performs full KEX (curve25519-sha256), verifies server host key (ecdsa-sha2-nistp256),
- * authenticates with client_kp (publickey), runs `exec_cmd`, collects stdout into `out_buf`.
+ * Performs full KEX using strictly mlkem768x25519-sha256 (no silent fallback; use
+ * ssh_loopback_client_exec_kex(..., false, ...) for classic curve25519-sha256), verifies
+ * server host key (ecdsa-sha2-nistp256), authenticates with client_kp (publickey), runs
+ * `exec_cmd`, and collects stdout into `out_buf`.
  */
 ssh_client_result_t ssh_loopback_client_exec(const ssh_io_t *io,
                                              const uint8_t *expected_host_blob,
@@ -181,7 +207,7 @@ ssh_client_result_t ssh_loopback_client_exec(const ssh_io_t *io,
                                              int32_t *out_exit_status,
                                              ssh_session_work_t *work);
 
-/* Variant with explicit client initial receive window (for small-window backpressure tests) */
+/* Variant with explicit client initial receive window (uses PQ mlkem768x25519-sha256) */
 ssh_client_result_t ssh_loopback_client_exec_window(const ssh_io_t *io,
                                                     const uint8_t *expected_host_blob,
                                                     size_t expected_host_blob_len,
@@ -195,12 +221,29 @@ ssh_client_result_t ssh_loopback_client_exec_window(const ssh_io_t *io,
                                                     int32_t *out_exit_status,
                                                     ssh_session_work_t *work);
 
+/* Variant with explicit KEX selection (use_pq=true -> mlkem768x25519-sha256, false -> curve25519-sha256) */
+ssh_client_result_t ssh_loopback_client_exec_kex(const ssh_io_t *io,
+                                                 const uint8_t *expected_host_blob,
+                                                 size_t expected_host_blob_len,
+                                                 const char *username,
+                                                 const ssh_p256_keypair_t *client_kp,
+                                                 const char *exec_cmd,
+                                                 uint32_t initial_window,
+                                                 bool use_pq,
+                                                 char *out_buf,
+                                                 size_t out_buf_max,
+                                                 size_t *out_len,
+                                                 int32_t *out_exit_status,
+                                                 ssh_session_work_t *work);
+
 #ifdef MAGENTA_HOST_TEST
 /* Server-side parser coverage counters (host tests / fuzzer only; 0 bytes on RP2350) */
 typedef struct {
     uint32_t banner_rx;
     uint32_t kexinit_rx;
     uint32_t kex_ecdh_rx;
+    uint32_t kex_pq_rx;
+    uint32_t kex_classic_rx;
     uint32_t service_req_rx;
     uint32_t userauth_rx;
     uint32_t channel_open_rx;
@@ -221,6 +264,7 @@ typedef struct {
 
 void ssh_host_cov_reset(void);
 void ssh_host_cov_get(ssh_host_cov_t *out);
+bool ssh_test_select_kex(const char *client_kex_list, const char *server_kex_list, uint8_t *out_alg);
 #endif
 
 #endif /* MAGENTA_SSH_SERVER_H */

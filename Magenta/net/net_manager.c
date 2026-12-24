@@ -247,6 +247,18 @@ void OS_Net_RecordSshEvent(bool active, bool inc_session, bool inc_auth_ok, bool
     OS_EXIT_CRITICAL();
 }
 
+void OS_Net_RecordSshKex(uint8_t kex_alg) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+    g_net_info.ssh_last_kex = kex_alg;
+    if (kex_alg == OS_SSH_KEX_PQ_MLKEM768_X25519) {
+        g_net_info.ssh_kex_pq++;
+    } else if (kex_alg == OS_SSH_KEX_CLASSIC_X25519) {
+        g_net_info.ssh_kex_classic++;
+    }
+    OS_EXIT_CRITICAL();
+}
+
 /* Overrides weak OS_Kernel_GetNetInfo in os_syscall.c */
 os_status_t OS_Kernel_GetNetInfo(os_net_info_t *out_info) {
     if (out_info == NULL) {

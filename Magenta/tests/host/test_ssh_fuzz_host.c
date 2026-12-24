@@ -117,7 +117,6 @@ static bool io_write_all(void *vctx, const uint8_t *buf, size_t len, uint32_t ti
 }
 
 static uint64_t io_time_ms(void *vctx) { (void)vctx; return monotonic_ms(); }
-static void     io_sleep_ms(void *vctx, uint32_t ms) { (void)vctx; OS_Delay(ms); }
 
 /* Lightweight dummy console bridge for post-auth channel fuzzing */
 typedef struct {
@@ -450,6 +449,151 @@ static bool cli_handshake(fuzz_cli_t *cli, const ssh_p256_keypair_t *client_kp, 
     return true;
 }
 
+/* Complete real Post-Quantum mlkem768x25519-sha256 KEX + NEWKEYS (+ optional publickey auth) */
+static bool cli_handshake_pq(fuzz_cli_t *cli, const ssh_p256_keypair_t *client_kp, bool do_auth) {
+    const char *vc = "SSH-2.0-MagentaPQFuzzer_0.4";
+    char banner_line[64];
+    int bl = snprintf(banner_line, sizeof(banner_line), "%s\r\n", vc);
+    if (!cli_send_raw(cli->fd, (const uint8_t *)banner_line, (size_t)bl)) return false;
+
+    char vs[256];
+    size_t vs_len = 0U;
+    while (vs_len + 1U < sizeof(vs)) {
+        uint8_t ch = 0U;
+        if (!cli_recv_exact(cli->fd, &ch, 1U)) return false;
+        if (ch == '\n') break;
+        if (ch != '\r') vs[vs_len++] = (char)ch;
+    }
+    vs[vs_len] = '\0';
+
+    uint8_t i_c[512], i_s[512];
+    size_t ic_len = 0U, is_len = 0U;
+    i_c[ic_len++] = 20U;
+    for (int i = 0; i < 16; i++) i_c[ic_len++] = rng_u8();
+    ic_len += put_cstr(i_c + ic_len, "mlkem768x25519-sha256");
+    ic_len += put_cstr(i_c + ic_len, "ecdsa-sha2-nistp256");
+    ic_len += put_cstr(i_c + ic_len, "aes128-ctr");
+    ic_len += put_cstr(i_c + ic_len, "aes128-ctr");
+    ic_len += put_cstr(i_c + ic_len, "hmac-sha2-256");
+    ic_len += put_cstr(i_c + ic_len, "hmac-sha2-256");
+    ic_len += put_cstr(i_c + ic_len, "none");
+    ic_len += put_cstr(i_c + ic_len, "none");
+    ic_len += put_cstr(i_c + ic_len, "");
+    ic_len += put_cstr(i_c + ic_len, "");
+    i_c[ic_len++] = 0U;
+    put_u32(i_c + ic_len, 0U); ic_len += 4U;
+
+    if (!cli_send_pkt(cli, i_c, ic_len)) return false;
+    if (!cli_recv_pkt(cli, i_s, sizeof(i_s), &is_len) || is_len < 17U || i_s[0] != 20U) return false;
+
+    mlkem768_work_t *mw = (mlkem768_work_t *)calloc(1U, sizeof(*mw));
+    uint8_t *dk = (uint8_t *)calloc(1U, MLKEM768_DK_BYTES);
+    uint8_t *kex_init = (uint8_t *)calloc(1U, 5U + SSH_PQ_C_INIT_LEN);
+    uint8_t *kex_rep = (uint8_t *)calloc(1U, 2048U);
+    uint8_t *h_in = (uint8_t *)calloc(1U, 6144U);
+    assert(mw && dk && kex_init && kex_rep && h_in);
+
+    uint8_t priv[32];
+    uint8_t *c_init = kex_init + 5U;
+    assert(mlkem768_keygen(mw, ssh_crypto_random, c_init, dk));
+    assert(ssh_crypto_x25519_gen_keypair(priv, c_init + MLKEM768_EK_BYTES));
+    kex_init[0] = 30U;
+    put_u32(kex_init + 1U, SSH_PQ_C_INIT_LEN);
+
+    bool ok = false;
+    size_t kr_len = 0U;
+    if (!cli_send_pkt(cli, kex_init, 5U + SSH_PQ_C_INIT_LEN)) goto pq_out;
+    if (!cli_recv_pkt(cli, kex_rep, 2048U, &kr_len) || kr_len < 16U || kex_rep[0] != 31U) goto pq_out;
+
+    size_t off = 1U;
+    uint32_t ks_len = get_u32(kex_rep + off); off += 4U;
+    const uint8_t *k_s = kex_rep + off; off += ks_len;
+    uint32_t sr_len = get_u32(kex_rep + off); off += 4U;
+    if (sr_len != SSH_PQ_S_REPLY_LEN || off + sr_len > kr_len) goto pq_out;
+    const uint8_t *s_reply = kex_rep + off;
+
+    uint8_t k_pq[32], k_cl[32], k_comb[32], k_str[36];
+    assert(mlkem768_decaps(mw, dk, s_reply, k_pq));
+    assert(ssh_crypto_x25519_shared(priv, s_reply + MLKEM768_CT_BYTES, k_cl));
+    ssh_chunk_t kp[2] = { { k_pq, 32U }, { k_cl, 32U } };
+    assert(ssh_crypto_sha256_chunks(kp, 2U, k_comb));
+    size_t k_len = put_str(k_str, k_comb, 32U);
+    assert(k_len == 36U);
+
+    size_t ho = 0U;
+    ho += put_cstr(h_in + ho, vc);
+    ho += put_str(h_in + ho, (const uint8_t *)vs, vs_len);
+    ho += put_str(h_in + ho, i_c, ic_len);
+    ho += put_str(h_in + ho, i_s, is_len);
+    ho += put_str(h_in + ho, k_s, ks_len);
+    ho += put_str(h_in + ho, c_init, SSH_PQ_C_INIT_LEN);
+    ho += put_str(h_in + ho, s_reply, SSH_PQ_S_REPLY_LEN);
+    memcpy(h_in + ho, k_str, k_len); ho += k_len;
+
+    uint8_t H[32];
+    ssh_chunk_t hch = { h_in, ho };
+    assert(ssh_crypto_sha256_chunks(&hch, 1U, H));
+    memcpy(cli->session_id, H, 32U);
+
+    uint8_t nk = 21U;
+    if (!cli_send_pkt(cli, &nk, 1U)) goto pq_out;
+    uint8_t s_nk[16]; size_t snk_len = 0U;
+    if (!cli_recv_pkt(cli, s_nk, sizeof(s_nk), &snk_len) || snk_len != 1U || s_nk[0] != 21U) goto pq_out;
+
+    uint8_t iv_c2s[32], iv_s2c[32], enc_c2s[32], enc_s2c[32];
+    derive_key(k_str, k_len, H, 'A', cli->session_id, iv_c2s);
+    derive_key(k_str, k_len, H, 'B', cli->session_id, iv_s2c);
+    derive_key(k_str, k_len, H, 'C', cli->session_id, enc_c2s);
+    derive_key(k_str, k_len, H, 'D', cli->session_id, enc_s2c);
+    derive_key(k_str, k_len, H, 'E', cli->session_id, cli->mac_tx);
+    derive_key(k_str, k_len, H, 'F', cli->session_id, cli->mac_rx);
+
+    ssh_aes_ctr_init(&cli->aes_tx, enc_c2s, iv_c2s);
+    ssh_aes_ctr_init(&cli->aes_rx, enc_s2c, iv_s2c);
+    cli->enc = true;
+
+    if (!do_auth) { ok = true; goto pq_out; }
+
+    uint8_t sreq[64]; sreq[0] = 5U;
+    size_t sreq_len = 1U + put_cstr(sreq + 1U, "ssh-userauth");
+    uint8_t srep[64]; size_t srep_len = 0U;
+    if (!cli_send_pkt(cli, sreq, sreq_len) ||
+        !cli_recv_pkt(cli, srep, sizeof(srep), &srep_len) || srep_len < 1U || srep[0] != 6U) goto pq_out;
+
+    uint8_t to_sign[512]; size_t tso = 0U;
+    tso += put_str(to_sign + tso, cli->session_id, 32U);
+    to_sign[tso++] = 50U;
+    tso += put_cstr(to_sign + tso, "magenta");
+    tso += put_cstr(to_sign + tso, "ssh-connection");
+    tso += put_cstr(to_sign + tso, "publickey");
+    to_sign[tso++] = 1U;
+    tso += put_cstr(to_sign + tso, "ecdsa-sha2-nistp256");
+    tso += put_str(to_sign + tso, client_kp->ssh_blob, client_kp->ssh_blob_len);
+    uint8_t sig_blob[128]; size_t sig_len = 0U;
+    assert(ssh_crypto_p256_sign_ssh(client_kp, to_sign, tso, sig_blob, sizeof(sig_blob), &sig_len));
+    uint8_t areq[768]; size_t ao = 0U;
+    areq[ao++] = 50U;
+    ao += put_cstr(areq + ao, "magenta");
+    ao += put_cstr(areq + ao, "ssh-connection");
+    ao += put_cstr(areq + ao, "publickey");
+    areq[ao++] = 1U;
+    ao += put_cstr(areq + ao, "ecdsa-sha2-nistp256");
+    ao += put_str(areq + ao, client_kp->ssh_blob, client_kp->ssh_blob_len);
+    ao += put_str(areq + ao, sig_blob, sig_len);
+    uint8_t arep[128]; size_t arep_len = 0U;
+    if (!cli_send_pkt(cli, areq, ao) ||
+        !cli_recv_pkt(cli, arep, sizeof(arep), &arep_len) || arep_len < 1U || arep[0] != 52U) goto pq_out;
+    ok = true;
+
+pq_out:
+    free(h_in);
+    free(kex_rep);
+    free(kex_init);
+    free(dk);
+    free(mw);
+    return ok;
+}
+
 /* ================= Server Runner Thread ================= */
 
 typedef struct {
@@ -461,11 +605,17 @@ typedef struct {
     bool                       deny_session_start;
     bool                       saw_eof_byte;
     bool                       stall_rx_push;
+    bool                       record_sleep_fast;
+    uint32_t                   sleep_log[16];
+    size_t                     sleep_cnt;
 } srv_run_t;
 
 typedef struct {
     int             fd;
     fuzz_console_t  fc;
+    bool            record_sleep_fast;
+    uint32_t        sleep_log[16];
+    size_t          sleep_cnt;
 } combined_srv_ctx_t;
 
 static uint32_t comb_start(void *v, uint8_t m, const char *c) { return fc_start(&((combined_srv_ctx_t *)v)->fc, m, c); }
@@ -474,6 +624,15 @@ static uint32_t comb_rx(void *v, const uint8_t *s, uint32_t l) { return fc_rx_pu
 static uint32_t comb_tx(void *v, uint8_t *d, uint32_t m)       { return fc_tx_pop(&((combined_srv_ctx_t *)v)->fc, d, m); }
 static uint32_t comb_av(void *v)                               { return fc_tx_avail(&((combined_srv_ctx_t *)v)->fc); }
 static bool     comb_dn(void *v, uint32_t g, int32_t *rc)      { return fc_is_done(&((combined_srv_ctx_t *)v)->fc, g, rc); }
+static void     comb_sleep(void *v, uint32_t ms) {
+    combined_srv_ctx_t *c = (combined_srv_ctx_t *)v;
+    if (c->sleep_cnt < 16U) {
+        c->sleep_log[c->sleep_cnt++] = ms;
+    }
+    if (!c->record_sleep_fast) {
+        OS_Delay(ms);
+    }
+}
 
 static int32_t comb_read(void *v, uint8_t *b, size_t m, uint32_t t) {
     sock_ctx_t c = { .fd = ((combined_srv_ctx_t *)v)->fd };
@@ -489,8 +648,9 @@ static void *srv_run_fn(void *arg) {
     combined_srv_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.fd = sr->fd;
-    ctx.fc.deny_start    = sr->deny_session_start;
-    ctx.fc.stall_rx_push = sr->stall_rx_push;
+    ctx.fc.deny_start     = sr->deny_session_start;
+    ctx.fc.stall_rx_push  = sr->stall_rx_push;
+    ctx.record_sleep_fast = sr->record_sleep_fast;
 
     ssh_io_t io;
     memset(&io, 0, sizeof(io));
@@ -498,7 +658,7 @@ static void *srv_run_fn(void *arg) {
     io.read_some     = comb_read;
     io.write_all     = comb_write;
     io.get_time_ms   = io_time_ms;
-    io.sleep_ms      = io_sleep_ms;
+    io.sleep_ms      = comb_sleep;
     io.session_start = comb_start;
     io.session_end   = comb_end;
     io.rx_push       = comb_rx;
@@ -509,6 +669,8 @@ static void *srv_run_fn(void *arg) {
     sr->res = magenta_sshd_handle_connection(&io, sr->cfg, sr->work);
     sr->console_rx_bytes = ctx.fc.rx_bytes;
     sr->saw_eof_byte     = ctx.fc.saw_eof_byte;
+    sr->sleep_cnt        = ctx.sleep_cnt;
+    memcpy(sr->sleep_log, ctx.sleep_log, sizeof(sr->sleep_log));
     shutdown(sr->fd, SHUT_RDWR);
     return NULL;
 }
@@ -1649,6 +1811,356 @@ int main(void) {
         assert_work_zeroized(work);
     }
 
+    /* Level 2G extra: Progressive auth backoff observability & cross-connection consec_auth_fails */
+    g_ssh_fz_stage = "L2G_backoff";
+    {
+        uint32_t shared_fails = 0U;
+        for (uint32_t conn = 0U; conn < 3U; conn++) {
+            g_ssh_fz_iter = conn;
+            alarm(15);
+            int fds[2];
+            assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+            ssh_server_config_t bcfg = cfg;
+            bcfg.consec_auth_fails    = &shared_fails;
+            bcfg.login_deadline_ms    = 30000U;
+            bcfg.max_auth_attempts    = (conn == 0U) ? 4U : 2U;
+            bcfg.auth_backoff_unit_ms = (conn == 0U) ? 2000U : 500U;
+
+            srv_run_t sr = {
+                .fd                = fds[0],
+                .cfg               = &bcfg,
+                .work              = work,
+                .record_sleep_fast = true
+            };
+            pthread_t th;
+            assert(pthread_create(&th, NULL, srv_run_fn, &sr) == 0);
+
+            fuzz_cli_t cli;
+            memset(&cli, 0, sizeof(cli));
+            cli.fd = fds[1];
+
+            if (conn < 2U) {
+                assert(cli_handshake(&cli, &cli_kp, false));
+                uint8_t sreq[32]; sreq[0] = 5U;
+                size_t sl = 1U + put_cstr(sreq + 1U, "ssh-userauth");
+                uint8_t rep[128]; size_t rl = 0U;
+                assert(cli_send_pkt(&cli, sreq, sl) && cli_recv_pkt(&cli, rep, sizeof(rep), &rl) && rep[0] == 6U);
+
+                uint8_t areq[128]; size_t ao = 0U;
+                areq[ao++] = 50U;
+                ao += put_cstr(areq + ao, "magenta");
+                ao += put_cstr(areq + ao, "ssh-connection");
+                ao += put_cstr(areq + ao, "password");
+                areq[ao++] = 0U;
+                ao += put_cstr(areq + ao, "wrongpass");
+
+                uint32_t max_att = bcfg.max_auth_attempts;
+                for (uint32_t att = 0U; att < max_att; att++) {
+                    assert(cli_send_pkt(&cli, areq, ao));
+                    assert(cli_recv_pkt(&cli, rep, sizeof(rep), &rl) && rl >= 1U);
+                    if (att + 1U < max_att) {
+                        assert(rep[0] == 51U);
+                    } else {
+                        assert(rep[0] == 1U && rl >= 5U && get_u32(rep + 1U) == 14U);
+                    }
+                }
+                shutdown(fds[1], SHUT_WR);
+                pthread_join(th, NULL);
+                assert(sr.res == SSH_SRV_ERR_AUTH);
+                if (conn == 0U) {
+                    /* Linear growth + exact cap at SSH_MAX_BACKOFF_MS (5000 ms) */
+                    assert(shared_fails == 4U);
+                    assert(sr.sleep_cnt == 4U);
+                    assert(sr.sleep_log[0] == 2000U);
+                    assert(sr.sleep_log[1] == 4000U);
+                    assert(sr.sleep_log[2] == SSH_MAX_BACKOFF_MS);
+                    assert(sr.sleep_log[3] == SSH_MAX_BACKOFF_MS);
+                } else {
+                    /* Cross-connection persistence: fails 5 & 6 -> 2500 ms, 3000 ms */
+                    assert(shared_fails == 6U);
+                    assert(sr.sleep_cnt == 2U);
+                    assert(sr.sleep_log[0] == 2500U);
+                    assert(sr.sleep_log[1] == 3000U);
+                }
+            } else {
+                /* Successful auth resets shared consec_auth_fails back to 0 */
+                assert(cli_handshake(&cli, &cli_kp, true));
+                uint8_t disc[32]; size_t dl = 0U;
+                disc[dl++] = 1U; put_u32(disc + dl, 11U); dl += 4U;
+                dl += put_cstr(disc + dl, "done"); dl += put_cstr(disc + dl, "");
+                assert(cli_send_pkt(&cli, disc, dl));
+                shutdown(fds[1], SHUT_WR);
+                pthread_join(th, NULL);
+                assert(sr.res == SSH_SRV_OK);
+                assert(shared_fails == 0U);
+                assert(sr.sleep_cnt == 0U);
+            }
+
+            alarm(0);
+            close(fds[1]);
+            close(fds[0]);
+            assert_work_zeroized(work);
+        }
+    }
+
+    /* ---------- LEVEL 2H: Post-Quantum (mlkem768x25519-sha256) Adversarial & Recovery Suite ---------- */
+    /* Covers: malformed C_INIT lengths, non-canonical ML-KEM ek (>=3329), X25519 all-zero in C_INIT,
+     * first_kex_packet_follows=1 mismatch with FULL valid recovery, and post-NEWKEYS mutations over PQ */
+    g_ssh_fz_stage = "L2H_pq_adv";
+    {
+        /* 1. Malformed PQ KEX_HYBRID_INIT (cases 0..3: len=0,32,1215,1217; 4..5: ek coeff 3329/4095; 6: X25519 zero) */
+        mlkem768_work_t *mw_tmp = (mlkem768_work_t *)calloc(1U, sizeof(*mw_tmp));
+        uint8_t *valid_ek = (uint8_t *)calloc(1U, MLKEM768_EK_BYTES);
+        uint8_t *valid_dk = (uint8_t *)calloc(1U, MLKEM768_DK_BYTES);
+        assert(mw_tmp && valid_ek && valid_dk);
+        assert(mlkem768_keygen(mw_tmp, ssh_crypto_random, valid_ek, valid_dk));
+        free(valid_dk);
+        free(mw_tmp);
+
+        for (uint32_t pc = 0U; pc < 7U; pc++) {
+            g_ssh_fz_iter = pc;
+            alarm(15);
+            int fds[2];
+            assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+            srv_run_t sr = { .fd = fds[0], .cfg = &cfg, .work = work };
+            pthread_t th;
+            assert(pthread_create(&th, NULL, srv_run_fn, &sr) == 0);
+
+            fuzz_cli_t cli;
+            memset(&cli, 0, sizeof(cli));
+            cli.fd = fds[1];
+            const char *b = "SSH-2.0-PQAdv\r\n";
+            assert(cli_send_raw(fds[1], (const uint8_t *)b, strlen(b)));
+            uint8_t ch = 0U;
+            while (cli_recv_exact(fds[1], &ch, 1U) && ch != '\n') {}
+
+            uint8_t ic[384], is[512]; size_t io = 0U, isl = 0U;
+            ic[io++] = 20U;
+            for (int i = 0; i < 16; i++) ic[io++] = rng_u8();
+            io += put_cstr(ic + io, "mlkem768x25519-sha256");
+            io += put_cstr(ic + io, "ecdsa-sha2-nistp256");
+            io += put_cstr(ic + io, "aes128-ctr");
+            io += put_cstr(ic + io, "aes128-ctr");
+            io += put_cstr(ic + io, "hmac-sha2-256");
+            io += put_cstr(ic + io, "hmac-sha2-256");
+            io += put_cstr(ic + io, "none");
+            io += put_cstr(ic + io, "none");
+            io += put_cstr(ic + io, "");
+            io += put_cstr(ic + io, "");
+            ic[io++] = 0U; put_u32(ic + io, 0U); io += 4U;
+            assert(cli_send_pkt(&cli, ic, io) && cli_recv_pkt(&cli, is, sizeof(is), &isl));
+
+            uint8_t ki[5U + SSH_PQ_C_INIT_LEN + 4U];
+            memset(ki, 0, sizeof(ki));
+            ki[0] = 30U;
+            size_t bad_len = SSH_PQ_C_INIT_LEN;
+            if (pc == 0U) bad_len = 0U;
+            else if (pc == 1U) bad_len = 32U;
+            else if (pc == 2U) bad_len = SSH_PQ_C_INIT_LEN - 1U;
+            else if (pc == 3U) bad_len = SSH_PQ_C_INIT_LEN + 1U;
+            else {
+                memcpy(ki + 5U, valid_ek, MLKEM768_EK_BYTES);
+                if (pc == 4U) {
+                    /* Non-canonical coeff 0 = 3329 */
+                    ki[5] = (uint8_t)(3329U & 0xFFU);
+                    ki[6] = (uint8_t)((ki[6] & 0xF0U) | ((3329U >> 8) & 0x0FU));
+                    ki[5U + MLKEM768_EK_BYTES] = 0x09U; /* valid X25519 */
+                } else if (pc == 5U) {
+                    /* Non-canonical coeff 767 = 4095 */
+                    ki[5U + 1150U] |= 0xF0U;
+                    ki[5U + 1151U]  = 0xFFU;
+                    ki[5U + MLKEM768_EK_BYTES] = 0x09U;
+                } else {
+                    /* Valid ML-KEM ek + all-zero low-order X25519 public key */
+                    memset(ki + 5U + MLKEM768_EK_BYTES, 0x00, 32U);
+                }
+            }
+            put_u32(ki + 1U, (uint32_t)bad_len);
+            assert(cli_send_pkt(&cli, ki, 5U + bad_len));
+            shutdown(fds[1], SHUT_WR);
+            pthread_join(th, NULL);
+            alarm(0);
+            close(fds[1]);
+            close(fds[0]);
+            if (pc == 6U) {
+                assert(sr.res == SSH_SRV_ERR_CRYPTO);
+            } else {
+                assert(sr.res == SSH_SRV_ERR_PROTO);
+            }
+            assert_work_zeroized(work);
+        }
+        free(valid_ek);
+
+        /* 2. first_kex_packet_follows=1 mismatch (client prefers curve25519, server prefers mlkem768)
+         *    -> server drops bogus guessed packet and COMPLETES valid curve25519 KEX + auth + channel! */
+        {
+            g_ssh_fz_iter = 7U;
+            alarm(15);
+            int fds[2];
+            assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+            srv_run_t sr = { .fd = fds[0], .cfg = &cfg, .work = work };
+            pthread_t th;
+            assert(pthread_create(&th, NULL, srv_run_fn, &sr) == 0);
+
+            fuzz_cli_t cli;
+            memset(&cli, 0, sizeof(cli));
+            cli.fd = fds[1];
+            const char *vc = "SSH-2.0-GuessRecover";
+            char bline[64];
+            int bl = snprintf(bline, sizeof(bline), "%s\r\n", vc);
+            assert(cli_send_raw(fds[1], (const uint8_t *)bline, (size_t)bl));
+            char vs[256]; size_t vs_len = 0U;
+            while (vs_len + 1U < sizeof(vs)) {
+                uint8_t ch = 0U;
+                assert(cli_recv_exact(fds[1], &ch, 1U));
+                if (ch == '\n') break;
+                if (ch != '\r') vs[vs_len++] = (char)ch;
+            }
+            vs[vs_len] = '\0';
+
+            uint8_t i_c[512], i_s[512]; size_t ic_len = 0U, is_len = 0U;
+            i_c[ic_len++] = 20U;
+            for (int i = 0; i < 16; i++) i_c[ic_len++] = rng_u8();
+            ic_len += put_cstr(i_c + ic_len, "curve25519-sha256,mlkem768x25519-sha256");
+            ic_len += put_cstr(i_c + ic_len, "ecdsa-sha2-nistp256");
+            ic_len += put_cstr(i_c + ic_len, "aes128-ctr");
+            ic_len += put_cstr(i_c + ic_len, "aes128-ctr");
+            ic_len += put_cstr(i_c + ic_len, "hmac-sha2-256");
+            ic_len += put_cstr(i_c + ic_len, "hmac-sha2-256");
+            ic_len += put_cstr(i_c + ic_len, "none");
+            ic_len += put_cstr(i_c + ic_len, "none");
+            ic_len += put_cstr(i_c + ic_len, "");
+            ic_len += put_cstr(i_c + ic_len, "");
+            i_c[ic_len++] = 1U; /* first_kex_packet_follows = 1 -> MISMATCH with server's first (mlkem768)! */
+            put_u32(i_c + ic_len, 0U); ic_len += 4U;
+            assert(cli_send_pkt(&cli, i_c, ic_len) && cli_recv_pkt(&cli, i_s, sizeof(i_s), &is_len));
+
+            /* Bogus guessed KEX packet (MUST be dropped by server!) */
+            uint8_t bogus[16] = { 30U, 0, 0, 0, 4, 0xDE, 0xAD, 0xBE, 0xEF };
+            assert(cli_send_pkt(&cli, bogus, 9U));
+
+            /* Real valid curve25519 KEX_ECDH_INIT -> MUST complete KEX + NEWKEYS + auth cleanly! */
+            uint8_t priv[32], q_c[32];
+            assert(ssh_crypto_x25519_gen_keypair(priv, q_c));
+            uint8_t ki[64]; ki[0] = 30U;
+            size_t kil = 1U + put_str(ki + 1U, q_c, 32U);
+            assert(cli_send_pkt(&cli, ki, kil));
+
+            uint8_t kr[1024]; size_t krl = 0U;
+            assert(cli_recv_pkt(&cli, kr, sizeof(kr), &krl) && kr[0] == 31U);
+            size_t off = 1U;
+            uint32_t ks_len = get_u32(kr + off); off += 4U;
+            const uint8_t *k_s = kr + off; off += ks_len;
+            uint32_t qs_len = get_u32(kr + off); off += 4U;
+            assert(qs_len == 32U);
+            const uint8_t *q_s = kr + off;
+
+            uint8_t shared[32], k_mpint[40], h_in[2048], H[32];
+            assert(ssh_crypto_x25519_shared(priv, q_s, shared));
+            size_t k_len = encode_mpint(shared, 32U, k_mpint);
+            size_t ho = 0U;
+            ho += put_cstr(h_in + ho, vc);
+            ho += put_str(h_in + ho, (const uint8_t *)vs, vs_len);
+            ho += put_str(h_in + ho, i_c, ic_len);
+            ho += put_str(h_in + ho, i_s, is_len);
+            ho += put_str(h_in + ho, k_s, ks_len);
+            ho += put_str(h_in + ho, q_c, 32U);
+            ho += put_str(h_in + ho, q_s, 32U);
+            memcpy(h_in + ho, k_mpint, k_len); ho += k_len;
+            ssh_chunk_t hch = { h_in, ho };
+            assert(ssh_crypto_sha256_chunks(&hch, 1U, H));
+            memcpy(cli.session_id, H, 32U);
+
+            uint8_t nk = 21U, snk[16]; size_t snkl = 0U;
+            assert(cli_send_pkt(&cli, &nk, 1U) && cli_recv_pkt(&cli, snk, sizeof(snk), &snkl) && snk[0] == 21U);
+
+            uint8_t iv_c2s[32], iv_s2c[32], enc_c2s[32], enc_s2c[32];
+            derive_key(k_mpint, k_len, H, 'A', cli.session_id, iv_c2s);
+            derive_key(k_mpint, k_len, H, 'B', cli.session_id, iv_s2c);
+            derive_key(k_mpint, k_len, H, 'C', cli.session_id, enc_c2s);
+            derive_key(k_mpint, k_len, H, 'D', cli.session_id, enc_s2c);
+            derive_key(k_mpint, k_len, H, 'E', cli.session_id, cli.mac_tx);
+            derive_key(k_mpint, k_len, H, 'F', cli.session_id, cli.mac_rx);
+            ssh_aes_ctr_init(&cli.aes_tx, enc_c2s, iv_c2s);
+            ssh_aes_ctr_init(&cli.aes_rx, enc_s2c, iv_s2c);
+            cli.enc = true;
+
+            /* Authenticate via password & cleanly disconnect -> proves full KEX recovery! */
+            uint8_t sreq[64]; sreq[0] = 5U;
+            size_t sl = 1U + put_cstr(sreq + 1U, "ssh-userauth");
+            uint8_t rep[64]; size_t rl = 0U;
+            assert(cli_send_pkt(&cli, sreq, sl) && cli_recv_pkt(&cli, rep, sizeof(rep), &rl) && rep[0] == 6U);
+            uint8_t areq[128]; size_t ao = 0U;
+            areq[ao++] = 50U;
+            ao += put_cstr(areq + ao, "magenta");
+            ao += put_cstr(areq + ao, "ssh-connection");
+            ao += put_cstr(areq + ao, "password");
+            areq[ao++] = 0U;
+            ao += put_cstr(areq + ao, "fuzz_pass_123");
+            assert(cli_send_pkt(&cli, areq, ao) && cli_recv_pkt(&cli, rep, sizeof(rep), &rl) && rep[0] == 52U);
+
+            uint8_t disc[32]; size_t dl = 0U;
+            disc[dl++] = 1U; put_u32(disc + dl, 11U); dl += 4U;
+            dl += put_cstr(disc + dl, "recovered"); dl += put_cstr(disc + dl, "");
+            assert(cli_send_pkt(&cli, disc, dl));
+            shutdown(fds[1], SHUT_WR);
+            pthread_join(th, NULL);
+            alarm(0);
+            close(fds[1]);
+            close(fds[0]);
+            assert(sr.res == SSH_SRV_OK);
+            assert_work_zeroized(work);
+        }
+
+        /* 3. Post-NEWKEYS valid + encrypted mutation suite on PQ-negotiated sessions */
+        for (uint32_t pm = 0U; pm < 4U; pm++) {
+            g_ssh_fz_iter = 8U + pm;
+            alarm(15);
+            int fds[2];
+            assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+            srv_run_t sr = { .fd = fds[0], .cfg = &cfg, .work = work };
+            pthread_t th;
+            assert(pthread_create(&th, NULL, srv_run_fn, &sr) == 0);
+
+            fuzz_cli_t cli;
+            memset(&cli, 0, sizeof(cli));
+            cli.fd = fds[1];
+            assert(cli_handshake_pq(&cli, &cli_kp, true));
+
+            if (pm == 0U) {
+                /* Clean PQ session open + exec + CHANNEL_CLOSE */
+                uint8_t pl[64], rep[64]; size_t o = 0U, rl = 0U;
+                pl[o++] = 90U; o += put_cstr(pl + o, "session");
+                put_u32(pl + o, 0U); o += 4U; put_u32(pl + o, 4096U); o += 4U; put_u32(pl + o, 1024U); o += 4U;
+                assert(cli_send_pkt(&cli, pl, o) && cli_recv_pkt(&cli, rep, sizeof(rep), &rl) && rep[0] == 91U);
+                uint8_t cl[5] = { 97U, 0, 0, 0, 0 };
+                assert(cli_send_pkt(&cli, cl, 5U) && cli_recv_pkt(&cli, rep, sizeof(rep), &rl) && rep[0] == 97U);
+            } else if (pm == 1U) {
+                /* Bad MAC over PQ-derived keys */
+                uint8_t pl[8] = { 80U, 0, 0, 0, 1, 'x', 0, 0 };
+                assert(cli_send_mutated_enc_pkt(&cli, 0U, -1, pl, 6U, 0U, -1, 0, 0U, 0U));
+            } else if (pm == 2U) {
+                /* Invalid pad_len over PQ-derived keys */
+                uint8_t pl[12] = { 80U, 0, 0, 0, 1, 'y', 0, 0, 0 };
+                assert(cli_send_mutated_enc_pkt(&cli, 12U, 2, pl, 9U, 0U, -1, -1, 0U, 0U));
+            } else {
+                /* Oversize pkt_len bit-flip over PQ-derived keys */
+                uint8_t pl[8] = { 80U, 0, 0, 0, 1, 'z', 0, 0 };
+                assert(cli_send_mutated_enc_pkt(&cli, 0U, -1, pl, 6U, 0x00100000U, -1, -1, 0U, 0U));
+            }
+
+            shutdown(fds[1], SHUT_WR);
+            pthread_join(th, NULL);
+            alarm(0);
+            close(fds[1]);
+            close(fds[0]);
+            if (pm == 0U)      assert(sr.res == SSH_SRV_OK);
+            else if (pm == 1U) assert(sr.res == SSH_SRV_ERR_CRYPTO);
+            else               assert(sr.res == SSH_SRV_ERR_PROTO);
+            assert_work_zeroized(work);
+        }
+    }
+
     /* ---------- LEVEL 2E: RFC 4253/4254 State-Machine Edge Cases & Rapid Reconnect ---------- */
     g_ssh_fz_stage = "L2E_rfc_edges";
     /* 1. Pre-KEX protocol edges: >8 preamble lines, SSH-1.99 reject, Expected KEXINIT,
@@ -1900,12 +2412,13 @@ int main(void) {
     ssh_crypto_get_heap_stats(&heap_peak, &heap_cur);
 
     printf("[FUZZ] Server-Measured Coverage:\n"
-           "       banner=%u kexinit=%u kex_ecdh=%u svc=%u auth=%u\n"
+           "       banner=%u kexinit=%u kex_ecdh=%u (pq=%u classic=%u) svc=%u auth=%u\n"
            "       ch_open=%u ch_req=%u ch_data=%u win_adj=%u\n"
            "       global_req=%u rekey=%u win_exceeded=%u\n"
            "       preauth_bad_svc=%u preauth_rekey=%u preauth_bad_auth=%u\n"
            "       enc_bad_pktlen=%u enc_bad_mac=%u enc_bad_pad=%u enc_timeout=%u\n",
-           scov.banner_rx, scov.kexinit_rx, scov.kex_ecdh_rx, scov.service_req_rx, scov.userauth_rx,
+           scov.banner_rx, scov.kexinit_rx, scov.kex_ecdh_rx, scov.kex_pq_rx, scov.kex_classic_rx,
+           scov.service_req_rx, scov.userauth_rx,
            scov.channel_open_rx, scov.channel_req_rx, scov.channel_data_rx, scov.window_adjust_rx,
            scov.global_req_rx, scov.rekey_rx, scov.window_exceeded_rx,
            scov.preauth_bad_svc_rx, scov.preauth_rekey_rx, scov.preauth_bad_userauth_rx,
@@ -1916,6 +2429,8 @@ int main(void) {
     assert(scov.banner_rx              >= 50U);
     assert(scov.kexinit_rx             >= 50U);
     assert(scov.kex_ecdh_rx            >= 50U);
+    assert(scov.kex_pq_rx              >= 11U);
+    assert(scov.kex_classic_rx         >= 50U);
     assert(scov.service_req_rx         >= 50U);
     assert(scov.userauth_rx            >= 50U);
     assert(scov.channel_open_rx        >= 50U);
@@ -1940,6 +2455,6 @@ int main(void) {
     ssh_crypto_zeroize(&host_kp, sizeof(host_kp));
     ssh_crypto_zeroize(&cli_kp, sizeof(cli_kp));
 
-    printf("ALL DEEP ADVERSARIAL SSHv2 FUZZER TESTS PASSED (881 iterations, 19/19 server states covered, 0 crashes, 0 leaks)!\n");
+    printf("ALL DEEP ADVERSARIAL SSHv2 FUZZER TESTS PASSED (896 iterations, 21/21 server states covered, 0 crashes, 0 leaks)!\n");
     return 0;
 }

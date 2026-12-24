@@ -10,7 +10,7 @@ Nei Capitoli 2 e 3 abbiamo costruito il nucleo di **MagentaRTOS**: uno scheduler
 
 In questo capitolo portiamo il sistema sul banco di prova più severo per un RTOS embedded: **il networking reale sul Raspberry Pi Pico 2 W/WH (RP2350 + radio Infineon CYW43439)** e un **server SSHv2 nativo (`magenta_sshd`)** compatibile out-of-the-box con `OpenSSH 10+`, collegato alla **Magenta Shell in 100% Unprivileged User Mode**.
 
-Tutte le decisioni architetturali sono formalizzate in [ADR-0004](adr/ADR-0004-networking-lwip-cyw43-and-sshv2.md). L'architettura complessiva della build `TEST=L3` è riassunta nel diagramma seguente:
+Tutte le decisioni architetturali sono formalizzate in [ADR-0004](adr/ADR-0004-networking-lwip-cyw43-and-sshv2.md) (rete, `lwIP` e base `magenta_sshd`) e in [ADR-0006](adr/ADR-0006-post-quantum-sshv2-mlkem768x25519.md) (estensione Post-Quantum `mlkem768x25519-sha256`). L'architettura complessiva della build `TEST=L3` è riassunta nel diagramma seguente:
 
 ```mermaid
 flowchart TD
@@ -207,7 +207,7 @@ Output reale catturato su `/dev/ttyACM0` durante il boot di `TEST=L3` sul Pico 2
 [SSH] Crypto HW self-test (SHA-256 0x400F8000 + X25519 + P-256): PASS
 [SSH] WARNING: using EPHEMERAL host key (run gen_ssh_secrets.py for persistent key)
 [NET] Initializing CYW43439 + lwIP (NO_SYS=0, IO_IRQ_BANK0=0xA0)...
-[NET] CYW43439 ready | MAC=88:A2:9E:12:40:9D | FromISR ok=2 err=0
+[NET] CYW43439 ready | MAC=<MAC_CYW43> | FromISR ok=2 err=0
 [NET] Wi-Fi credentials unconfigured (create Magenta/config/wifi_secrets.h)
 [SSH] Loopback 127.0.0.1:22 self-test: PASS (exec=OK revoked_deny=OK 1275ms)
 [SSH] Listening on 0.0.0.0:22 (user=magenta, auth=publickey)
@@ -226,13 +226,67 @@ Misure di stack High-Water Mark (HWM) rilevate tramite `ps` sul silicio **durant
 
 ### 5.6.3 Perimetro verificato
 
-- **Verificato live sul silicio RP2350 (incluso Wi-Fi over-the-air)**: inizializzazione fisica CYW43439 (MAC `88:A2:9E:12:40:9D`, LED `WL_GPIO_0`), associazione WPA2-AES su rete domestica 2.4 GHz + DHCP IPv4, interrupt `IO_IRQ_BANK0@0xA0` + `OS_EventSetFromISR` (`ok=92 err=0` durante sessione SSH attiva), acceleratore SHA-256 `0x400F8000` + `pico_rand`, self-test loopback `127.0.0.1:22` + revoca chiave effimera (`1275 ms`), login interattivo reale con **`OpenSSH_10.2p1`** (`curve25519-sha256` + `ecdsa-sha2-nistp256` persistente con verifica fingerprint `SHA256:...` + `aes128-ctr` + `hmac-sha2-256`) direttamente dentro `Task_SshShell` in **User Mode (`UAS`)** con `tx_drop=0`, `drift=0 ms` e `0 fault`, e zero regressioni live su `L1` e `L2`.
+- **Verificato live sul silicio RP2350 (incluso Wi-Fi over-the-air)**: inizializzazione fisica CYW43439 (MAC hardware reale, LED `WL_GPIO_0`), associazione WPA2-AES su rete domestica 2.4 GHz + DHCP IPv4, interrupt `IO_IRQ_BANK0@0xA0` + `OS_EventSetFromISR` (`ok=92 err=0` durante sessione SSH attiva), acceleratore SHA-256 `0x400F8000` + `pico_rand`, self-test loopback `127.0.0.1:22` + revoca chiave effimera (`1275 ms`), login interattivo reale con **`OpenSSH_10.2p1`** (`curve25519-sha256` + `ecdsa-sha2-nistp256` persistente con verifica fingerprint `SHA256:...` + `aes128-ctr` + `hmac-sha2-256`) direttamente dentro `Task_SshShell` in **User Mode (`UAS`)** con `tx_drop=0`, `drift=0 ms` e `0 fault`, e zero regressioni live su `L1` e `L2`.
 - **Verificato su host con vero `OpenSSH_10.2p1` (ASan+UBSan)**: `exec` con `SendEnv=LANG`, persistenza host key dopo riavvio, stdin da pipe, streaming lossless `21.6 KB` (`360/360` righe), backpressure `64 B` e rigetto su manipolazione 1-bit di MAC e ciphertext.
-- **Scenari di stress opzionali futuri**: test prolungati di caduta/riconnessione AP over-the-air e fuzzing strutturato del parser pacchetti prima dell'isolamento dei driver in Fase 4.
+- **Hardening successivo (Fase 4 + §5.7)**: il fuzzing strutturato pre/post-`NEWKEYS` (`896` iterazioni / `21` stati) e lo scambio chiavi Post-Quantum `mlkem768x25519-sha256` sono documentati nel [Capitolo 4](04_isolamento_mpu_capability_e_fault_recovery.md) e nella sezione §5.7 seguente; restano come test opzionali futuri i soak test prolungati di caduta/riconnessione AP over-the-air.
 
 ---
 
-## 5.7 Guida Rapida: Collegarsi via SSH al proprio Pico 2 W/WH
+## 5.7 Scambio Chiavi Post-Quantum Ibrido (`mlkem768x25519-sha256`)
+
+Con `OpenSSH 10+`, una sessione negoziata solo con `curve25519-sha256` genera un avviso esplicito contro attacchi *harvest-now, decrypt-later*: un avversario che registri oggi il traffico cifrato potrebbe un domani usare l'algoritmo di Shor su un computer quantistico per rompere il logaritmo discreto su Curve25519 e decifrare retroattivamente la sessione. Per chiudere questa finestra di rischio senza rinunciare alla sicurezza classica consolidata, MagentaRTOS implementa lo scambio chiavi ibrido **`mlkem768x25519-sha256`** (`draft-ietf-sshm-mlkem-hybrid-kex`, formalizzato in [ADR-0006](adr/ADR-0006-post-quantum-sshv2-mlkem768x25519.md)).
+
+### 5.7.1 Fondamenti Teorici: Module-LWE, NTT su $\mathbb{Z}_{3329}$ e Trasformazione Fujisaki-Okamoto
+
+L'algoritmo **ML-KEM-768** (definito in **NIST FIPS 203**, parametri $n = 256$, $q = 3329$, $k = 3$, $\eta_1 = \eta_2 = 2$, $d_u = 10$, $d_v = 4$) basa la propria sicurezza sulla difficoltà computazionale del problema **Module Learning With Errors (Module-LWE)** sull'anello polinomiale:
+
+$$R_q = \mathbb{Z}_{3329}[X] / (X^{256} + 1)$$
+
+1. **Generazione chiavi (`K-PKE.KeyGen`)**: da un seme $d \in \{0,1\}^{256}$ si derivano $(\rho, \sigma) = G(d \mathbin{\|} 0\text{x}03)$ (`SHA3-512` con domain separation $k = 3$). Si campiona una matrice pubblica $\hat{A} \in R_q^{3 \times 3}$ tramite `SHAKE128` (`SampleNTT`), un vettore segreto $s$ e un vettore di errore $e$ dalla distribuzione binomiale centrata $\text{CBD}_2$ (`SHAKE256`), e si calcola la chiave pubblica $\hat{t} = \hat{A}\hat{s} + \hat{e}$. Senza conoscere $s$, distinguere $(\hat{A}, \hat{t})$ da coppie uniformi richiede risolvere Module-LWE.
+2. **Accelerazione algebrica tramite NTT**: moltiplicare due polinomi di grado $255$ nel modo scolastico costerebbe $O(n^2) = 65\,536$ prodotti. Poiché $q - 1 = 3328 = 256 \times 13$, esiste una radice $256$-esima primitiva dell'unità $\zeta = 17 \pmod{3329}$: la **Number Theoretic Transform (NTT)** trasforma l'anello $R_q$ in $128$ fattori quadratici indipendenti $\mathbb{Z}_q[X]/(X^2 - \zeta^{2\text{br}_7(i)+1})$ in $O(n \log n)$ operazioni, riducendo il prodotto polinomiale a `128` prodotti base da 2 coefficienti (`poly_basemul_montgomery`). Tutte le riduzioni modulari usano aritmetica di **Montgomery** ($q^{-1} \equiv -3327 \pmod{2^{16}}$) e **Barrett** ($v = 20159$) senza alcuna istruzione di divisione hardware.
+3. **Sicurezza IND-CCA2 (Fujisaki-Okamoto con *Implicit Rejection*)**: il cifrario di base `K-PKE` è solo IND-CPA (vulnerabile a ciphertext scelti). ML-KEM applica una variante della trasformazione di **Fujisaki-Okamoto** (FIPS 203 Algorithm 18): durante `Decaps`, dopo aver recuperato il messaggio candidato $m'$, il destinatario **ri-cifra deterministicamente** $m'$ con $ek$ ottenendo $ct'$; quindi confronta $ct$ e $ct'$ in tempo costante (`mlkem_ct_neq_mask`, maschera intera `0x00`/`0xFF` senza `bool`, protetta da value barrier). Se $ct = ct'$ restituisce la chiave condivisa valida $K'$, altrimenti seleziona in modo branchless (`mlkem_cmov_ct`) la chiave di rifiuto deterministica $\bar{K} = J(z \mathbin{\|} ct)$ (`SHAKE256`; nei campi di `mlkem768_work_t` i due buffer corrispondono rispettivamente a `k_bar` e `k_rej`), negando a un avversario qualsiasi oracolo di decrittazione.
+
+### 5.7.2 Schema Ibrido `mlkem768x25519-sha256` e Implementazione Zero-Malloc su RP2350
+
+In [`Magenta/net/ssh/mlkem768.c`](../../Magenta/net/ssh/mlkem768.c) e [`Magenta/net/ssh/ssh_server.c`](../../Magenta/net/ssh/ssh_server.c):
+
+- **Negoziazione simmetrica RFC 4253 §7.1**: il server pubblicizza `"mlkem768x25519-sha256,curve25519-sha256"`. La funzione pura `select_kex_alg(client_list, server_list, &alg)` itera sempre la lista del client in ordine di preferenza cercando nella lista del server, garantendo coerenza su entrambi i lati e fallback automatico per client classici.
+- **Formato filo (`SSH_MSG_KEX_HYBRID_INIT = 30` / `REPLY = 31`)**:
+  - Il client invia `C_INIT` da **`1216 B`** = `ek (1184 B)` $\mathbin{\|}$ `Q_C X25519 (32 B)`.
+  - Il server valida `ek` secondo **FIPS 203 §7.2** (`mlkem768_ek_is_valid`: tutti i 768 coefficienti a 12 bit strettamente `< 3329`), esegue `ML-KEM-768.Encaps` + `X25519`, e risponde con `S_REPLY` da **`1120 B`** = `ct (1088 B)` $\mathbin{\|}$ `Q_S X25519 (32 B)`.
+  - Il segreto condiviso combinato è $K_{\text{comb}} = \text{SHA-256}(K_{\text{PQ}} \mathbin{\|} K_{\text{CL}})$ (`32 B`), codificato come **SSH `string`** (`00 00 00 20 || K_comb[32]`, **non `mpint`**) sia nell'exchange hash $H$ sia nella derivazione delle 6 chiavi `'A'..'F'`.
+- **Ottimizzazione SRAM & zero `malloc`**: generando la matrice $\hat{A}$ un polinomio alla volta in streaming da `SHAKE128` (`512 B` invece di `4608 B`) e sovrapponendo `mlkem_dk[2400]` (solo client) a `reply_buf[1536]` (solo server) dentro `ssh_session_work_t`, il workspace `mlkem768_work_t` occupa `7280 B` (`_Static_assert <= 7424 B`), `ssh_session_work_t` occupa `26,816 B` (`_Static_assert <= 27,648 B`) e il KAT ML-KEM-768 al boot (`ssh_crypto_selftest_with_scratch`) riusa i buffer di `g_srv_work.kex` a **0 B di BSS permanente extra**. Nessun buffer segreto con nome (`m`, `k_bar`, `k_rej`, `kr`, `coins`, `s_priv`, `k_pq`, `k_cl`, `k_comb`) è allocato sullo stack; `work->kex` viene azzerato subito dopo `NEWKEYS` e l'intera `work` a ogni uscita.
+- **Confini di sicurezza documentati** ([ADR-0006](adr/ADR-0006-post-quantum-sshv2-mlkem768x25519.md)):
+  - L'algoritmo ML-KEM-768 è implementato secondo FIPS 203 e verificato con KAT cross-verificati contro OpenSSL 3.5.5 (non è un modulo certificato ACVP); su RP2350 il seeding del `CTR_DRBG` tramite `pico_rand` (`rng_128_t` + TRNG/ROSC grezzo) resta al di sotto del requisito formale di 192 bit di FIPS 203 §3.3.
+  - L'autenticazione resta classica (`ecdsa-sha2-nistp256`): la protezione PQ riguarda la confidenzialità della sessione. Il rekey post-auth resta non supportato.
+
+### 5.7.3 Verifica Sperimentale Post-Quantum (Host 10 Stadi & Silicio RP2350)
+
+La suite [`Magenta/scripts/run_host_tests.sh`](../../Magenta/scripts/run_host_tests.sh) ora esegue **10 stadi** completi sotto ASan+UBSan:
+- **`[6/10] test_mlkem768_host`**: KAT FIPS 202 (inclusi `SHAKE128`/`SHAKE256` multi-blocco `400 B`), verifica esaustiva di `Compress_d`/`Decompress_d` su tutti i `3329` residui ($d \in \{1, 4, 10\}$), `3/3` vettori KAT deterministici ML-KEM-768 cross-verificati con OpenSSL 3.5.5 (`KeyGen`, `Encaps`, `Decaps`, implicit rejection), rigetto §7.2 su tutti e `768` i coefficienti di `ek`, rigetto §7.3 su `dk`, e `20` roundtrip randomizzati.
+- **`[7/10] test_ssh_host`**: **9 scenari E2E** contro `OpenSSH_10.2p1 -F /dev/null`, tra cui negoziazione default `mlkem768x25519-sha256` con **zero warning post-quantum**, telemetria `KEX` in `exec net`, esplicito `-o KexAlgorithms=mlkem768x25519-sha256`, fallback `-o KexAlgorithms=curve25519-sha256`, e **controllo positivo** (`disable_pq_kex = true`, solo host) che conferma l'emissione del warning `"not using a post-quantum"` con l'identico comando client default quando il server non offre PQ.
+- **`[8/10] test_ssh_fuzz_host`**: **896 iterazioni** su **21 stati server** (`pq=11`, `classic=754`), inclusi casi adversarial PQ (`C_INIT` troncato/oversize, `ek` con `coeff >= 3329`, X25519 all-zero, recupero completo dopo mismatch `first_kex_packet_follows = 1`, mutazioni cifrate post-`NEWKEYS` su chiavi PQ) e verifica osservabile del backoff auth `sleep_ms` (`2000, 4000, 5000, 5000` + persistenza cross-connessione `consec_auth_fails` + reset su auth ok).
+- **`[9/10] Coverage Gate gcov` (7/7 PASS)**: `mlkem768.c` **`100.00%` linee / `97.30%` branch**, `ssh_server.c` **`91.27%` linee / `75.10%` branch**.
+- **`[10/10] Gate [ARM-CT-DISASM]`**: audit strutturale automatico su `mlkem768.o` compilato ARM Cortex-M33 `-O3` (`8,960 B` `.text`, `0` `sdiv`/`udiv`, `0` `it`/`cbz`/`cbnz`, `18/18` funzioni `MLKEM_NOINLINE` entro i limiti esatti di branch/forward-branch) + test negativo `[ARM-CT-NEG-TEST]` che inietta un early-exit in `mlkem_ct_neq_mask` e ne verifica il rifiuto.
+
+**Misure live sul Raspberry Pi Pico 2 W/WH (`TEST=L3` Post-Quantum)**:
+
+| Metrica | Pre-PQ (Fase 4) | Post-Quantum (`mlkem768x25519-sha256`) | Delta / Esito |
+|---|---:|---:|---|
+| `L1` / `L2` / `L4` (`text` / `bss`) | `75488/21136`, `68200/29928`, `89880/73196` | **Identici al byte** | **+0 B** |
+| `L3` Flash (`.text`) | `467 276 B` | `478 452 B` | `+11 176 B` (`8 960 B` `mlkem768.o`) |
+| `L3` SRAM statica (`.bss`) | `180 360 B` | `204 676 B` | `+24 316 B` (`~315 KB` liberi su 520 KB) |
+| `Task_NetSsh` stack HWM | `3128 / 8192 B` | **`2608 / 8192 B`** | **`-520 B`** (buffer KEX spostati in `work->kex`) |
+| `Task_SshSelfTest` stack HWM | `3328 / 6144 B` | **`3216 / 6144 B`** | **`-112 B`** |
+| Loopback Self-Test (Fase 1 `exec`) | `1275 ms` (classic, §5.6) | `1274 ms` (PQ; Fase 2 classic revocata non cronometrata) | `crypto_hw=PASS`, `loopback_ssh=PASS` |
+| OTA `OpenSSH_10.2p1` default (`-F /dev/null`) | Warning PQ su stderr | `kex: algorithm: mlkem768x25519-sha256`, **0 warning PQ** | `714–1736 ms` e2e Wi-Fi, `drift=0 ms`, `FromISR err=0` |
+| OTA fallback `-o KexAlgorithms=curve25519-sha256` | — | `kex: algorithm: curve25519-sha256` (`1027 ms` e2e) | `net`: `KEX : last=mlkem768x25519-sha256 (pq=3 classic=1)` |
+
+*(Nota metodologica: i `1274 ms` del self-test di boot misurano la sola Fase 1 del loopback — connessione TCP, KEX PQ, autenticazione ECDSA ed `exec "uptime"`, singolo campione rispetto ai `1275 ms` classici di §5.6; la Fase 2 classic revocata non è cronometrata — mentre i tempi OTA `714–1736 ms` sono misure end-to-end su rete Wi-Fi su singoli campioni, non un benchmark isolato del solo calcolo ML-KEM-768.)*
+
+---
+
+## 5.8 Guida Rapida: Collegarsi via SSH al proprio Pico 2 W/WH
 
 1. Generare (o riutilizzare) la propria chiave client ECDSA P-256 sul PC:
    ```bash

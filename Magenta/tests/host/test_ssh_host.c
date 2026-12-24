@@ -137,12 +137,19 @@ os_status_t OS_GetIpcInfo(uint32_t index, os_ipc_info_t *out_info) {
     return OS_ERR_NOT_FOUND;
 }
 
+static uint8_t  g_host_last_kex    = OS_SSH_KEX_NONE;
+static uint32_t g_host_kex_pq      = 0U;
+static uint32_t g_host_kex_classic = 0U;
+
 os_status_t OS_GetNetInfo(os_net_info_t *out_info) {
     if (!out_info) return OS_ERR_PARAM;
     memset(out_info, 0, sizeof(*out_info));
     out_info->state = OS_NET_UP;
     out_info->crypto_selftest_ok = 1U;
     out_info->loopback_selftest_ok = 1U;
+    out_info->ssh_last_kex    = g_host_last_kex;
+    out_info->ssh_kex_pq      = g_host_kex_pq;
+    out_info->ssh_kex_classic = g_host_kex_classic;
     strncpy(out_info->ssid, "HostTestNet", sizeof(out_info->ssid) - 1U);
     return OS_OK;
 }
@@ -287,6 +294,7 @@ typedef struct {
     bool     one_byte_reads;
     uint32_t auth_ok_cnt;
     uint32_t auth_fail_cnt;
+    uint8_t  last_kex;
     /* Fault injection for exact post-NEWKEYS MAC / ciphertext tampering tests */
     uint32_t write_call_idx;
     uint32_t corrupt_on_write;    /* 1-based write_all index to tamper (0 = disabled) */
@@ -346,6 +354,18 @@ static void sock_on_auth(void *vctx, bool ok) {
     posix_sock_ctx_t *c = (posix_sock_ctx_t *)vctx;
     if (ok) c->auth_ok_cnt++; else c->auth_fail_cnt++;
 }
+static void sock_on_kex(void *vctx, uint8_t kex_alg) {
+    posix_sock_ctx_t *c = (posix_sock_ctx_t *)vctx;
+    c->last_kex = kex_alg;
+    pthread_mutex_lock(&g_console_lock);
+    g_host_last_kex = kex_alg;
+    if (kex_alg == OS_SSH_KEX_PQ_MLKEM768_X25519) {
+        g_host_kex_pq++;
+    } else if (kex_alg == OS_SSH_KEX_CLASSIC_X25519) {
+        g_host_kex_classic++;
+    }
+    pthread_mutex_unlock(&g_console_lock);
+}
 
 static ssh_io_t make_server_io(posix_sock_ctx_t *ctx) {
     ssh_io_t io;
@@ -362,6 +382,7 @@ static ssh_io_t make_server_io(posix_sock_ctx_t *ctx) {
     io.tx_available  = ch1_tx_avail;
     io.is_done       = ch1_is_done;
     io.on_auth_event = sock_on_auth;
+    io.on_kex_event  = sock_on_kex;
     return io;
 }
 
@@ -393,6 +414,7 @@ typedef struct {
     ssh_server_result_t   result;
     uint32_t              auth_ok;
     uint32_t              auth_fail;
+    uint8_t               last_kex;
 } srv_thread_arg_t;
 
 static void *srv_thread_fn(void *varg) {
@@ -409,6 +431,7 @@ static void *srv_thread_fn(void *varg) {
     a->result = magenta_sshd_handle_connection(&io, &a->cfg, work);
     a->auth_ok = sctx.auth_ok_cnt;
     a->auth_fail = sctx.auth_fail_cnt;
+    a->last_kex = sctx.last_kex;
     free(work);
     close(cfd);
     return NULL;
@@ -846,8 +869,45 @@ static void test_real_shell_session_contract(void) {
         assert(small_ec == 0);
         assert(small_len == out_len);
         assert(memcmp(out_small, out, out_len) == 0);
+        assert(sarg.last_kex == OS_SSH_KEX_PQ_MLKEM768_X25519);
         printf("    Small-window (64 B) TX drain matched full `help` output (%zu B) byte-for-byte!\n",
                small_len);
+    }
+
+    /* 4f: Loopback client explicit classic curve25519-sha256 fallback + RFC 4253 §7.1 selection matrix */
+    {
+        uint8_t alg = 0xFFU;
+        const char *srv_both    = "mlkem768x25519-sha256,curve25519-sha256";
+        const char *srv_classic = "curve25519-sha256";
+        const char *srv_pq      = "mlkem768x25519-sha256";
+
+        /* Client preference order MUST always win (symmetric for server & client) */
+        assert(ssh_test_select_kex("mlkem768x25519-sha256", srv_both, &alg) && alg == OS_SSH_KEX_PQ_MLKEM768_X25519);
+        assert(ssh_test_select_kex("curve25519-sha256", srv_both, &alg) && alg == OS_SSH_KEX_CLASSIC_X25519);
+        assert(ssh_test_select_kex("mlkem768x25519-sha256,curve25519-sha256", srv_both, &alg) && alg == OS_SSH_KEX_PQ_MLKEM768_X25519);
+        assert(ssh_test_select_kex("curve25519-sha256,mlkem768x25519-sha256", srv_both, &alg) && alg == OS_SSH_KEX_CLASSIC_X25519);
+        assert(ssh_test_select_kex("mlkem768x25519-sha256,curve25519-sha256", srv_classic, &alg) && alg == OS_SSH_KEX_CLASSIC_X25519);
+        assert(ssh_test_select_kex("curve25519-sha256,mlkem768x25519-sha256", srv_pq, &alg) && alg == OS_SSH_KEX_PQ_MLKEM768_X25519);
+        assert(!ssh_test_select_kex("mlkem768x25519-sha256", srv_classic, &alg) && alg == OS_SSH_KEX_NONE);
+        assert(!ssh_test_select_kex("diffie-hellman-group14-sha256", srv_both, &alg) && alg == OS_SSH_KEX_NONE);
+        assert(!ssh_test_select_kex(NULL, srv_both, &alg));
+
+        /* Live classic loopback client exec against dual-KEX server */
+        char cl_out[256];
+        size_t cl_len = 0U;
+        int32_t cl_ec = -1;
+        assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
+        cfd = connect_loopback(port);
+        cctx.fd = cfd;
+        assert(ssh_loopback_client_exec_kex(&cio, host_kp.ssh_blob, host_kp.ssh_blob_len,
+                                            "magenta", &cli_kp, "uptime",
+                                            SSH_LOCAL_WINDOW_SIZE, false,
+                                            cl_out, sizeof(cl_out), &cl_len,
+                                            &cl_ec, cwork) == SSH_CLI_OK);
+        close(cfd);
+        pthread_join(st, NULL);
+        assert(cl_ec == 0 && strstr(cl_out, "Uptime:") != NULL);
+        assert(sarg.last_kex == OS_SSH_KEX_CLASSIC_X25519);
     }
 
     free(cwork);
@@ -936,10 +996,10 @@ static void test_real_openssh_e2e(void) {
     char out[2048];
     pthread_t st;
 
-    /* 5a: Connection #1 with StrictHostKeyChecking=yes + SendEnv=LANG + exec "uptime" */
+    /* 5a: Connection #1 (default OpenSSH, -F /dev/null) -> MUST negotiate PQ with ZERO PQ warning! */
     assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
     snprintf(cmd, sizeof(cmd),
-             "LANG=C.UTF-8 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "
+             "LANG=C.UTF-8 ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes "
              "-o UserKnownHostsFile='%s' -o GlobalKnownHostsFile=/dev/null "
              "-o IdentitiesOnly=yes -o SendEnv=LANG -i '%s' -p %u magenta@127.0.0.1 'uptime' 2>&1",
              kh_path, key_path, (unsigned)port);
@@ -949,27 +1009,32 @@ static void test_real_openssh_e2e(void) {
         fprintf(stderr, "OpenSSH #1 FAILED (rc=%d): %s\n", rc, out);
     }
     assert(rc == 0);
+    assert(sarg.last_kex == OS_SSH_KEX_PQ_MLKEM768_X25519);
     assert(strstr(out, "Uptime:") != NULL);
     assert(strstr(out, "magenta>") == NULL);
-    printf("    OpenSSH #1 (exec uptime + SendEnv=LANG): OK -> %s", out);
+    assert(strstr(out, "not using a post-quantum") == NULL);
+    printf("    OpenSSH #1 (default PQ mlkem768x25519-sha256, 0 PQ warning): OK -> %s", out);
 
-    /* 5b: Simulated server restart (reload same persistent hostkey) + Connection #2 */
+    /* 5b: Simulated server restart (reload same persistent hostkey) + Connection #2 (`exec net`) */
     ssh_p256_keypair_t host_kp_reloaded;
     assert(ssh_crypto_p256_load_hex(TEST_HOST_PRIV_HEX, &host_kp_reloaded));
     sarg.cfg.host_key = &host_kp_reloaded;
     assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
     snprintf(cmd, sizeof(cmd),
-             "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "
+             "ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes "
              "-o UserKnownHostsFile='%s' -o GlobalKnownHostsFile=/dev/null "
              "-o IdentitiesOnly=yes -i '%s' -p %u magenta@127.0.0.1 'net' 2>&1",
              kh_path, key_path, (unsigned)port);
     rc = run_cmd_capture(cmd, out, sizeof(out));
     pthread_join(st, NULL);
     assert(rc == 0);
+    assert(sarg.last_kex == OS_SSH_KEX_PQ_MLKEM768_X25519);
     assert(strstr(out, "HostTestNet") != NULL);
-    printf("    OpenSSH #2 (post-restart persistent hostkey + exec net): OK\n");
+    assert(strstr(out, "KEX      : last=mlkem768x25519-sha256") != NULL);
+    assert(strstr(out, "not using a post-quantum") == NULL);
+    printf("    OpenSSH #2 (post-restart persistent hostkey + exec net KEX telemetry): OK\n");
 
-    /* 5c: Interactive PTY (`ssh -tt`) sending `help\rexit\r` via openpty() */
+    /* 5c: Interactive PTY (`ssh -F /dev/null -tt`) sending `help\rexit\r` via openpty() */
     assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
     int master_fd = -1, slave_fd = -1;
     assert(openpty(&master_fd, &slave_fd, NULL, NULL, NULL) == 0);
@@ -985,7 +1050,7 @@ static void test_real_openssh_e2e(void) {
         char port_str[16], kh_opt[300];
         snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
         snprintf(kh_opt, sizeof(kh_opt), "UserKnownHostsFile=%s", kh_path);
-        execlp("ssh", "ssh", "-tt",
+        execlp("ssh", "ssh", "-F", "/dev/null", "-tt",
                "-o", "BatchMode=yes",
                "-o", "StrictHostKeyChecking=yes",
                "-o", kh_opt,
@@ -1027,14 +1092,16 @@ static void test_real_openssh_e2e(void) {
     close(master_fd);
     pthread_join(st, NULL);
     assert(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+    assert(sarg.last_kex == OS_SSH_KEX_PQ_MLKEM768_X25519);
     assert(strstr(pty_out, "MagentaRTOS Shell") != NULL);
     assert(strstr(pty_out, "magenta>") != NULL);
+    assert(strstr(pty_out, "not using a post-quantum") == NULL);
     printf("    OpenSSH #3 (interactive PTY -tt help + exit): OK (exit=0)\n");
 
     /* 5d: Unauthorized key -> OpenSSH MUST fail (exit != 0) */
     assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
     snprintf(cmd, sizeof(cmd),
-             "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "
+             "ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes "
              "-o UserKnownHostsFile='%s' -o GlobalKnownHostsFile=/dev/null "
              "-o IdentitiesOnly=yes -i '%s' -p %u magenta@127.0.0.1 'uptime' 2>&1",
              kh_path, bad_key_path, (unsigned)port);
@@ -1046,7 +1113,7 @@ static void test_real_openssh_e2e(void) {
     /* 5e: Piped stdin into shell (`echo uptime | ssh -T` AND unterminated `printf uptime | ssh -T`) */
     assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
     snprintf(cmd, sizeof(cmd),
-             "printf 'uptime\\n' | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "
+             "printf 'uptime\\n' | ssh -F /dev/null -T -o BatchMode=yes -o StrictHostKeyChecking=yes "
              "-o UserKnownHostsFile='%s' -o GlobalKnownHostsFile=/dev/null "
              "-o IdentitiesOnly=yes -i '%s' -p %u magenta@127.0.0.1 2>&1",
              kh_path, key_path, (unsigned)port);
@@ -1057,7 +1124,7 @@ static void test_real_openssh_e2e(void) {
 
     assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
     snprintf(cmd, sizeof(cmd),
-             "printf 'uptime' | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "
+             "printf 'uptime' | ssh -F /dev/null -T -o BatchMode=yes -o StrictHostKeyChecking=yes "
              "-o UserKnownHostsFile='%s' -o GlobalKnownHostsFile=/dev/null "
              "-o IdentitiesOnly=yes -i '%s' -p %u magenta@127.0.0.1 2>&1",
              kh_path, key_path, (unsigned)port);
@@ -1082,7 +1149,7 @@ static void test_real_openssh_e2e(void) {
 
         assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
         snprintf(cmd, sizeof(cmd),
-                 "ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes "
+                 "ssh -F /dev/null -T -o BatchMode=yes -o StrictHostKeyChecking=yes "
                  "-o UserKnownHostsFile='%s' -o GlobalKnownHostsFile=/dev/null "
                  "-o IdentitiesOnly=yes -i '%s' -p %u magenta@127.0.0.1 < '%s' 2>/dev/null",
                  kh_path, key_path, (unsigned)port, bulk_in_path);
@@ -1122,6 +1189,55 @@ static void test_real_openssh_e2e(void) {
         free(big_out);
         printf("    OpenSSH #6 (21.6 KB lossless shell input, 360/360 lines intact & ordered): OK\n");
     }
+
+    /* 5g: Explicit -o KexAlgorithms=mlkem768x25519-sha256 -> MUST succeed with ZERO PQ warning */
+    assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
+    snprintf(cmd, sizeof(cmd),
+             "ssh -F /dev/null -o KexAlgorithms=mlkem768x25519-sha256 -o BatchMode=yes "
+             "-o StrictHostKeyChecking=yes -o UserKnownHostsFile='%s' -o GlobalKnownHostsFile=/dev/null "
+             "-o IdentitiesOnly=yes -i '%s' -p %u magenta@127.0.0.1 'uptime' 2>&1",
+             kh_path, key_path, (unsigned)port);
+    rc = run_cmd_capture(cmd, out, sizeof(out));
+    pthread_join(st, NULL);
+    assert(rc == 0);
+    assert(sarg.last_kex == OS_SSH_KEX_PQ_MLKEM768_X25519);
+    assert(strstr(out, "Uptime:") != NULL);
+    assert(strstr(out, "not using a post-quantum") == NULL);
+    printf("    OpenSSH #7 (explicit mlkem768x25519-sha256, 0 PQ warning): OK\n");
+
+    /* 5h: Explicit classic fallback -o KexAlgorithms=curve25519-sha256 (-v verifies negotiated alg on client too) */
+    assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
+    snprintf(cmd, sizeof(cmd),
+             "ssh -F /dev/null -v -o KexAlgorithms=curve25519-sha256 -o BatchMode=yes "
+             "-o StrictHostKeyChecking=yes -o UserKnownHostsFile='%s' -o GlobalKnownHostsFile=/dev/null "
+             "-o IdentitiesOnly=yes -i '%s' -p %u magenta@127.0.0.1 'uptime' 2>&1",
+             kh_path, key_path, (unsigned)port);
+    char vout[8192];
+    rc = run_cmd_capture(cmd, vout, sizeof(vout));
+    pthread_join(st, NULL);
+    assert(rc == 0);
+    assert(sarg.last_kex == OS_SSH_KEX_CLASSIC_X25519);
+    assert(strstr(vout, "Uptime:") != NULL);
+    assert(strstr(vout, "kex: algorithm: curve25519-sha256") != NULL);
+    printf("    OpenSSH #8 (classic curve25519-sha256 fallback, verified on both sides): OK\n");
+
+    /* 5i: Positive control for OpenSSH PQ warning: IDENTICAL default ssh -F /dev/null command as #1,
+     *     against server with disable_pq_kex=true -> MUST emit OpenSSH's "not using a post-quantum" warning! */
+    sarg.cfg.disable_pq_kex = true;
+    assert(pthread_create(&st, NULL, srv_thread_fn, &sarg) == 0);
+    snprintf(cmd, sizeof(cmd),
+             "LANG=C.UTF-8 ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes "
+             "-o UserKnownHostsFile='%s' -o GlobalKnownHostsFile=/dev/null "
+             "-o IdentitiesOnly=yes -i '%s' -p %u magenta@127.0.0.1 'uptime' 2>&1",
+             kh_path, key_path, (unsigned)port);
+    rc = run_cmd_capture(cmd, out, sizeof(out));
+    pthread_join(st, NULL);
+    sarg.cfg.disable_pq_kex = false;
+    assert(rc == 0);
+    assert(sarg.last_kex == OS_SSH_KEX_CLASSIC_X25519);
+    assert(strstr(out, "Uptime:") != NULL);
+    assert(strstr(out, "not using a post-quantum") != NULL);
+    printf("    OpenSSH #9 (positive control: classic-only server emits OpenSSH PQ warning): OK\n");
 
     close(lfd);
     ssh_crypto_zeroize(&host_kp, sizeof(host_kp));

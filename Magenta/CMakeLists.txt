@@ -67,6 +67,7 @@ if("${TEST}" STREQUAL "L3")
         net/cyw43/async_context_magenta.c
         net/lwip/arch/sys_arch.c
         net/net_manager.c
+        net/ssh/mlkem768.c
         net/ssh/ssh_crypto.c
         net/ssh/ssh_server.c
     )
