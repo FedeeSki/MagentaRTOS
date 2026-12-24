@@ -163,7 +163,7 @@ Punti chiave dell'implementazione:
 
 ### 5.5.2 Console Multi-Canale e Isolamento User Mode
 
-In [`Magenta/rtos/src/os_syscall.c`](../../Magenta/rtos/src/os_syscall.c) e [`Magenta/rtos/src/os_shell.c`](../../Magenta/rtos/src/os_shell.c), ogni TCB dispone del campo `console_channel`:
+In [`Magenta/rtos/src/os_syscall.c`](../../Magenta/rtos/src/os_syscall.c) e [`Magenta/shell/`](../../Magenta/shell/), ogni TCB dispone del campo `console_channel`:
 - `OS_CONSOLE_CH_USB (0)`: `Task_Shell` su USB CDC, con budget di scrittura invariato (`10 × 1 ms`).
 - `OS_CONSOLE_CH_SSH (1)`: `Task_SshShell` (**Unprivileged User Mode, `CONTROL = 3`**), che esegue la medesima `OS_Shell_RunChannel()` ma dialoga con il kernel tramite `SYSCALL_CONSOLE_SESSION (34)` (`POLL` / `DONE`).
 
@@ -178,11 +178,11 @@ Il meccanismo di **generazione confermata (`acked_gen`)** elimina ogni race cond
 Tutte e tre le suite host e il gate `[NO-PRINTF-NET]` sono riproducibili con un singolo comando tramite [`Magenta/scripts/run_host_tests.sh`](../../Magenta/scripts/run_host_tests.sh) (`-Wall -Wextra -Werror -fsanitize=address,undefined`, zero leak, zero UB):
 - `test_kernel_host`: **6/6 PASS** (scheduler, MPU/syscall validator, console multi-canale).
 - `test_ipc_host -DMAGENTA_TEST_SYS_ARCH`: **10/10 PASS** (IPC Layer 2, port `lwIP sys_arch`, macchina a stati Wi-Fi con backoff `10/20/40 s` e settle `500 ms` dopo `LEAVE`).
-- `test_ssh_host` (collegata ai veri `ssh_crypto.c`, `ssh_server.c`, `os_shell.c`, `os_syscall.c` e Mbed TLS 3.6.6):
+- `test_ssh_host` (collegata ai veri `ssh_crypto.c`, `ssh_server.c`, `Magenta/shell/`, `os_syscall.c` e Mbed TLS 3.6.6):
   - **Crypto KAT + heap statico**: PASS — picco heap Mbed TLS **`3912 B / 32768 B`**, residuo **`0 B`**.
   - **Concorrenza 2-thread con shim single-SHA-256 + revoca chiave**: PASS (accettazione loopback, rigetto post-revoca, rigetto chiave loopback con `peer_is_loopback = false`).
   - **Protocol negative & integrità crittografica**: PASS — silent peer timeout, `SSH-1.99`, `pkt_len > 4096`, `pad < 4`, framing 1 byte per chiamata, rigetto `exec >= 64` char senza troncamento, **flip di 1 singolo bit sul MAC HMAC-SHA256 → `SSH_SRV_ERR_CRYPTO`**, **flip di 1 singolo bit sul ciphertext oltre il blocco 0 → `SSH_SRV_ERR_CRYPTO`**, persistenza `consec_auth_fails` tra connessioni e reset su login riuscito.
-  - **Contratto `os_shell.c` + backpressure**: PASS — propagazione exit code `1` e `127`, disconnect a metà riga senza byte residui, rigetto `DONE` su `acked_gen` obsoleta, **small-window `64 B` TX drain** con corrispondenza byte-per-byte su tutti i `579 B` di `help`.
+  - **Contratto della shell + backpressure**: PASS — propagazione exit code `1` e `127`, disconnect a metà riga senza byte residui, rigetto `DONE` su `acked_gen` obsoleta, **small-window `64 B` TX drain** con corrispondenza byte-per-byte su tutti i `579 B` di `help`.
   - **Interoperabilità reale contro `OpenSSH_10.2p1`**:
     1. `LANG=C.UTF-8 ssh -o StrictHostKeyChecking=yes -o SendEnv=LANG ... 'uptime'` → `rc=0`, output pulito senza banner né prompt.
     2. Riavvio server con stessa host key persistente + `StrictHostKeyChecking=yes` + `exec 'net'` → `rc=0`.
@@ -262,7 +262,7 @@ In [`Magenta/net/ssh/mlkem768.c`](../../Magenta/net/ssh/mlkem768.c) e [`Magenta/
 
 ### 5.7.3 Verifica Sperimentale Post-Quantum (Host 10 Stadi & Silicio RP2350)
 
-La suite [`Magenta/scripts/run_host_tests.sh`](../../Magenta/scripts/run_host_tests.sh) ora esegue **10 stadi** completi sotto ASan+UBSan:
+La suite [`Magenta/scripts/run_host_tests.sh`](../../Magenta/scripts/run_host_tests.sh) eseguiva al termine di questa fase **10 stadi** completi sotto ASan+UBSan (oggi sono 15, vedi il [Capitolo 6](06_filesystem_shell_nano_e_runtime_c.md)):
 - **`[6/10] test_mlkem768_host`**: KAT FIPS 202 (inclusi `SHAKE128`/`SHAKE256` multi-blocco `400 B`), verifica esaustiva di `Compress_d`/`Decompress_d` su tutti i `3329` residui ($d \in \{1, 4, 10\}$), `3/3` vettori KAT deterministici ML-KEM-768 cross-verificati con OpenSSL 3.5.5 (`KeyGen`, `Encaps`, `Decaps`, implicit rejection), rigetto §7.2 su tutti e `768` i coefficienti di `ek`, rigetto §7.3 su `dk`, e `20` roundtrip randomizzati.
 - **`[7/10] test_ssh_host`**: **9 scenari E2E** contro `OpenSSH_10.2p1 -F /dev/null`, tra cui negoziazione default `mlkem768x25519-sha256` con **zero warning post-quantum**, telemetria `KEX` in `exec net`, esplicito `-o KexAlgorithms=mlkem768x25519-sha256`, fallback `-o KexAlgorithms=curve25519-sha256`, e **controllo positivo** (`disable_pq_kex = true`, solo host) che conferma l'emissione del warning `"not using a post-quantum"` con l'identico comando client default quando il server non offre PQ.
 - **`[8/10] test_ssh_fuzz_host`**: **896 iterazioni** su **21 stati server** (`pq=11`, `classic=754`), inclusi casi adversarial PQ (`C_INIT` troncato/oversize, `ek` con `coeff >= 3329`, X25519 all-zero, recupero completo dopo mismatch `first_kex_packet_follows = 1`, mutazioni cifrate post-`NEWKEYS` su chiavi PQ) e verifica osservabile del backoff auth `sleep_ms` (`2000, 4000, 5000, 5000` + persistenza cross-connessione `consec_auth_fails` + reset su auth ok).

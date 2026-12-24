@@ -81,6 +81,19 @@ In `echo`, `\n` diventa un a capo e `\\` una barra rovesciata: per scrivere `\n`
 
 `cp` è un buon esempio di transazione: se la lettura della sorgente fallisce a metà, la scrittura viene **annullata** con `OS_FsAbort()` e una destinazione già esistente resta com'era.
 
+#### Com'è organizzato il codice
+
+La shell sta in [`Magenta/shell/`](../../Magenta/shell/), un file per responsabilità:
+
+| File | Contenuto |
+|---|---|
+| `shell.c` | Tabella dei comandi, ricerca ed esecuzione, sessioni USB e SSH |
+| `shell_line.c` | Lettura della riga e cronologia |
+| `shell_util.c` | Stringhe, argomenti, percorsi, scrittura sul terminale |
+| `cmd_system.c`, `cmd_net.c`, `cmd_fs.c`, `cmd_apps.c`, `cmd_villain.c` | I comandi, divisi per tema |
+
+Per aggiungere un comando si scrive la funzione, la si dichiara con `SHELL_COMMAND(nome)` in `shell_internal.h` e si aggiunge una riga alla tabella: `help` e il messaggio d'uso si aggiornano da soli. I comandi sono chiamati tramite puntatore, che un grafo delle chiamate non può seguire. Per questo la macro assegna a tutti il prefisso `shell_cmd_`, che il controllo ELF usa come punto di partenza.
+
 ### 6.3.2 Un editor su un terminale remoto
 
 `nano` ridisegna solo le righe cambiate, confrontando un hash per riga. Due dettagli si imparano solo con un terminale vero:
@@ -225,6 +238,8 @@ I codici `1`, `2`, `130` e `139` possono anche essere restituiti dal programma s
 | `test_ssh_fs_e2e_host` | OpenSSH reale: PTY 200×60, `nano`, incolla da circa `4 KB`, caduta della connessione, `run`, Ctrl+C, persistenza |
 
 `host_svc_harness.h` merita una nota. Ogni chiamata del codice utente costruisce un vero frame SVC a 32 bit e passa da `OS_Syscall_Handler`: capability e puntatori sono quindi controllati come sul chip. I task sono eseguiti uno alla volta con un orologio virtuale, perciò ogni esecuzione è identica alla precedente.
+
+Gli stessi stadi e la compilazione dei quattro firmware girano su GitHub a ogni push ([`ci.yml`](../../.github/workflows/ci.yml)). Le versioni degli strumenti contano: `[ARM-CT-DISASM]` controlla i salti generati da un preciso compilatore, perciò la CI usa Ubuntu 26.04 come l'ambiente di sviluppo.
 
 | Modulo | Righe coperte | Rami coperti |
 |---|---:|---:|

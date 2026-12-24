@@ -17,7 +17,7 @@ Questo libro accompagna passo dopo passo lo sviluppo di **MagentaRTOS**, documen
 | 4 | [Isolamento Hardware, Capability e Fault Containment](04_isolamento_mpu_capability_e_fault_recovery.md) | Completo | Capability & Quote IPC, `KERNEL_ONLY`, Linker `.magenta_kernel_secrets`, MPU `REG 2..5`, FPU Scrubbing, Fault Containment senza reboot |
 | 5 | [Networking Embedded, Wi-Fi CYW43439 e Server SSHv2](05_networking_wifi_lwip_e_ssh.md) | Completo | `async_context_magenta` (`IO_IRQ_BANK0@0xA0`), `lwIP NO_SYS=0`, SHA-256 HW RP2350, `magenta_sshd` (Mbed TLS 3.6.6 + **Post-Quantum `mlkem768x25519-sha256` / ML-KEM-768**), Shell SSH User Mode |
 | 6 | [Filesystem Persistente, Shell POSIX, Editor `nano` e Runtime C](06_filesystem_shell_nano_e_runtime_c.md) | Completo | MagentaFS Copy-on-Write power-safe, VFS `SVC 37..51`, shell e `nano` su PTY SSH, `mcc` (compilatore + VM C) isolato in `Task_UserApp` |
-| 7 | BSP User-Space, Tickless Low Power e Domotica Privata H24 *(in arrivo — Fase 5B)* | Pianificato | Driver User-Mode (`USER_DEVICE_MMIO` + IRQ forwarding), Tickless Idle, TRNG HW 192-bit, Watchdog H24, nodi domotici |
+| 7 | BSP User-Space, Tickless Low Power e Watchdog H24 *(in arrivo — Fase 5B)* | Pianificato | Driver User-Mode (`USER_DEVICE_MMIO` + IRQ forwarding), Tickless Idle, TRNG HW 192-bit, Watchdog H24, avvio automatico dei programmi |
 
 ---
 
