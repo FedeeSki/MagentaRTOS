@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sistemi operativi e real-time</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html" aria-current=page>Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li class="futuro"><span class="num">1</span>Che cos'è un sistema operativo</li><li class="futuro"><span class="num">2</span>Il calcolatore visto dal kernel</li><li class="futuro"><span class="num">3</span>Dal reset al primo task</li></ol><h2>Parte II. Esecuzione</h2><ol><li class="futuro"><span class="num">4</span>Processi, thread e task</li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li class="futuro"><span class="num">6</span>System call e confine tra utente e kernel</li><li class="futuro"><span class="num">7</span>Scheduling</li><li class="futuro"><span class="num">8</span>Scheduling real-time</li><li class="futuro"><span class="num">9</span>Il tempo</li></ol><h2>Parte III. Concorrenza</h2><ol><li class="futuro"><span class="num">10</span>Corse critiche e sezioni critiche</li><li class="futuro"><span class="num">11</span>Semafori, mutex, monitor, eventi</li><li class="futuro"><span class="num">12</span>Inversione di priorità e deadlock</li><li class="futuro"><span class="num">13</span>Comunicazione tra processi</li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li class="futuro"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</li><li class="futuro"><span class="num">15</span>MMU e MPU</li><li class="futuro"><span class="num">16</span>Capability e modello di sicurezza</li><li class="futuro"><span class="num">17</span>Guasti: contenimento e recupero</li></ol><h2>Parte V. I/O e persistenza</h2><ol><li class="futuro"><span class="num">18</span>Driver, DMA e buffering</li><li class="futuro"><span class="num">19</span>File system</li><li class="futuro"><span class="num">20</span>Rete: dal driver ai socket</li><li class="futuro"><span class="num">21</span>Accesso remoto sicuro</li></ol><h2>Parte VI. Spazio utente</h2><ol><li class="futuro"><span class="num">22</span>Shell, terminali e programmi</li><li class="futuro"><span class="num">23</span>Compilatori e macchine virtuali</li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura copertina"><div><h1>Sistemi operativi e real-time</h1><p>Teoria, algoritmi e un microkernel vero</p></div></header>
+<article>
+<p class="attacco">Un sistema operativo si capisce davvero quando si può seguire un'istruzione dal codice utente fino al registro hardware che la rende possibile. Questo libro percorre quella strada due volte: prima con la teoria, che vale per ogni sistema, poi con un kernel reale, piccolo abbastanza da essere letto per intero.</p>
+
+<p>Il testo si rivolge a chi conosce il linguaggio C e i fondamenti dell'architettura dei calcolatori. Ogni capitolo parte da un problema, ne costruisce la soluzione teorica, mostra come la realizzano Unix e Linux e infine la esamina in <b>MagentaRTOS</b>, un microkernel real-time per il processore Arm Cortex-M33 del Raspberry Pi Pico 2 W. Ciò che MagentaRTOS non possiede, come la memoria virtuale o <code>fork</code>, è trattato comunque e dichiarato come tale.</p>
+
+<div class="indice"><section><h3>Parte I. Fondamenti</h3><ol><li class="futuro"><span class="num">1</span>Che cos'è un sistema operativo</li><li class="futuro"><span class="num">2</span>Il calcolatore visto dal kernel</li><li class="futuro"><span class="num">3</span>Dal reset al primo task</li></ol></section><section><h3>Parte II. Esecuzione</h3><ol><li class="futuro"><span class="num">4</span>Processi, thread e task</li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li class="futuro"><span class="num">6</span>System call e confine tra utente e kernel</li><li class="futuro"><span class="num">7</span>Scheduling</li><li class="futuro"><span class="num">8</span>Scheduling real-time</li><li class="futuro"><span class="num">9</span>Il tempo</li></ol></section><section><h3>Parte III. Concorrenza</h3><ol><li class="futuro"><span class="num">10</span>Corse critiche e sezioni critiche</li><li class="futuro"><span class="num">11</span>Semafori, mutex, monitor, eventi</li><li class="futuro"><span class="num">12</span>Inversione di priorità e deadlock</li><li class="futuro"><span class="num">13</span>Comunicazione tra processi</li></ol></section><section><h3>Parte IV. Memoria e protezione</h3><ol><li class="futuro"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</li><li class="futuro"><span class="num">15</span>MMU e MPU</li><li class="futuro"><span class="num">16</span>Capability e modello di sicurezza</li><li class="futuro"><span class="num">17</span>Guasti: contenimento e recupero</li></ol></section><section><h3>Parte V. I/O e persistenza</h3><ol><li class="futuro"><span class="num">18</span>Driver, DMA e buffering</li><li class="futuro"><span class="num">19</span>File system</li><li class="futuro"><span class="num">20</span>Rete: dal driver ai socket</li><li class="futuro"><span class="num">21</span>Accesso remoto sicuro</li></ol></section><section><h3>Parte VI. Spazio utente</h3><ol><li class="futuro"><span class="num">22</span>Shell, terminali e programmi</li><li class="futuro"><span class="num">23</span>Compilatori e macchine virtuali</li></ol></section><section><h3>Parte VII. Ingegneria</h3><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol></section></div>
+
+<h2 id="leggere">Come leggere il libro</h2>
+<p>Negli schemi il colore indica sempre <b>chi compie l'azione</b>:</p>
+<ul class="legenda">
+<li><span class="tassello hw"></span><b>Ciano</b>: l'hardware, senza eseguire istruzioni.</li>
+<li><span class="tassello kr"></span><b>Magenta</b>: il codice del kernel.</li>
+<li><span class="tassello us"></span><b>Grigio</b>: il codice utente e i suoi dati.</li>
+</ul>
+<p>I frammenti di codice sono estratti dai sorgenti nel momento in cui il libro viene generato, e il collegamento accanto al titolo porta al file completo. Le misure sono state eseguite sulla scheda reale; dove compaiono, il testo ne indica le condizioni. Gli esercizi sono divisi in tre livelli e hanno le <a href="soluzioni.html">soluzioni</a> in appendice.</p>
+<p>I capitoli in grigio nell'indice sono in preparazione.</p>
+
+</article>
+
+</main>
+</body>
+</html>

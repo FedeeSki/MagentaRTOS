@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>5. Interruzioni, eccezioni e cambio di contesto</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li class="futuro"><span class="num">1</span>Che cos'è un sistema operativo</li><li class="futuro"><span class="num">2</span>Il calcolatore visto dal kernel</li><li class="futuro"><span class="num">3</span>Dal reset al primo task</li></ol><h2>Parte II. Esecuzione</h2><ol><li class="futuro"><span class="num">4</span>Processi, thread e task</li><li><a href="cap05.html" aria-current=page><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a><ol class=sez><li><a href="#problema">5.1 Il problema: una CPU, molte attività</a></li><li><a href="#interruzioni">5.2 Interruzioni ed eccezioni</a></li><li><a href="#contesto">5.3 Il contesto e la sua invisibilità</a></li><li><a href="#modelli">5.4 Quanti stack ha il kernel?</a></li><li><a href="#linux">5.5 Il cambio di contesto in Unix e Linux</a></li><li><a href="#costo">5.6 Quanto costa</a></li><li><a href="#armv8m">5.7 Il meccanismo hardware di Armv8-M</a></li><li><a href="#magenta">5.8 Il cambio di contesto in MagentaRTOS</a></li><li><a href="#misure">5.9 Misure sulla scheda</a></li><li><a href="#errori">5.10 Errori tipici e compromessi</a></li><li><a href="#riepilogo">5.11 Riepilogo</a></li><li><a href="#esercizi">5.12 Esercizi</a></li><li><a href="#letture">5.13 Letture consigliate</a></li></ol></li><li class="futuro"><span class="num">6</span>System call e confine tra utente e kernel</li><li class="futuro"><span class="num">7</span>Scheduling</li><li class="futuro"><span class="num">8</span>Scheduling real-time</li><li class="futuro"><span class="num">9</span>Il tempo</li></ol><h2>Parte III. Concorrenza</h2><ol><li class="futuro"><span class="num">10</span>Corse critiche e sezioni critiche</li><li class="futuro"><span class="num">11</span>Semafori, mutex, monitor, eventi</li><li class="futuro"><span class="num">12</span>Inversione di priorità e deadlock</li><li class="futuro"><span class="num">13</span>Comunicazione tra processi</li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li class="futuro"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</li><li class="futuro"><span class="num">15</span>MMU e MPU</li><li class="futuro"><span class="num">16</span>Capability e modello di sicurezza</li><li class="futuro"><span class="num">17</span>Guasti: contenimento e recupero</li></ol><h2>Parte V. I/O e persistenza</h2><ol><li class="futuro"><span class="num">18</span>Driver, DMA e buffering</li><li class="futuro"><span class="num">19</span>File system</li><li class="futuro"><span class="num">20</span>Rete: dal driver ai socket</li><li class="futuro"><span class="num">21</span>Accesso remoto sicuro</li></ol><h2>Parte VI. Spazio utente</h2><ol><li class="futuro"><span class="num">22</span>Shell, terminali e programmi</li><li class="futuro"><span class="num">23</span>Compilatori e macchine virtuali</li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte II. Esecuzione</p><h1><span>5</span> Interruzioni, eccezioni e cambio di contesto</h1><p>Come fa un solo processore a eseguire molti programmi che non sanno di essere interrotti. Dalla definizione di contesto al codice che lo scambia in circa due microsecondi.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi10" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph10" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk10" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><line class="ap1" x1="0" y1="62" x2="520" y2="62"/><line class="ap1" x1="0" y1="188" x2="520" y2="188"/><path class="ap2" d="M0 62h92"/><path class="ap3" d="M92 62C106 62 92 188 106 188"/><path class="ap2" d="M106 188h70"/><path class="ap3" d="M176 188C190 188 176 62 190 62"/><path class="ap2" d="M190 62h118"/><path class="ap3" d="M308 62C322 62 308 188 322 188"/><path class="ap2" d="M322 188h84"/><path class="ap3" d="M406 188C420 188 406 62 420 62"/><path class="ap2" d="M420 62h96"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>classificare interruzioni ed eccezioni, e calcolarne la latenza;</li>
+<li>definire il contesto di un task e stabilire quali registri è necessario salvare;</li>
+<li>confrontare il cambio di contesto di Linux con quello di un RTOS;</li>
+<li>leggere un gestore <code>PendSV</code> reale e stimarne il costo in uno schedule.</li>
+</ul>
+<p><b>Prerequisiti:</b> linguaggio C, registri e stack, convenzioni di chiamata.</p>
+</div>
+
+<h2 id="problema"><span class="num">5.1</span> Il problema: una CPU, molte attività</h2>
+
+<p>Un microcontrollore legge un sensore ogni millisecondo e aggiorna un display. L'aggiornamento richiede 8 ms. La soluzione più semplice è un ciclo infinito, detto <dfn>superloop</dfn>, che esegue le due attività una dopo l'altra:</p>
+
+<pre class="libero"><code>for (;;) {
+    leggi_sensore();      /* 20 µs, da eseguire ogni 1 ms */
+    aggiorna_display();   /* 8 ms                         */
+}</code></pre>
+
+<p>Il programma è corretto dal punto di vista funzionale, ma perde circa sette campioni su otto: finché il display non è aggiornato, il sensore attende. In generale, in un superloop con <math display="inline"><mrow><mi>n</mi></mrow></math> attività di durata massima <math display="inline"><mrow><msub><mi>C</mi><mi>i</mi></msub></mrow></math>, un evento può attendere fino a</p>
+
+<div class="formula"><math display="block"><mrow><msub><mi>L</mi><mrow><mtext>max</mtext></mrow></msub><mo>=</mo><munderover><mo movablelimits="false">∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mrow><mi>n</mi></mrow></munderover><msub><mi>C</mi><mi>i</mi></msub></mrow></math></div>
+
+<p>La latenza di ogni attività dipende quindi da <b>tutte</b> le altre, comprese quelle meno importanti. Aggiungere una funzione al sistema può compromettere una scadenza che non la riguarda.</p>
+
+<p>Si vorrebbe invece scrivere ogni attività come se avesse una CPU propria e lasciare a un altro componente la decisione su quando eseguirla. La <a href="#fig-illusione">figura 5.1</a> mostra questa illusione e la realtà che la sostiene.</p>
+
+<figure id="fig-illusione"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 330" role="img" aria-label="Tre task e una sola CPU. Il kernel alterna i flussi abbastanza in fretta, e con sufficiente cura, da rendere invisibili le sospensioni."><defs><marker id="pi1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="0" y="18" text-anchor="start">Ciò che ogni task percepisce</text><text class="t" x="0" y="52" text-anchor="start">Task A</text><rect class="us" x="70" y="34" width="780" height="26" rx="0"/><text class="tp" x="460.0" y="51.5" text-anchor="middle">esecuzione continua, registri e stack propri</text><text class="t" x="0" y="88" text-anchor="start">Task B</text><rect class="us" x="70" y="70" width="780" height="26" rx="0"/><text class="tp" x="460.0" y="87.5" text-anchor="middle">esecuzione continua, registri e stack propri</text><text class="t" x="0" y="124" text-anchor="start">Task C</text><rect class="us" x="70" y="106" width="780" height="26" rx="0"/><text class="tp" x="460.0" y="123.5" text-anchor="middle">esecuzione continua, registri e stack propri</text><text class="tb" x="0" y="178" text-anchor="start">Ciò che accade sulla CPU</text><rect class="us" x="70" y="200" width="110" height="26" rx="0"/><text class="tb" x="125.0" y="217.5" text-anchor="middle">A</text><rect class="kr" x="180" y="196" width="14" height="96" rx="0"/><rect class="us" x="194" y="230" width="74" height="26" rx="0"/><text class="tb" x="231.0" y="247.5" text-anchor="middle">B</text><rect class="kr" x="268" y="196" width="14" height="96" rx="0"/><rect class="us" x="282" y="200" width="92" height="26" rx="0"/><text class="tb" x="328.0" y="217.5" text-anchor="middle">A</text><rect class="kr" x="374" y="196" width="14" height="96" rx="0"/><rect class="us" x="388" y="260" width="150" height="26" rx="0"/><text class="tb" x="463.0" y="277.5" text-anchor="middle">C</text><rect class="kr" x="538" y="196" width="14" height="96" rx="0"/><rect class="us" x="552" y="230" width="96" height="26" rx="0"/><text class="tb" x="600.0" y="247.5" text-anchor="middle">B</text><rect class="kr" x="648" y="196" width="14" height="96" rx="0"/><rect class="us" x="662" y="200" width="154" height="26" rx="0"/><text class="tb" x="739.0" y="217.5" text-anchor="middle">A</text><text class="t" x="0" y="218" text-anchor="start">Task A</text><text class="t" x="0" y="248" text-anchor="start">Task B</text><text class="t" x="0" y="278" text-anchor="start">Task C</text><path class="l" d="M70 306L850 306" marker-end="url(#pi1)"/><text class="tp" x="850" y="324" text-anchor="end">tempo</text><text class="tp" x="70" y="324" text-anchor="start">Magenta: il kernel salva un contesto e ne ripristina un altro</text></svg></div><figcaption><b>Figura 5.1</b> Tre task e una sola CPU. Il kernel alterna i flussi abbastanza in fretta, e con sufficiente cura, da rendere invisibili le sospensioni.</figcaption></figure>
+
+<p>Per costruirla servono due ingredienti distinti:</p>
+<ol>
+<li>un modo per <b>togliere la CPU</b> a un programma che non collabora, ossia le interruzioni;</li>
+<li>un modo per <b>restituirgliela senza che se ne accorga</b>, ossia il cambio di contesto.</li>
+</ol>
+<p>La scelta di <i>quale</i> task eseguire è un problema diverso, lo scheduling, trattato nel capitolo 7. La separazione tra il <dfn>meccanismo</dfn>, che esegue lo scambio, e la <dfn>politica</dfn>, che lo decide, è uno dei principi più utili nella progettazione dei sistemi operativi <span class="cita">[<a href="bibliografia.html#ostep">OSTEP</a>]</span>.</p>
+
+<h2 id="interruzioni"><span class="num">5.2</span> Interruzioni ed eccezioni</h2>
+
+<h3 id="tassonomia"><span class="num">5.2.1</span> Una classificazione</h3>
+
+<div class="riq def" id="def-eccezione"><p class="testa"><b>Definizione 5.1</b> Eccezione</p>
+<p>Un'<b>eccezione</b> è un evento che devia il flusso di controllo verso un gestore stabilito dal sistema, senza che il programma in esecuzione contenga una chiamata a quel gestore. È <b>sincrona</b> se è causata dall'istruzione in esecuzione, <b>asincrona</b> se la causa è esterna a essa. Un'eccezione asincrona generata da un dispositivo si chiama <b>interruzione</b>.</p>
+</div>
+
+<p>La terminologia varia tra architetture. Arm chiama «eccezione» ogni evento di questo tipo, interruzioni comprese, e in questo libro si segue tale uso. La distinzione che conta è però concettuale, e riguarda il punto in cui l'esecuzione riprende.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-classi"><caption><b>Tabella 5.1</b> Classi di eccezioni e punto di ripresa</caption>
+<thead><tr><th>Classe</th><th>Origine</th><th>Ripresa</th><th>Esempi</th></tr></thead>
+<tbody>
+<tr><td>Interruzione</td><td>asincrona</td><td>istruzione successiva</td><td>timer, UART, fine di un trasferimento DMA</td></tr>
+<tr><td>Trap</td><td>sincrona, voluta</td><td>istruzione successiva</td><td>system call (<code>SVC</code>, <code>syscall</code>)</td></tr>
+<tr><td>Fault</td><td>sincrona, correggibile</td><td>la stessa istruzione</td><td>page fault in un sistema con memoria virtuale</td></tr>
+<tr><td>Abort</td><td>errore non recuperabile</td><td>nessuna</td><td>errore di bus impreciso, corruzione dello stack</td></tr>
+</tbody></table></div>
+
+<p>Riprendere dalla <i>stessa</i> istruzione è ciò che rende possibile la paginazione su richiesta: il kernel carica la pagina mancante e l'istruzione, rieseguita, ha successo (capitolo 14). Su un sistema privo di memoria virtuale, invece, un accesso vietato è quasi sempre un errore del programma. Il kernel può soltanto terminare il task o riavviarlo (capitolo 17).</p>
+
+<div class="riq def" id="def-precisa"><p class="testa"><b>Definizione 5.2</b> Eccezione precisa</p>
+<p>Un'eccezione è <b>precisa</b> se, quando il gestore comincia, tutte le istruzioni che precedono il punto di interruzione hanno prodotto i loro effetti e nessuna di quelle successive ne ha prodotti di visibili.</p>
+</div>
+
+<p>La precisione è la proprietà che consente di descrivere lo stato di un programma con un solo valore del program counter. Un'eccezione imprecisa, come l'errore di bus generato da una scrittura ancora in un buffer, non permette di sapere con certezza quale istruzione, e talvolta quale task, l'abbia provocata.</p>
+
+<h3 id="procedura"><span class="num">5.2.2</span> Perché un'interruzione non è una chiamata di funzione</h3>
+
+<p>Entrambe salvano un indirizzo di ritorno ed eseguono altro codice. La differenza è nel contratto. Una chiamata è <b>concordata</b>: il compilatore sa dove avviene e può disporre i registri di conseguenza. La convenzione di chiamata Arm divide per questo i registri in due gruppi <span class="cita">[<a href="bibliografia.html#aapcs">Arm AAPCS32</a>]</span>:</p>
+<ul>
+<li><dfn>caller-saved</dfn> (<code>R0–R3</code>, <code>R12</code>, <code>LR</code>, <code>S0–S15</code>): la funzione chiamata può distruggerli, quindi il chiamante li salva se gli servono;</li>
+<li><dfn>callee-saved</dfn> (<code>R4–R11</code>, <code>SP</code>, <code>S16–S31</code>): la funzione chiamata deve restituirli intatti.</li>
+</ul>
+<p>Un'interruzione, al contrario, cade tra due istruzioni qualsiasi. Il codice interrotto non ha potuto preparare nulla e i suoi registri caller-saved contengono valori vivi. Qualcuno deve salvarli al suo posto. Su Armv8-M lo fa l'hardware, e questa scelta ha una conseguenza notevole: un gestore di interruzione può essere una normale funzione C, perché dal suo punto di vista il chiamante ha rispettato la convenzione.</p>
+
+<h3 id="latenza"><span class="num">5.2.3</span> Latenza</h3>
+
+<div class="riq def" id="def-latenza"><p class="testa"><b>Definizione 5.3</b> Latenza di interruzione</p>
+<p>La <b>latenza di interruzione</b> è l'intervallo tra l'istante in cui un dispositivo segnala l'evento e l'esecuzione della prima istruzione utile del suo gestore.</p>
+</div>
+
+<p>Nel caso peggiore, per un'interruzione di priorità <math display="inline"><mrow><mi>p</mi></mrow></math> vale</p>
+<div class="formula"><math display="block"><mrow><msub><mi>L</mi><mi>p</mi></msub><mo>=</mo><msub><mi>L</mi><mrow><mtext>masch</mtext></mrow></msub><mo>+</mo><msub><mi>L</mi><mrow><mtext>hw</mtext></mrow></msub><mo>+</mo><msub><mi>B</mi><mi>p</mi></msub><mo>+</mo><munder><mo movablelimits="false">∑</mo><mrow><mi>j</mi><mo>∈</mo><mi>h</mi><mi>p</mi><mo>(</mo><mi>p</mi><mo>)</mo></mrow></munder><msub><mi>H</mi><mi>j</mi></msub></mrow></math></div>
+<p>dove <math display="inline"><mrow><msub><mi>L</mi><mrow><mtext>masch</mtext></mrow></msub></mrow></math> è la più lunga sezione di codice che tiene mascherata l'interruzione, <math display="inline"><mrow><msub><mi>L</mi><mrow><mtext>hw</mtext></mrow></msub></mrow></math> il tempo impiegato dal processore per salvare lo stato e raggiungere il gestore, <math display="inline"><mrow><msub><mi>B</mi><mi>p</mi></msub></mrow></math> il ritardo dovuto ai gestori di pari priorità, che non si possono interrompere, e <math display="inline"><mrow><msub><mi>H</mi><mi>j</mi></msub></mrow></math> la durata dei gestori più urgenti che possono attivarsi nel frattempo (qui si assume che ciascuno si attivi una volta sola; il caso generale richiede l'analisi dei tempi di risposta del capitolo 8).</p>
+
+<p>Dei quattro termini, il progettista del kernel governa soprattutto il primo. È la ragione per cui un RTOS si giudica dalla sua sezione critica più lunga, non dalla durata media delle sue operazioni.</p>
+
+<h3 id="nesting"><span class="num">5.2.4</span> Priorità e annidamento</h3>
+
+<p>Se i gestori non sono interrompibili, un evento urgente attende la fine di quello in corso. Se lo sono, si ottiene l'<dfn>annidamento</dfn>: un gestore può essere a sua volta interrotto da uno più urgente. Il guadagno in latenza si paga in memoria, perché ogni livello attivo occupa stack. Con <math display="inline"><mrow><mi>m</mi></mrow></math> livelli di priorità e un solo stack, è sufficiente che la sua dimensione soddisfi</p>
+<div class="formula"><math display="block"><mrow><mi>S</mi><mo>≥</mo><munderover><mo movablelimits="false">∑</mo><mrow><mi>l</mi><mo>=</mo><mn>1</mn></mrow><mrow><mi>m</mi></mrow></munderover><mo>(</mo><msub><mi>F</mi><mi>l</mi></msub><mo>+</mo><msub><mi>M</mi><mi>l</mi></msub><mo>)</mo></mrow></math></div>
+<p>dove <math display="inline"><mrow><msub><mi>F</mi><mi>l</mi></msub></mrow></math> è il frame salvato all'ingresso e <math display="inline"><mrow><msub><mi>M</mi><mi>l</mi></msub></mrow></math> il massimo uso di stack dei gestori di quel livello. La somma è finita proprio perché gestori dello stesso livello non si interrompono tra loro. È una stima prudente: il valore si raggiunge solo se ogni livello può interrompere tutti quelli meno urgenti. Sui Cortex-M, inoltre, il primo frame occupa lo stack del task interrotto, non quello del kernel.</p>
+
+<p>Per ridurre sia <math display="inline"><mrow><msub><mi>H</mi><mi>j</mi></msub></mrow></math> sia <math display="inline"><mrow><msub><mi>M</mi><mi>l</mi></msub></mrow></math> si tengono brevi i gestori: servono il dispositivo e affidano il resto a un task, che risvegliano prima di terminare. È l'<dfn>elaborazione differita</dfn>, che in Linux assume la forma di <i>softirq</i> e di gestori eseguiti in un thread (capitolo 18).</p>
+
+<h2 id="contesto"><span class="num">5.3</span> Il contesto e la sua invisibilità</h2>
+
+<h3 id="definizione"><span class="num">5.3.1</span> Che cosa va salvato</h3>
+
+<div class="riq def" id="def-contesto"><p class="testa"><b>Definizione 5.4</b> Contesto</p>
+<p>Il <b>contesto</b> di un task è l'insieme minimo di informazioni che, ripristinato, permette al task di proseguire come se non fosse mai stato sospeso.</p>
+</div>
+
+<p>La parola importante è <i>minimo</i>. La memoria del task non fa parte del contesto da copiare, perché nessun altro la modifica: è compito della protezione garantirlo (capitolo 15). Restano le risorse che il task <b>condivide nel tempo</b> con gli altri: i registri del processore e la configurazione hardware che dipende da chi è in esecuzione, per esempio lo spazio di indirizzamento.</p>
+
+<div class="riq teo" id="teo-trasparenza"><p class="testa"><b>Proposizione 5.1</b> Trasparenza del cambio di contesto</p>
+<p>Sia <math display="inline"><mrow><mi>R</mi></mrow></math> l'insieme dei registri che un task può leggere. Se tra la sospensione e la ripresa di un task (i) ogni registro di <math display="inline"><mrow><mi>R</mi></mrow></math> torna al valore che aveva, (ii) il program counter torna all'istruzione non ancora eseguita, (iii) la memoria privata del task non è modificata e (iv) ogni altro dato che il task legge, come memoria condivisa e periferiche, ha il valore che avrebbe avuto senza sospensione, allora la sequenza di stati osservata dal task coincide con quella di un'esecuzione senza sospensione, a meno del tempo trascorso.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Il processore è una macchina a stati: l'effetto di un'istruzione dipende solo dallo stato <math display="inline"><mrow><mi>σ</mi></mrow></math> visibile al task, formato da registri, memoria e dati esterni che legge. Sia <math display="inline"><mrow><msub><mi>σ</mi><mi>k</mi></msub></mrow></math> lo stato dopo <math display="inline"><mrow><mi>k</mi></mrow></math> istruzioni e si supponga che la sospensione avvenga in quel punto. Per le quattro ipotesi lo stato alla ripresa è ancora <math display="inline"><mrow><msub><mi>σ</mi><mi>k</mi></msub></mrow></math>, quindi l'istruzione successiva produce lo stesso <math display="inline"><mrow><msub><mi>σ</mi><mrow><mi>k</mi><mo>+</mo><mn>1</mn></mrow></msub></mrow></math> dell'esecuzione ininterrotta. Per induzione, lo stesso vale per ogni istruzione seguente e per ogni sospensione successiva. ∎</p>
+
+<p>Le ipotesi hanno ruoli diversi. Le prime tre sono compito del kernel. La (iii) riguarda la memoria in uso: l'area sotto <code>SP</code> è libera, e il kernel può scrivervi il contesto. La (iv) non dipende invece dal kernel: un orologio avanza, e una periferica o una memoria condivisa possono cambiare durante la sospensione. La proposizione mostra che salvare tutto <math display="inline"><mrow><mi>R</mi></mrow></math> è <b>sufficiente</b>; che i callee-saved siano anche necessari si dimostra con un controesempio, proposto nell'esercizio 8. La trasparenza riguarda la correttezza del calcolo sequenziale: non dice nulla sulle scadenze, oggetto del capitolo 8, né sulle corse critiche, oggetto del capitolo 10.</p>
+
+<h3 id="due-meta"><span class="num">5.3.2</span> Le due metà del contesto</h3>
+
+<p>Un semplice gestore di interruzione non deve salvare tutti i registri. Se è compilato secondo la convenzione di chiamata, restituisce intatti i callee-saved. Basta quindi proteggere gli altri. Quando però il gestore decide di <b>non tornare</b> al task interrotto ma a un altro, anche i callee-saved vanno salvati, perché sarà un programma diverso a usarli.</p>
+
+<p>Ne deriva una divisione naturale del lavoro in due metà:</p>
+<ul>
+<li>la <b>prima metà</b>, caller-saved, si salva a ogni eccezione;</li>
+<li>la <b>seconda metà</b>, callee-saved, si salva soltanto se cambia il task.</li>
+</ul>
+<p>Le interruzioni sono molto più frequenti dei cambi di task, quindi rinviare la seconda metà riduce il costo del caso comune.</p>
+
+<div class="riq alg" id="alg-cambio"><p class="testa"><b>Algoritmo 5.1</b> Cambio di contesto, forma generale</p>
+<pre><code>CAMBIO(corrente):
+  1  salva i registri callee-saved nello stack di corrente
+  2  corrente.sp ← SP
+  3  prossimo ← SCEGLI()                    // politica: scheduler
+  4  attiva lo spazio di memoria di prossimo // MMU o MPU
+  5  SP ← prossimo.sp
+  6  ripristina i callee-saved dallo stack di prossimo
+  7  ritorna                                 // ma nel flusso di prossimo</code></pre>
+</div>
+
+<p>Il passo 5 è il cuore dell'algoritmo. Prima di esso si esegue «per conto» del task uscente, dopo «per conto» di quello entrante, pur restando nella stessa funzione. È anche il motivo per cui il ritorno al passo 7 non riporta a chi ha chiamato: l'indirizzo di ritorno viene letto da un altro stack. Il costo è <math display="inline"><mrow><mi>O</mi><mo>(</mo><mn>1</mn><mo>)</mo></mrow></math>, poiché il numero di registri è costante, a condizione che lo sia anche <code>SCEGLI</code>.</p>
+
+<h2 id="modelli"><span class="num">5.4</span> Quanti stack ha il kernel?</h2>
+
+<p>Quando un task entra nel kernel, il codice del kernel ha bisogno di uno stack. Le risposte possibili sono due e definiscono due modelli di esecuzione <span class="cita">[<a href="bibliografia.html#fluke">Ford 1999</a>]</span>.</p>
+
+<figure id="fig-modelli"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 350" role="img" aria-label="I due modelli di esecuzione del kernel. Cambia il luogo in cui si conserva lo stato di un&#x27;operazione lasciata a metà."><defs><marker id="pi2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="0" y="18" text-anchor="start">Modello a processi (Unix, Linux)</text><text class="tb" x="450" y="18" text-anchor="start">Modello a interruzioni (MagentaRTOS)</text><rect class="us" x="0" y="40" width="110" height="80" rx="0"/><text class="tp" x="55.0" y="84.5" text-anchor="middle">Stack utente A</text><rect class="kr" x="0" y="170" width="110" height="80" rx="0"/><text class="tp" x="55.0" y="214.5" text-anchor="middle">Stack kernel A</text><path class="lh" d="M55 122L55 166" marker-end="url(#ph2)"/><rect class="us" x="128" y="40" width="110" height="80" rx="0"/><text class="tp" x="183.0" y="84.5" text-anchor="middle">Stack utente B</text><rect class="kr" x="128" y="170" width="110" height="80" rx="0"/><text class="tp" x="183.0" y="214.5" text-anchor="middle">Stack kernel B</text><path class="lh" d="M183 122L183 166" marker-end="url(#ph2)"/><rect class="us" x="256" y="40" width="110" height="80" rx="0"/><text class="tp" x="311.0" y="84.5" text-anchor="middle">Stack utente C</text><rect class="kr" x="256" y="170" width="110" height="80" rx="0"/><text class="tp" x="311.0" y="214.5" text-anchor="middle">Stack kernel C</text><path class="lh" d="M311 122L311 166" marker-end="url(#ph2)"/><path class="lk" d="M55 254V276H183V258" marker-end="url(#pk2)"/><text class="tp" x="119" y="294" text-anchor="start">il cambio scambia gli stack kernel</text><rect class="us" x="450" y="40" width="118" height="80" rx="0"/><text class="tb" x="509.0" y="76.0" text-anchor="middle">Stack A</text><text class="tp" x="509.0" y="93.0" text-anchor="middle">+ contesto salvato</text><path class="lh" d="M509 122V146"/><rect class="us" x="586" y="40" width="118" height="80" rx="0"/><text class="tb" x="645.0" y="76.0" text-anchor="middle">Stack B</text><text class="tp" x="645.0" y="93.0" text-anchor="middle">+ contesto salvato</text><path class="lh" d="M645 122V146"/><rect class="us" x="722" y="40" width="118" height="80" rx="0"/><text class="tb" x="781.0" y="76.0" text-anchor="middle">Stack C</text><text class="tp" x="781.0" y="93.0" text-anchor="middle">+ contesto salvato</text><path class="lh" d="M781 122V146"/><path class="lh" d="M509 146H781"/><path class="lh" d="M645 146L645 166" marker-end="url(#ph2)"/><rect class="kr" x="450" y="170" width="390" height="80" rx="0"/><text class="tb" x="645.0" y="206.0" text-anchor="middle">Un solo stack del kernel (MSP)</text><text class="tp" x="645.0" y="223.0" text-anchor="middle">vuoto al momento del cambio</text><path class="lk" d="M509 38V28H645V37" marker-end="url(#pk2)"/><text class="t" x="0" y="330" text-anchor="start">Un thread può sospendersi dentro il kernel.</text><text class="t" x="450" y="330" text-anchor="start">Una system call termina prima del cambio.</text></svg></div><figcaption><b>Figura 5.2</b> I due modelli di esecuzione del kernel. Cambia il luogo in cui si conserva lo stato di un'operazione lasciata a metà.</figcaption></figure>
+
+<p>Nel <dfn>modello a processi</dfn> ogni thread possiede uno stack utente e uno stack kernel. Una system call può fermarsi in un punto qualsiasi, per esempio in attesa del disco all'interno di tre funzioni annidate: le variabili locali restano sullo stack kernel del thread, in attesa della ripresa. Unix e Linux adottano questo modello. Il prezzo è la memoria, perché serve uno stack kernel per ogni thread, anche inattivo: su Linux a 64 bit sono tipicamente 16 KB.</p>
+
+<p>Nel <dfn>modello a interruzioni</dfn> esiste un solo stack kernel per processore. Quando si cambia task, quello stack deve essere <b>vuoto</b>, quindi un'operazione non può sospendersi a metà di una funzione del kernel. Se deve attendere, salva esplicitamente nel descrittore del task ciò che servirà alla ripresa e termina.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-modelli"><caption><b>Tabella 5.2</b> Confronto tra i due modelli</caption>
+<thead><tr><th></th><th>A processi</th><th>A interruzioni</th></tr></thead>
+<tbody>
+<tr><td>Memoria kernel per task</td><td>uno stack intero</td><td>solo il descrittore</td></tr>
+<tr><td>Attesa dentro il kernel</td><td>in qualunque punto</td><td>solo alla fine dell'operazione</td></tr>
+<tr><td>Scrittura del codice</td><td>lineare</td><td>stato esplicito</td></tr>
+<tr><td>Uso tipico</td><td>Unix, Linux, Windows NT</td><td>seL4, MagentaRTOS</td></tr>
+</tbody></table></div>
+
+<p>La scelta non è imposta dalla dimensione della memoria. FreeRTOS, molto diffuso sui microcontrollori, segue di fatto il primo modello: un task che attende su una coda si ferma a metà della funzione <code>xQueueReceive</code>, le cui variabili locali restano sullo stack del task <span class="cita">[<a href="bibliografia.html#freertos">FreeRTOS</a>]</span>. Se però utente e kernel sono separati, il primo modello richiede un secondo stack per ogni task. MagentaRTOS evita questo costo con il modello a interruzioni, come il microkernel seL4 <span class="cita">[<a href="bibliografia.html#sel4">Klein 2014</a>]</span>, e usa un solo stack kernel di 2 KB per l'intero sistema.</p>
+
+<h2 id="linux"><span class="num">5.5</span> Il cambio di contesto in Unix e Linux</h2>
+
+<p>Anche Linux salva lo stato in due momenti distinti, ma li divide in modo diverso.</p>
+<ol>
+<li><b>Ingresso nel kernel.</b> A ogni interruzione o system call, il codice di ingresso salva <b>tutti</b> i registri generali dell'utente, callee-saved compresi, in una struttura (<code>pt_regs</code>) in cima allo stack kernel del thread. L'hardware contribuisce solo in piccola parte.</li>
+<li><b>Scambio.</b> Se occorre cambiare thread, la funzione <code>schedule()</code> chiama <code>context_switch()</code>, che cambia lo spazio di indirizzamento e poi, con <code>switch_to</code>, lo stack kernel e i registri callee-saved. Questi ultimi appartengono ormai al codice del kernel, non al programma utente, già al sicuro in <code>pt_regs</code>.</li>
+</ol>
+
+<p>La seconda parte è sorprendentemente breve. Su x86-64 sono sei registri generali salvati con <code>push</code>, lo scambio di <code>rsp</code> e sei <code>pop</code>. Su arm64 si salvano <code>x19–x29</code>, <code>sp</code> e <code>lr</code>, cioè tredici valori <span class="cita">[<a href="bibliografia.html#linux">Linux 6.12</a>]</span>. Il sistema didattico xv6 fa lo stesso su RISC-V con quattordici registri <span class="cita">[<a href="bibliografia.html#xv6">xv6</a>]</span>. In tutti e tre i casi basta la metà callee-saved per la ragione vista nella <a href="#due-meta">§ 5.3.2</a>: <code>switch_to</code> è una normale funzione C, invocata in un punto noto al compilatore.</p>
+
+<h3 id="quando"><span class="num">5.5.1</span> Quando avviene lo scambio</h3>
+
+<p>Un thread cede la CPU in due modi:</p>
+<ul>
+<li><b>volontariamente</b>, quando attende un evento o chiama <code>sched_yield()</code>;</li>
+<li><b>per prelazione</b>, quando il kernel decide che un altro thread deve proseguire.</li>
+</ul>
+<p>Nel secondo caso Linux non esegue lo scambio dentro il gestore del timer. Il gestore imposta un flag, <code>TIF_NEED_RESCHED</code>, che viene esaminato in un punto sicuro, tipicamente all'uscita dall'interruzione. L'idea di <b>chiedere</b> un cambio di contesto e di <b>rinviarlo</b> a un momento opportuno tornerà nella <a href="#pendsv">§ 5.7.5</a>, realizzata in hardware.</p>
+
+<h3 id="fpu-linux"><span class="num">5.5.2</span> La FPU: una lezione di sicurezza</h3>
+
+<p>I registri in virgola mobile e vettoriali sono molti e la maggior parte dei thread non li usa. Per anni i kernel li hanno perciò gestiti in modo <dfn>pigro</dfn> (<i>lazy</i>): al cambio di contesto si lasciavano i valori del vecchio thread, disabilitando la FPU. Al primo uso, un'eccezione avvisava il kernel, che solo allora effettuava lo scambio.</p>
+
+<p>Nel 2018 l'attacco <i>LazyFP</i> (CVE-2018-3665) mostrò che su molti processori Intel l'esecuzione speculativa poteva leggere quei registri prima che l'eccezione avesse effetto, rivelando per esempio chiavi AES di un altro processo <span class="cita">[<a href="bibliografia.html#lazyfp">Stecklina 2018</a>]</span>. Linux adottava già da circa due anni lo scambio immediato (<i>eager</i>) come scelta predefinita, anche perché le istruzioni moderne lo avevano reso conveniente. Le versioni attuali salvano subito i registri del thread uscente e caricano quelli del nuovo prima di tornare nello spazio utente <span class="cita">[<a href="bibliografia.html#linux">Linux 6.12</a>]</span>: il rinvio è sicuro, perché nessun programma utente viene eseguito nel frattempo. La lezione è generale: <b>rinviare la pulizia di uno stato condiviso significa lasciare in giro i dati di qualcun altro</b>. Un problema analogo, senza alcuna speculazione, si presenta sui microcontrollori (<a href="#scrubbing">§ 5.8.5</a>).</p>
+
+<h2 id="costo"><span class="num">5.6</span> Quanto costa</h2>
+
+<h3 id="diretto"><span class="num">5.6.1</span> Costo diretto e indiretto</h3>
+
+<p>Il <b>costo diretto</b> <math display="inline"><mrow><mi>δ</mi></mrow></math> è il tempo di CPU impiegato per salvare, scegliere e ripristinare. Il <b>costo indiretto</b> è la perdita di prestazioni successiva, dovuta a cache, TLB e predittori di salto che contengono i dati del task precedente. Su un sistema con cache il secondo può superare il primo di molto: in uno studio su Linux il costo diretto medio era di 3,8 µs, quello indiretto variava da alcuni microsecondi a oltre un millisecondo, secondo la quantità di memoria usata e l'ordine degli accessi <span class="cita">[<a href="bibliografia.html#li07">Li 2007</a>]</span>. Il problema era noto da tempo: già nel 1990 si osservava che le operazioni dei sistemi operativi non accelerano quanto i processori, perché dipendono dalla banda della memoria e dalle attese del disco <span class="cita">[<a href="bibliografia.html#ousterhout90">Ousterhout 1990</a>]</span>.</p>
+
+<p>Il Cortex-M33 dell'RP2350 accede direttamente alla SRAM interna, senza cache dati. L'effetto indiretto si limita alla cache XIP, che conserva istruzioni e costanti lette dalla Flash esterna <span class="cita">[<a href="bibliografia.html#rp2350">RP2350</a>]</span>, e il costo diventa piccolo e quasi costante. Per un sistema real-time la prevedibilità vale più della velocità media.</p>
+
+<h3 id="efficienza"><span class="num">5.6.2</span> Quanto tempo resta ai task</h3>
+
+<p>Con lo scheduling Round-Robin e quanto di tempo <math display="inline"><mrow><mi>q</mi></mrow></math>, la frazione di CPU utile è</p>
+<div class="formula"><math display="block"><mrow><mi>η</mi><mo>=</mo><mfrac><mrow><mi>q</mi></mrow><mrow><mi>q</mi><mo>+</mo><mi>δ</mi></mrow></mfrac></mrow></math></div>
+<p>Ridurre <math display="inline"><mrow><mi>q</mi></mrow></math> migliora la reattività ma diminuisce <math display="inline"><mrow><mi>η</mi></mrow></math>. Con task periodici a priorità fissa, invece, conviene attribuire il costo a chi lo provoca. Se un task non si sospende durante l'esecuzione, ogni sua attivazione causa al più due cambi di contesto: uno quando subentra, uno quando termina. Il suo tempo di esecuzione va quindi corretto, e l'utilizzazione del processore diventa <span class="cita">[<a href="bibliografia.html#buttazzo">Buttazzo</a>]</span></p>
+<div class="formula"><math display="block"><mrow><mi>C</mi><msub><mo>&#x27;</mo><mi>i</mi></msub><mo>=</mo><msub><mi>C</mi><mi>i</mi></msub><mo>+</mo><mn>2</mn><mi>δ</mi><mspace width="2em"/><mi>U</mi><mo>&#x27;</mo><mo>=</mo><munderover><mo movablelimits="false">∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mrow><mi>n</mi></mrow></munderover><mfrac><mrow><msub><mi>C</mi><mi>i</mi></msub><mo>+</mo><mn>2</mn><mi>δ</mi></mrow><mrow><msub><mi>T</mi><mi>i</mi></msub></mrow></mfrac></mrow></math></div>
+
+<div class="riq ese" id="ese-overhead"><p class="testa"><b>Esempio 5.1</b> Un controllo a 10 kHz</p>
+<p>Un anello di controllo di un motore ha periodo <math display="inline"><mrow><mi>T</mi><mo>=</mo><mn>100</mn></mrow></math> µs. Con <math display="inline"><mrow><mi>δ</mi><mo>=</mo><mn>1,77</mn></mrow></math> µs, valore misurato nella <a href="#misure">§ 5.9</a>, i soli cambi di contesto occupano <math display="inline"><mrow><mn>2</mn><mo>·</mo><mn>1,77</mn><mo>/</mo><mn>100</mn><mo>=</mo><mn>3,5</mn><mo>%</mo></mrow></math> della CPU. Lo stesso task a 1 kHz ne occuperebbe lo 0,35%. È un limite inferiore: non comprende la FPU né la system call con cui il task torna in attesa. Il costo è trascurabile per la maggior parte dei task, ma cresce in proporzione alla frequenza: oltre qualche decina di kilohertz è preferibile lavorare direttamente nel gestore dell'interruzione.</p>
+</div>
+
+<h2 id="armv8m"><span class="num">5.7</span> Il meccanismo hardware di Armv8-M</h2>
+
+<h3 id="modi"><span class="num">5.7.1</span> Due modi, due livelli di privilegio, due stack</h3>
+
+<p>Il Cortex-M33 distingue <b>chi</b> esegue e <b>con quali diritti</b>. In <i>Thread mode</i> esegue il codice ordinario, che può essere privilegiato o no secondo il bit <code>CONTROL.nPRIV</code>. In <i>Handler mode</i> eseguono i gestori delle eccezioni, sempre privilegiati. Un programma non privilegiato non può modificare <code>CONTROL.nPRIV</code>: l'unico modo di entrare nel kernel è un'eccezione <span class="cita">[<a href="bibliografia.html#armv8m">Arm DDI 0553</a>]</span>.</p>
+
+<figure id="fig-modi"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 300" role="img" aria-label="Modi di esecuzione di Armv8-M. Ogni passaggio verso Handler mode è compiuto dall&#x27;hardware, che fissa anche lo stack da usare."><defs><marker id="pi3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="130" y="16" text-anchor="middle">Thread mode</text><text class="tb" x="700" y="16" text-anchor="middle">Handler mode</text><rect class="us" x="0" y="30" width="260" height="110" rx="0"/><text class="tb" x="16" y="56" text-anchor="start">Non privilegiato</text><text class="t" x="16" y="80" text-anchor="start">Task utente</text><text class="t" x="16" y="97" text-anchor="start">Stack: PSP</text><text class="t" x="16" y="114" text-anchor="start">CONTROL.nPRIV = 1</text><rect class="kr" x="0" y="170" width="260" height="110" rx="0"/><text class="tb" x="16" y="196" text-anchor="start">Privilegiato</text><text class="t" x="16" y="220" text-anchor="start">Avvio (MSP), Idle e driver (PSP)</text><text class="t" x="16" y="237" text-anchor="start">CONTROL.nPRIV = 0</text><rect class="kr" x="560" y="30" width="280" height="250" rx="0"/><text class="tb" x="576" y="56" text-anchor="start">Sempre privilegiato</text><text class="t" x="576" y="82" text-anchor="start">Gestori di SVC, SysTick, PendSV,</text><text class="t" x="576" y="99" text-anchor="start">interruzioni e guasti</text><text class="t" x="576" y="116" text-anchor="start"></text><text class="t" x="576" y="133" text-anchor="start">Stack: sempre MSP</text><text class="t" x="576" y="150" text-anchor="start">IPSR = numero dell&#x27;eccezione</text><path class="lh" d="M260 66L556 66" marker-end="url(#ph3)"/><text class="t" x="408" y="56" text-anchor="middle">SVC, interruzione, guasto</text><path class="lh" d="M560 108L264 108" marker-end="url(#ph3)"/><text class="t" x="408" y="128" text-anchor="middle">BX LR con EXC_RETURN</text><path class="lh" d="M260 206L556 206" marker-end="url(#ph3)"/><path class="lh" d="M560 244L264 244" marker-end="url(#ph3)"/><text class="tp" x="408" y="196" text-anchor="middle">stesse regole</text></svg></div><figcaption><b>Figura 5.3</b> Modi di esecuzione di Armv8-M. Ogni passaggio verso Handler mode è compiuto dall'hardware, che fissa anche lo stack da usare.</figcaption></figure>
+
+<p>Esistono due puntatori allo stack: <code>MSP</code> (<i>main</i>) per i gestori e <code>PSP</code> (<i>process</i>) per i task. La separazione è ciò che rende sicuro il modello a interruzioni: un task che corrompe il proprio puntatore non può sottrarre lo stack al kernel.</p>
+
+<h3 id="ingresso"><span class="num">5.7.2</span> Che cosa fa l'hardware all'ingresso</h3>
+
+<p>Quando accetta un'eccezione mentre esegue un task, il processore compie da solo queste operazioni:</p>
+<ol>
+<li>scrive sullo stack del task i registri caller-saved, il program counter e lo stato, cioè il <dfn>frame</dfn> della <a href="#fig-frame">figura 5.4</a>;</li>
+<li>passa in Handler mode e seleziona <code>MSP</code>;</li>
+<li>carica in <code>LR</code> un valore speciale, <code>EXC_RETURN</code>;</li>
+<li>legge dalla tabella dei vettori l'indirizzo del gestore e vi salta.</li>
+</ol>
+
+<figure id="fig-frame"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 470" role="img" aria-label="Il frame salvato dall&#x27;hardware. Se lo stack non è allineato a 8 byte, il processore inserisce prima una parola di riempimento e lo annota nel bit 9 di xPSR."><defs><marker id="pi4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk4" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="210" y="18" text-anchor="middle">Frame di base: 8 parole, 32 byte</text><text class="tb" x="630" y="18" text-anchor="middle">Frame esteso: 26 parole, 104 byte</text><rect class="us" x="110" y="40" width="200" height="24" rx="0"/><text class="tp" x="210.0" y="56.5" text-anchor="middle">dati del task</text><rect class="hw" x="110" y="64" width="200" height="24" rx="0"/><text class="tm" x="210.0" y="80.5" text-anchor="middle">xPSR</text><text class="tm" x="100" y="80" text-anchor="end">+28</text><rect class="hw" x="110" y="88" width="200" height="24" rx="0"/><text class="tm" x="210.0" y="104.5" text-anchor="middle">PC di ritorno</text><text class="tm" x="100" y="104" text-anchor="end">+24</text><rect class="hw" x="110" y="112" width="200" height="24" rx="0"/><text class="tm" x="210.0" y="128.5" text-anchor="middle">LR</text><text class="tm" x="100" y="128" text-anchor="end">+20</text><rect class="hw" x="110" y="136" width="200" height="24" rx="0"/><text class="tm" x="210.0" y="152.5" text-anchor="middle">R12</text><text class="tm" x="100" y="152" text-anchor="end">+16</text><rect class="hw" x="110" y="160" width="200" height="24" rx="0"/><text class="tm" x="210.0" y="176.5" text-anchor="middle">R3</text><text class="tm" x="100" y="176" text-anchor="end">+12</text><rect class="hw" x="110" y="184" width="200" height="24" rx="0"/><text class="tm" x="210.0" y="200.5" text-anchor="middle">R2</text><text class="tm" x="100" y="200" text-anchor="end">+8</text><rect class="hw" x="110" y="208" width="200" height="24" rx="0"/><text class="tm" x="210.0" y="224.5" text-anchor="middle">R1</text><text class="tm" x="100" y="224" text-anchor="end">+4</text><rect class="hw" x="110" y="232" width="200" height="24" rx="0"/><text class="tm" x="210.0" y="248.5" text-anchor="middle">R0</text><text class="tm" x="100" y="248" text-anchor="end">+0</text><path class="l" d="M360 256L314 256" marker-end="url(#pi4)"/><text class="t" x="366" y="261" text-anchor="start">PSP dopo</text><path class="l" d="M360 64L314 64" marker-end="url(#pi4)"/><text class="t" x="366" y="69" text-anchor="start">PSP prima</text><rect class="us" x="530" y="40" width="200" height="24" rx="0"/><text class="tp" x="630.0" y="56.5" text-anchor="middle">dati del task</text><rect class="vu" x="530" y="64" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="80.5" text-anchor="middle">riservata</text><text class="tm" x="520" y="80" text-anchor="end">+100</text><rect class="vu" x="530" y="88" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="104.5" text-anchor="middle">FPSCR</text><text class="tm" x="520" y="104" text-anchor="end">+96</text><rect class="vu" x="530" y="112" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="128.5" text-anchor="middle">S15</text><text class="tm" x="520" y="128" text-anchor="end">+92</text><rect class="vu" x="530" y="136" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="152.5" text-anchor="middle">…</text><rect class="vu" x="530" y="160" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="176.5" text-anchor="middle">S0</text><text class="tm" x="520" y="176" text-anchor="end">+32</text><rect class="hw" x="530" y="184" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="200.5" text-anchor="middle">xPSR</text><text class="tm" x="520" y="200" text-anchor="end">+28</text><rect class="hw" x="530" y="208" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="224.5" text-anchor="middle">PC di ritorno</text><text class="tm" x="520" y="224" text-anchor="end">+24</text><rect class="hw" x="530" y="232" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="248.5" text-anchor="middle">LR</text><text class="tm" x="520" y="248" text-anchor="end">+20</text><rect class="hw" x="530" y="256" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="272.5" text-anchor="middle">R12</text><text class="tm" x="520" y="272" text-anchor="end">+16</text><rect class="hw" x="530" y="280" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="296.5" text-anchor="middle">R3</text><text class="tm" x="520" y="296" text-anchor="end">+12</text><rect class="hw" x="530" y="304" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="320.5" text-anchor="middle">R2</text><text class="tm" x="520" y="320" text-anchor="end">+8</text><rect class="hw" x="530" y="328" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="344.5" text-anchor="middle">R1</text><text class="tm" x="520" y="344" text-anchor="end">+4</text><rect class="hw" x="530" y="352" width="200" height="24" rx="0"/><text class="tm" x="630.0" y="368.5" text-anchor="middle">R0</text><text class="tm" x="520" y="368" text-anchor="end">+0</text><path class="l" d="M738 66h6V182h-6"/><text class="t" x="751" y="111.5" text-anchor="start">spazio riservato,</text><text class="t" x="751" y="128.5" text-anchor="start">scritto solo se</text><text class="t" x="751" y="145.5" text-anchor="start">serve (lazy)</text><path class="l" d="M738 186h6V374h-6"/><text class="t" x="751" y="276.0" text-anchor="start">scritto</text><text class="t" x="751" y="293.0" text-anchor="start">subito</text><path class="l" d="M780 390L700 380" marker-end="url(#pi4)"/><text class="t" x="784" y="396" text-anchor="start">PSP dopo</text><path class="l" d="M40 300L40 60" marker-end="url(#pi4)"/><text class="tp" x="20" y="326" text-anchor="start">indirizzi</text><text class="tp" x="20" y="342" text-anchor="start">crescenti</text><text class="t" x="110" y="400" text-anchor="start">Ordine fisso, stabilito dall&#x27;architettura.</text><text class="t" x="110" y="420" text-anchor="start">PC e xPSR salvati permettono di riprendere</text><text class="t" x="110" y="440" text-anchor="start">da qualunque istruzione.</text></svg></div><figcaption><b>Figura 5.4</b> Il frame salvato dall'hardware. Se lo stack non è allineato a 8 byte, il processore inserisce prima una parola di riempimento e lo annota nel bit 9 di xPSR.</figcaption></figure>
+
+<p>Il gestore termina con un normale salto a <code>LR</code>. Il valore <code>EXC_RETURN</code>, però, non è un indirizzo: il processore lo riconosce e compie il percorso inverso. I suoi bit dicono dove si trova il frame e quale forma ha.</p>
+
+<figure id="fig-excret"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 250" role="img" aria-label="Struttura di EXC_RETURN. In ciano i tre campi che descrivono il ritorno; gli altri riguardano soprattutto la Security Extension."><defs><marker id="pi5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk5" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tp" x="85.0" y="18" text-anchor="middle">31…24</text><rect class="us" x="20" y="28" width="130" height="42" rx="0"/><text class="tb" x="85.0" y="45.0" text-anchor="middle">0xFF</text><text class="tp" x="85.0" y="62.0" text-anchor="middle">prefisso</text><text class="tp" x="210.0" y="18" text-anchor="middle">23…7</text><rect class="us" x="150" y="28" width="120" height="42" rx="0"/><text class="tb" x="210.0" y="45.0" text-anchor="middle">1…1</text><text class="tp" x="210.0" y="62.0" text-anchor="middle">riservati</text><text class="tp" x="308.0" y="18" text-anchor="middle">6</text><rect class="us" x="270" y="28" width="76" height="42" rx="0"/><text class="tb" x="308.0" y="53.5" text-anchor="middle">S</text><text class="tp" x="384.0" y="18" text-anchor="middle">5</text><rect class="us" x="346" y="28" width="76" height="42" rx="0"/><text class="tb" x="384.0" y="53.5" text-anchor="middle">DCRS</text><text class="tp" x="467.0" y="18" text-anchor="middle">4</text><rect class="hw" x="422" y="28" width="90" height="42" rx="0"/><text class="tb" x="467.0" y="53.5" text-anchor="middle">FType</text><text class="tp" x="557.0" y="18" text-anchor="middle">3</text><rect class="hw" x="512" y="28" width="90" height="42" rx="0"/><text class="tb" x="557.0" y="53.5" text-anchor="middle">Mode</text><text class="tp" x="647.0" y="18" text-anchor="middle">2</text><rect class="hw" x="602" y="28" width="90" height="42" rx="0"/><text class="tb" x="647.0" y="53.5" text-anchor="middle">SPSEL</text><text class="tp" x="722.0" y="18" text-anchor="middle">1</text><rect class="us" x="692" y="28" width="60" height="42" rx="0"/><text class="tb" x="722.0" y="53.5" text-anchor="middle">0</text><text class="tp" x="790.0" y="18" text-anchor="middle">0</text><rect class="us" x="752" y="28" width="76" height="42" rx="0"/><text class="tb" x="790.0" y="53.5" text-anchor="middle">ES</text><path class="l" d="M467.0 72V112H397.0"/><text class="t" x="391.0" y="116" text-anchor="end">FType: 0 = frame esteso con FPU, 1 = frame di base</text><path class="l" d="M557.0 72V146H397.0"/><text class="t" x="391.0" y="150" text-anchor="end">Mode: 0 = Handler mode, 1 = Thread mode</text><path class="l" d="M647.0 72V180H397.0"/><text class="t" x="391.0" y="184" text-anchor="end">SPSEL: 0 = il frame è su MSP, 1 = il frame è su PSP</text><text class="tm" x="20" y="232" text-anchor="start">0xFFFFFFFD = Thread, PSP, senza FPU</text><text class="tm" x="450" y="232" text-anchor="start">0xFFFFFFED = Thread, PSP, con FPU</text></svg></div><figcaption><b>Figura 5.5</b> Struttura di EXC_RETURN. In ciano i tre campi che descrivono il ritorno; gli altri riguardano soprattutto la Security Extension.</figcaption></figure>
+
+<p>Si osservi la potenza di questo schema. Il ritorno da un'eccezione consuma il frame a cui punta <code>PSP</code>, chiunque ve lo abbia messo. <b>Se il gestore cambia <code>PSP</code> prima di uscire, il processore ritorna in un altro task.</b> L'intero cambio di contesto dei Cortex-M si fonda su questa osservazione.</p>
+
+<h3 id="lazy"><span class="num">5.7.3</span> Salvataggio pigro della FPU</h3>
+
+<p>Se il task ha usato la FPU, il frame comprende anche <code>S0–S15</code> e <code>FPSCR</code>. Scriverli a ogni interruzione aumenterebbe la latenza, spesso inutilmente. Con il <i>lazy stacking</i> il processore <b>riserva</b> lo spazio senza riempirlo e annota che il salvataggio è in sospeso. Se il gestore esegue un'istruzione in virgola mobile, la scrittura avviene in quel momento; altrimenti non avviene mai.</p>
+
+<p>La tecnica giova alle interruzioni semplici, non al cambio di contesto. Quando il kernel salva <code>S16–S31</code> esegue un'istruzione FPU, e questo completa anche il salvataggio rimasto in sospeso.</p>
+
+<h3 id="basepri"><span class="num">5.7.4</span> Priorità e mascheramento</h3>
+
+<p>Ogni eccezione ha una priorità numerica, e <b>un numero minore indica un'urgenza maggiore</b>. Il registro <code>BASEPRI</code> maschera tutte le eccezioni con priorità numerica maggiore o uguale al suo valore, lasciando passare le altre. È uno strumento più fine di <code>PRIMASK</code>, che blocca ogni interruzione ordinaria.</p>
+
+<figure id="fig-priorita"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 316" role="img" aria-label="Gerarchia delle priorità in MagentaRTOS. La soglia di BASEPRI separa le interruzioni che possono chiamare il kernel da quelle che non devono farlo."><defs><marker id="pi6" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph6" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk6" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tp" x="0" y="20" text-anchor="start">Più urgente</text><text class="tm" x="0" y="57" text-anchor="start">0x80</text><rect class="hw" x="60" y="32" width="430" height="38" rx="0"/><text class="t" x="275.0" y="55.5" text-anchor="middle">IRQ hardware (USB, valore predefinito dell&#x27;SDK)</text><text class="tm" x="0" y="121" text-anchor="start">0xA0</text><rect class="kr" x="60" y="96" width="430" height="38" rx="0"/><text class="t" x="275.0" y="119.5" text-anchor="middle">SVCall e IRQ che usano il kernel</text><text class="tm" x="0" y="171" text-anchor="start">0xC0</text><rect class="kr" x="60" y="146" width="430" height="38" rx="0"/><text class="t" x="275.0" y="169.5" text-anchor="middle">SysTick</text><text class="tm" x="0" y="221" text-anchor="start">0xE0</text><rect class="kr" x="60" y="196" width="430" height="38" rx="0"/><text class="t" x="275.0" y="219.5" text-anchor="middle">PendSV</text><text class="tm" x="0" y="271" text-anchor="start">—</text><rect class="us" x="60" y="246" width="430" height="38" rx="0"/><text class="t" x="275.0" y="269.5" text-anchor="middle">Codice dei task (Thread mode)</text><line class="lt" x1="0" y1="81" x2="850" y2="81"/><text class="tm" x="850" y="74" text-anchor="end">BASEPRI = 0xA0</text><path class="l" d="M510 34h6V68h-6"/><text class="t" x="523" y="47.0" text-anchor="start">interrompe anche le</text><text class="t" x="523" y="64.0" text-anchor="start">sezioni critiche del kernel</text><path class="l" d="M510 98h6V232h-6"/><text class="t" x="523" y="161.0" text-anchor="start">sospeso finché il kernel</text><text class="t" x="523" y="178.0" text-anchor="start">è in sezione critica</text><text class="tp" x="0" y="306" text-anchor="start">Meno urgente</text></svg></div><figcaption><b>Figura 5.6</b> Gerarchia delle priorità in MagentaRTOS. La soglia di BASEPRI separa le interruzioni che possono chiamare il kernel da quelle che non devono farlo.</figcaption></figure>
+
+<p>La soglia comporta un contratto. Un'interruzione più urgente di <code>0xA0</code> può arrivare mentre il kernel sta modificando una coda: la sua latenza è minima, ma <b>non deve chiamare alcuna funzione del kernel</b>, perché ne troverebbe le strutture in uno stato incoerente.</p>
+
+<h3 id="pendsv"><span class="num">5.7.5</span> PendSV: chiedere ora, scambiare dopo</h3>
+
+<p>Sarebbe naturale eseguire lo scambio nel gestore del timer, che stabilisce quando il quanto è finito. Si consideri però il caso in cui il timer interrompe un <i>altro</i> gestore, meno urgente. Cambiando task in quel punto, il gestore interrotto resterebbe sospeso finché il vecchio task non viene rieseguito, forse dopo molto tempo. La latenza dell'interruzione dipenderebbe dallo scheduler dei task: esattamente ciò che si voleva evitare.</p>
+
+<p>La soluzione è un'eccezione dedicata, <code>PendSV</code>, con due proprietà:</p>
+<ul>
+<li>si attiva via software, scrivendo un bit (<code>PENDSVSET</code>);</li>
+<li>le si assegna la <b>priorità più bassa</b>, quindi viene eseguita soltanto quando nessun altro gestore è attivo.</li>
+</ul>
+
+<figure id="fig-annidamento"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 330" role="img" aria-label="Il timer chiede il cambio di contesto, ma viene interrotto. PendSV attende la fine di tutti i gestori e poi scambia i task."><defs><marker id="pi7" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph7" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk7" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="t" x="0" y="60" text-anchor="start">IRQ</text><line class="lg" x1="84" y1="70" x2="850" y2="70"/><text class="t" x="0" y="110" text-anchor="start">SysTick</text><line class="lg" x1="84" y1="120" x2="850" y2="120"/><text class="t" x="0" y="160" text-anchor="start">PendSV</text><line class="lg" x1="84" y1="170" x2="850" y2="170"/><text class="tb" x="0" y="220" text-anchor="start">Task A</text><line class="lg" x1="84" y1="230" x2="850" y2="230"/><text class="tb" x="0" y="270" text-anchor="start">Task B</text><line class="lg" x1="84" y1="280" x2="850" y2="280"/><rect class="us" x="90" y="200" width="110" height="28" rx="0"/><text class="tp" x="145.0" y="218.5" text-anchor="middle">esegue</text><rect class="kr" x="212" y="90" width="50" height="28" rx="0"/><rect class="hw" x="262" y="40" width="110" height="28" rx="0"/><text class="tp" x="317.0" y="58.5" text-anchor="middle">gestore</text><rect class="kr" x="372" y="90" width="80" height="28" rx="0"/><text class="tp" x="412.0" y="108.5" text-anchor="middle">conclude</text><rect class="kr" x="464" y="140" width="126" height="28" rx="0"/><text class="tp" x="527.0" y="158.5" text-anchor="middle">cambio</text><rect class="us" x="602" y="250" width="248" height="28" rx="0"/><text class="tp" x="726.0" y="268.5" text-anchor="middle">esegue</text><line class="lt" x1="206" y1="34" x2="206" y2="284"/><line class="lt" x1="596" y1="34" x2="596" y2="284"/><text class="tp" x="206" y="26" text-anchor="middle">salvataggio</text><text class="tp" x="596" y="26" text-anchor="middle">ripristino</text><path class="lk" d="M424 118L470 138" marker-end="url(#pk7)"/><text class="tp" x="612" y="150" text-anchor="start">tail-chaining: nessun ripristino</text><text class="tp" x="612" y="166" text-anchor="start">e risalvataggio intermedio</text><text class="tm" x="214" y="166" text-anchor="start">PENDSVSET = 1</text><path class="lk" d="M236 152L236 122" marker-end="url(#pk7)"/><path class="l" d="M84 306L850 306" marker-end="url(#pi7)"/><text class="tp" x="850" y="324" text-anchor="end">tempo</text></svg></div><figcaption><b>Figura 5.7</b> Il timer chiede il cambio di contesto, ma viene interrotto. PendSV attende la fine di tutti i gestori e poi scambia i task.</figcaption></figure>
+
+<p>Nel passaggio da <code>SysTick</code> a <code>PendSV</code> il processore non ripristina il frame per poi risalvarlo identico: passa direttamente al gestore successivo. Questa ottimizzazione, il <dfn>tail-chaining</dfn>, rende conveniente dividere il lavoro tra due eccezioni.</p>
+
+<div class="riq nota" id="nota-need"><p class="testa"><b>Nota</b> Lo stesso schema in Linux</p>
+<p><code>PENDSVSET</code> svolge il ruolo di <code>TIF_NEED_RESCHED</code>. In entrambi i sistemi un gestore <i>annota</i> che serve un nuovo task e lo scambio avviene più tardi, all'uscita dalle interruzioni. In Linux, se l'interruzione ha colpito codice del kernel, può essere rinviato ancora, fino al ritorno nello spazio utente: dipende da quanto il kernel è configurato come prelazionabile. Linux lo verifica con del codice, il Cortex-M con il proprio controllore di interruzioni.</p>
+</div>
+
+<h2 id="magenta"><span class="num">5.8</span> Il cambio di contesto in MagentaRTOS</h2>
+
+<h3 id="tcb"><span class="num">5.8.1</span> Il descrittore del task</h3>
+
+<p>Il <i>Task Control Block</i> contiene tutto ciò che il kernel sa di un task. Al cambio di contesto servono soltanto i primi campi, che il codice assembly raggiunge con distanze fisse.</p>
+
+<figure class="codice"><figcaption>I campi del TCB usati dall'assembly <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/inc/os_types.h#L262-L270">os_types.h, righe 262–270</a></figcaption><pre tabindex="0"><code><b>typedef</b> <b>struct</b> os_tcb {
+    <i>/* --- Assembly ABI header (fixed offsets on 32-bit ARM) --- */</i>
+    <b>os_stack_t</b>      *stackPtr;         <i>/* Offset 0  */</i>
+    <b>os_stack_t</b>      *stack_base;       <i>/* Offset 4  */</i>
+    <b>uint32_t</b>         stack_size_bytes; <i>/* Offset 8  (always in bytes, multiple of 32) */</i>
+    <b>uint8_t</b>          flags;            <i>/* Offset 12 */</i>
+    <b>uint8_t</b>          state;            <i>/* Offset 13 */</i>
+    <b>os_priority_t</b>    priority;         <i>/* Offset 14 */</i>
+    <b>os_priority_t</b>    base_priority;    <i>/* Offset 15 */</i></code></pre></figure>
+
+<p>Il C e l'assembly condividono così un contratto che nessun compilatore controlla: inserire un campo in testa alla struttura romperebbe il kernel in silenzio. Per questo le distanze sono verificate con <code>_Static_assert</code>, che interrompe la compilazione se cambiano.</p>
+
+<h3 id="passo"><span class="num">5.8.2</span> PendSV, passo per passo</h3>
+
+<p>Il simulatore segue una chiamata a <code>OS_Yield()</code>, con cui il task A cede la CPU al task B. Conviene percorrerlo una prima volta senza FPU, poi attivarla e osservare che cosa cambia.</p>
+
+<figure id="sim-cambio"><div class="sim" id="sim-sim05"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim05.js" defer></script><figcaption><b>Figura 5.8</b> Cambio di contesto da A a B. Gli indirizzi sono di esempio; dimensioni e ordine dei registri sono quelli reali.</figcaption></figure>
+
+<p>Si esaminano ora i punti salienti nel codice vero. La prima operazione è proteggere le strutture del kernel, alzando <code>BASEPRI</code>:</p>
+
+<figure class="codice"><figcaption>Ingresso in sezione critica <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/port/os_port_asm.s#L188-L194">os_port_asm.s, righe 188–194</a></figcaption><pre tabindex="0"><code><b>isr_pendsv:</b>
+    <i>/* Save BASEPRI in R3 and mask kernel exceptions (&gt;= 0xA0) */</i>
+    <b>MRS</b>     R3, BASEPRI
+    <b>MOV</b>     R1, #OS_BASEPRI_KERNEL
+    <b>MSR</b>     BASEPRI_MAX, R1
+    <b>DSB</b>
+    <b>ISB</b></code></pre></figure>
+
+<p>La variante <code>BASEPRI_MAX</code> modifica il registro solo se il nuovo valore è più restrittivo. Le sezioni critiche possono così annidarsi senza che quella interna indebolisca quella esterna. Le barriere <code>DSB</code> e <code>ISB</code> sono una prudenza: quando la priorità di esecuzione <i>aumenta</i>, l'architettura garantisce già l'effetto sulle istruzioni seguenti. Una <code>ISB</code> serve invece quando la si abbassa e si vuole che un'interruzione in attesa sia servita subito.</p>
+
+<p>Segue il salvataggio della seconda metà. Lo stack usato è quello del task (<code>R0</code> contiene <code>PSP</code>), non quello del kernel:</p>
+
+<figure class="codice"><figcaption>Passi 1 e 2 dell'algoritmo: salvataggio <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/port/os_port_asm.s#L245-L260">os_port_asm.s, righe 245–260</a></figcaption><pre tabindex="0"><code>    <i>/* Bounds verified: reload outgoing currentTCB, save Lazy FPU (if active) + core frame */</i>
+    <b>LDR</b>     R1, =currentTCB
+    <b>LDR</b>     R1, [R1]
+
+    <b>TST</b>     LR, <span class="n">#0x10</span>
+    <b>BNE</b>     pendsv_save_core
+    <b>VSTMDB</b>  R0!, {S16-S31}
+    <b>LDR</b>     R2, =g_fpu_last_owner
+    <b>STR</b>     R1, [R2]
+    <b>LDRB</b>    R2, [R1, #TCB_OFF_FLAGS]
+    <b>ORR</b>     R2, R2, <span class="n">#2</span>              <i>/* OS_TASK_FLAG_FPU_ACTIVE */</i>
+    <b>STRB</b>    R2, [R1, #TCB_OFF_FLAGS]
+
+<b>pendsv_save_core:</b>
+    <b>STMDB</b>   R0!, {R4-R11, R12, LR}
+    <b>STR</b>     R0, [R1, #TCB_OFF_STACK_PTR]</code></pre></figure>
+
+<p>Il test sul bit 4 di <code>LR</code> legge il campo <code>FType</code> di <code>EXC_RETURN</code> e stabilisce se il task ha usato la FPU. Anche <code>LR</code> viene salvato: ogni task conserva il proprio <code>EXC_RETURN</code>, perché al ritorno il processore dovrà sapere quale forma ha il suo frame. <code>R12</code> è già nel frame hardware e serve solo da riempimento, affinché le parole siano dieci e lo stack resti allineato a 8 byte.</p>
+
+<figure class="codice"><figcaption>Passi 3 e 4: scelta del task e memoria visibile <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/port/os_port_asm.s#L263-L272">os_port_asm.s, righe 263–272</a></figcaption><pre tabindex="0"><code><i>/* 2. Run O(1) Scheduler (keep R3=prev_basepri and LR on 8-byte aligned MSP) */</i>
+<b>PUSH</b>    {R3, LR}
+<b>BL</b>      OS_Scheduler
+
+<i>/* 3. Reconfigure dynamic MPU (REG 1 stack + REG 2..5 per-task domains) */</i>
+<b>LDR</b>     R0, =currentTCB
+<b>LDR</b>     R0, [R0]
+<b>BL</b>      OS_MPU_Switch
+
+<b>POP</b>     {R3, LR}</code></pre></figure>
+
+<p>Qui il meccanismo incontra la politica. Lo scheduler, una funzione C, si limita ad aggiornare <code>currentTCB</code>. <code>OS_MPU_Switch</code> riprogramma le regioni di memoria accessibili al nuovo task: è l'equivalente, su una MPU, del cambio di tabella delle pagine.</p>
+
+<figure class="codice"><figcaption>Passi 5 e 6: ripristino, con verifica di EXC_RETURN <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/port/os_port_asm.s#L274-L287">os_port_asm.s, righe 274–287</a></figcaption><pre tabindex="0"><code><i>/* 4. Restore incoming task context */</i>
+<b>LDR</b>     R1, =currentTCB
+<b>LDR</b>     R1, [R1]
+<b>LDR</b>     R0, [R1, #TCB_OFF_STACK_PTR]
+
+<b>LDMIA</b>   R0!, {R4-R11, R12, LR}
+
+<i>/* Defense-in-depth: verify restored LR is strictly an allowed Thread/PSP EXC_RETURN */</i>
+<b>LDR</b>     R2, =EXC_RETURN_THREAD_PSP_BASIC
+<b>CMP</b>     LR, R2
+<b>BEQ</b>     pendsv_lr_valid
+<b>LDR</b>     R2, =EXC_RETURN_THREAD_PSP_FPU
+<b>CMP</b>     LR, R2
+<b>BNE</b>     pendsv_restore_corrupt</code></pre></figure>
+
+<p>Prima di usare il valore appena letto, il kernel controlla che sia uno dei due ammessi. Un <code>EXC_RETURN</code> alterato potrebbe chiedere il ritorno in Handler mode, cioè con privilegi pieni. Il salvataggio risiede nello stack del task, quindi il controllo non è superfluo.</p>
+
+<p>Restano da aggiornare <code>PSP</code>, il limite dello stack e il livello di privilegio, dopo di che <code>BX LR</code> compie il passo 7: l'hardware ripristina la prima metà dallo stack di B.</p>
+
+<h3 id="primo"><span class="num">5.8.3</span> Il primo avvio di un task</h3>
+
+<p>Un task mai eseguito non ha un contesto da ripristinare. Invece di trattarlo come caso particolare, il kernel ne <b>costruisce uno artificiale</b>, identico a quello di un task sospeso un istante prima della sua prima istruzione.</p>
+
+<figure class="codice"><figcaption>Costruzione del contesto iniziale <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/port/os_port.c#L368-L394">os_port.c, righe 368–394</a></figcaption><pre tabindex="0"><code><b>os_stack_t</b> *OS_Port_StackInit(<b>void</b> (*task_func)(<b>void</b>), <b>uintptr_t</b> arg, <b>os_stack_t</b> *stack_top) {
+    stack_top = (<b>os_stack_t</b> *)(((<b>uintptr_t</b>)stack_top) &amp; ~(<b>uintptr_t</b>)<span class="n">0x7U</span>);
+
+    <i>/* Hardware Stack Frame (8 words = 32 bytes) */</i>
+    stack_top--; *stack_top = INITIAL_XPSR;
+    stack_top--; *stack_top = (<b>os_stack_t</b>)(<b>uintptr_t</b>)task_func;
+    stack_top--; *stack_top = (<b>os_stack_t</b>)(<b>uintptr_t</b>)OS_TaskExit; <i>/* LR: clean exit */</i>
+    stack_top--; *stack_top = <span class="n">0x12121212UL</span>; <i>/* R12 */</i>
+    stack_top--; *stack_top = <span class="n">0x03030303UL</span>; <i>/* R3  */</i>
+    stack_top--; *stack_top = <span class="n">0x02020202UL</span>; <i>/* R2  */</i>
+    stack_top--; *stack_top = <span class="n">0x01010101UL</span>; <i>/* R1  */</i>
+    stack_top--; *stack_top = (<b>os_stack_t</b>)arg; <i>/* R0: optional task argument */</i>
+
+    <i>/* Software Stack Frame (10 words = 40 bytes, keeps 8-byte AAPCS alignment) */</i>
+    stack_top--; *stack_top = INITIAL_LR;   <i>/* EXC_RETURN */</i>
+    stack_top--; *stack_top = <span class="n">0x00000000UL</span>; <i>/* R12 pad    */</i>
+    stack_top--; *stack_top = <span class="n">0x11111111UL</span>; <i>/* R11 */</i>
+    stack_top--; *stack_top = <span class="n">0x10101010UL</span>; <i>/* R10 */</i>
+    stack_top--; *stack_top = <span class="n">0x09090909UL</span>; <i>/* R9  */</i>
+    stack_top--; *stack_top = <span class="n">0x08080808UL</span>; <i>/* R8  */</i>
+    stack_top--; *stack_top = <span class="n">0x07070707UL</span>; <i>/* R7  */</i>
+    stack_top--; *stack_top = <span class="n">0x06060606UL</span>; <i>/* R6  */</i>
+    stack_top--; *stack_top = <span class="n">0x05050505UL</span>; <i>/* R5  */</i>
+    stack_top--; *stack_top = <span class="n">0x04040404UL</span>; <i>/* R4  */</i>
+
+    <b>return</b> stack_top;
+}</code></pre></figure>
+
+<p>Tre valori meritano attenzione:</p>
+<ul>
+<li>il <b>PC</b> salvato è la funzione del task, da cui l'esecuzione «riprenderà»;</li>
+<li>l'<b>LR</b> salvato punta a <code>OS_TaskExit</code>: se la funzione termina con <code>return</code>, il task si chiude in modo ordinato;</li>
+<li>i registri restanti hanno valori riconoscibili (<code>0x04040404</code>, <code>0x05050505</code>…), utili in fase di debug.</li>
+</ul>
+<p>Unix ricorre allo stesso artificio. Un processo creato con <code>fork</code> possiede uno stack kernel preparato in modo che il primo cambio di contesto lo porti a <code>ret_from_fork</code> <span class="cita">[<a href="bibliografia.html#linux">Linux 6.12</a>]</span>.</p>
+<p>Rimane l'avvio del sistema, quando non esiste alcun task uscente. MagentaRTOS lo riconosce da <code>PSP = 0</code> e salta il salvataggio.</p>
+
+<h3 id="pila"><span class="num">5.8.4</span> Difendere lo stack</h3>
+
+<p>Armv8-M offre i registri <code>PSPLIM</code> e <code>MSPLIM</code>: se il puntatore allo stack scende sotto il limite, il processore genera un errore <i>prima</i> di scrivere. Sembrerebbe sufficiente assegnare a <code>PSPLIM</code> l'inizio dello stack. Non lo è.</p>
+
+<p><code>PSPLIM</code> controlla le operazioni che usano il puntatore allo stack, compreso il salvataggio hardware. Il kernel salva invece la seconda metà attraverso <code>R0</code>, un registro generico che l'hardware non confronta con alcun limite.</p>
+
+<div class="riq ese" id="ese-attacco"><p class="testa"><b>Esempio 5.2</b> Far scrivere il kernel al posto proprio</p>
+<p>Sia <math display="inline"><mrow><mi>b</mi></mrow></math> l'inizio dello stack e si supponga <code>PSPLIM</code> <math display="inline"><mrow><mo>=</mo><mi>b</mi></mrow></math>. Un task ostile usa la FPU, porta <code>SP</code> esattamente a <math display="inline"><mrow><mi>b</mi><mo>+</mo><mn>104</mn></mrow></math> ed esegue la <code>SVC</code> di <code>OS_Yield</code>. Il frame hardware occupa <math display="inline"><mrow><mo>[</mo><mi>b</mi><mo>,</mo><mi>b</mi><mo>+</mo><mn>104</mn><mo>)</mo></mrow></math> e rispetta il limite. Al cambio di contesto il kernel salva altri 104 byte sotto <code>PSP</code>, cioè in <math display="inline"><mrow><mo>[</mo><mi>b</mi><mo>−</mo><mn>104</mn><mo>,</mo><mi>b</mi><mo>)</mo></mrow></math>: memoria di un altro task, sovrascritta con valori che l'attaccante ha scelto e posto in <code>R4–R11</code> e <code>S16–S31</code>. Il task non ha i permessi per scrivere lì, il kernel sì.</p>
+</div>
+
+<p>È un esempio di <dfn>confused deputy</dfn>, un componente privilegiato indotto a usare i propri diritti per conto di altri. La difesa consiste nel fissare il limite più in alto, a <code>stack_base + 104</code>, riservando sempre lo spazio per il salvataggio più grande possibile.</p>
+
+<figure id="fig-pila"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 400" role="img" aria-label="Lo stack di un task sospeso. La riserva in fondo garantisce che anche il salvataggio del kernel resti entro i confini."><defs><marker id="pi8" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph8" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk8" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><rect class="us" x="250" y="30" width="230" height="70" rx="0"/><text class="tb" x="365.0" y="69.5" text-anchor="middle">dati del task</text><rect class="hw" x="250" y="100" width="230" height="74" rx="0"/><text class="tb" x="365.0" y="133.0" text-anchor="middle">frame hardware</text><text class="tp" x="365.0" y="150.0" text-anchor="middle">32 oppure 104 byte</text><rect class="kr" x="250" y="174" width="230" height="56" rx="0"/><text class="tb" x="365.0" y="198.0" text-anchor="middle">S16–S31</text><text class="tp" x="365.0" y="215.0" text-anchor="middle">64 byte, solo con FPU</text><rect class="kr" x="250" y="230" width="230" height="46" rx="0"/><text class="tb" x="365.0" y="249.0" text-anchor="middle">R4–R11, R12, LR</text><text class="tp" x="365.0" y="266.0" text-anchor="middle">40 byte</text><rect class="vu" x="250" y="276" width="230" height="40" rx="0"/><text class="tp" x="365.0" y="300.5" text-anchor="middle">libero</text><rect class="us" x="250" y="316" width="230" height="58" rx="0"/><text class="tb" x="365.0" y="349.5" text-anchor="middle">riserva di 104 byte</text><text class="tm" x="236" y="35" text-anchor="end">stack_base + dimensione</text><path class="l" d="M150 174L244 174" marker-end="url(#pi8)"/><text class="t" x="144" y="179" text-anchor="end">PSP visto da PendSV</text><path class="l" d="M150 276L244 276" marker-end="url(#pi8)"/><text class="tm" x="144" y="281" text-anchor="end">TCB.stackPtr</text><path class="lk" d="M150 316L244 316" marker-end="url(#pk8)"/><text class="tm" x="144" y="321" text-anchor="end">PSPLIM</text><text class="tm" x="236" y="379" text-anchor="end">stack_base</text><path class="l" d="M488 102h6V172h-6"/><text class="t" x="501" y="133.0" text-anchor="start">scritto dall&#x27;hardware</text><text class="t" x="501" y="150.0" text-anchor="start">controllato da PSPLIM</text><path class="l" d="M488 176h6V274h-6"/><text class="t" x="501" y="221.0" text-anchor="start">scritto dal kernel tramite R0</text><text class="t" x="501" y="238.0" text-anchor="start">non controllato da PSPLIM</text><path class="l" d="M488 318h6V372h-6"/><text class="t" x="501" y="341.0" text-anchor="start">anche se SP arriva a PSPLIM,</text><text class="t" x="501" y="358.0" text-anchor="start">il salvataggio resta nello stack</text></svg></div><figcaption><b>Figura 5.9</b> Lo stack di un task sospeso. La riserva in fondo garantisce che anche il salvataggio del kernel resti entro i confini.</figcaption></figure>
+
+<p>Il kernel verifica inoltre, prima di scrivere, che <code>PSP</code> sia allineato e che i due frame rientrino interamente nello stack. I due controlli non sono ridondanti: <code>PSPLIM</code> protegge solo il limite inferiore, mentre un task potrebbe spostare il puntatore <b>oltre la cima</b> del proprio stack.</p>
+
+<h3 id="scrubbing"><span class="num">5.8.5</span> I residui nella FPU</h3>
+
+<p>Si supponga che A usi la FPU e B no. Il ripristino di B non tocca <code>S16–S31</code>, che contengono ancora i valori di A. A B basta eseguire un'istruzione in virgola mobile per leggerli. È lo stesso difetto visto nella <a href="#fpu-linux">§ 5.5.2</a>, con una differenza: qui non serve alcuna esecuzione speculativa, basta un'istruzione ordinaria.</p>
+
+<p>Azzerare sempre 32 registri penalizzerebbe i molti task che non usano la FPU. MagentaRTOS ricorda perciò l'ultimo task che l'ha usata e azzera i registri <b>solo</b> quando il controllo passa a un altro task non privilegiato, privo di un proprio contesto FPU. Tra task che lavorano soltanto con interi il costo si riduce al confronto con un puntatore.</p>
+
+<h2 id="misure"><span class="num">5.9</span> Misure sulla scheda</h2>
+
+<p>I tempi sono stati rilevati su un Raspberry Pi Pico 2 W con <code>DWT_CYCCNT</code>, un contatore che avanza a ogni ciclo di clock. Due task di pari priorità si cedono la CPU a vicenda: il primo legge il contatore subito prima di cedere, il secondo subito dopo aver ripreso. Per ogni prova sono stati raccolti 4000 campioni. Leggere il contatore costa un ciclo. I valori comprendono le istruzioni che provocano l'evento e le relative barriere.</p>
+
+<figure id="fig-misure"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 290" role="img" aria-label="Costo mediano delle operazioni. I task usati nella prova sono privilegiati, non hanno regioni di memoria aggiuntive ed eseguono codice già presente nella cache della Flash."><defs><marker id="pi9" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph9" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk9" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="t" x="0" y="41" text-anchor="start">Ingresso in un&#x27;interruzione</text><rect class="hw" x="220" y="20" width="20.160000000000004" height="32" rx="0"/><text class="tb" x="250.16" y="41" text-anchor="start">18</text><text class="t" x="0" y="95" text-anchor="start">System call minima</text><rect class="kr" x="220" y="74" width="129.92000000000002" height="32" rx="0"/><text class="tb" x="359.92" y="95" text-anchor="start">116</text><text class="t" x="0" y="149" text-anchor="start">PendSV: cambio di contesto</text><rect class="kr" x="220" y="128" width="296.8" height="32" rx="0"/><rect class="vu" x="516.8" y="128" width="78.4" height="32" rx="0"/><text class="tp" x="556.0" y="148.5" text-anchor="middle">FPU</text><text class="tb" x="605.1999999999999" y="149" text-anchor="start">265 (335 con FPU)</text><text class="t" x="0" y="203" text-anchor="start">OS_Yield: SVC + PendSV</text><rect class="kr" x="220" y="182" width="393.12000000000006" height="32" rx="0"/><rect class="vu" x="613.1200000000001" y="182" width="78.4" height="32" rx="0"/><text class="tp" x="652.3200000000002" y="202.5" text-anchor="middle">FPU</text><text class="tb" x="701.5200000000001" y="203" text-anchor="start">351 (421 con FPU)</text><line class="l" x1="220.0" y1="236" x2="220.0" y2="242"/><text class="tp" x="220.0" y="260" text-anchor="middle">0</text><line class="l" x1="332.0" y1="236" x2="332.0" y2="242"/><text class="tp" x="332.0" y="260" text-anchor="middle">100</text><line class="l" x1="444.0" y1="236" x2="444.0" y2="242"/><text class="tp" x="444.0" y="260" text-anchor="middle">200</text><line class="l" x1="556.0" y1="236" x2="556.0" y2="242"/><text class="tp" x="556.0" y="260" text-anchor="middle">300</text><line class="l" x1="668.0" y1="236" x2="668.0" y2="242"/><text class="tp" x="668.0" y="260" text-anchor="middle">400</text><line class="l" x1="220" y1="236" x2="668.0" y2="236"/><text class="tp" x="444.0" y="282" text-anchor="middle">cicli a 150 MHz (150 cicli = 1 µs)</text></svg></div><figcaption><b>Figura 5.10</b> Costo mediano delle operazioni. I task usati nella prova sono privilegiati, non hanno regioni di memoria aggiuntive ed eseguono codice già presente nella cache della Flash.</figcaption></figure>
+
+<div class="scorri" tabindex="0"><table id="tab-misure"><caption><b>Tabella 5.3</b> Cicli misurati a 150 MHz (4000 campioni per riga)</caption>
+<thead><tr><th>Operazione</th><th>Minimo</th><th>Mediana</th><th>99º percentile</th><th>Massimo</th><th>Mediana in µs</th></tr></thead>
+<tbody>
+<tr><td>Ingresso in un'interruzione</td><td>18</td><td>18</td><td>18</td><td>328</td><td>0,12</td></tr>
+<tr><td>System call minima (<code>OS_GetTicks</code>)</td><td>116</td><td>116</td><td>116</td><td>895</td><td>0,77</td></tr>
+<tr><td><code>PendSV</code>, senza FPU</td><td>265</td><td>265</td><td>265</td><td>548</td><td>1,77</td></tr>
+<tr><td><code>PendSV</code>, entrambi i task con FPU</td><td>335</td><td>335</td><td>335</td><td>972</td><td>2,23</td></tr>
+<tr><td><code>OS_Yield</code>, senza FPU</td><td>351</td><td>351</td><td>351</td><td>875</td><td>2,34</td></tr>
+<tr><td><code>OS_Yield</code>, con FPU</td><td>421</td><td>421</td><td>421</td><td>953</td><td>2,81</td></tr>
+</tbody></table></div>
+
+<p>Se ne ricavano quattro osservazioni.</p>
+<ol>
+<li><b>Il comportamento è quasi deterministico.</b> Minimo, mediana e novantanovesimo percentile coincidono. Il risultato è coerente con una SRAM senza cache e con codice già presente nella cache XIP, in una prova priva di altro carico.</li>
+<li><b>I massimi raccontano altro.</b> Il programma non registra la causa dei pochi valori elevati. Le più probabili sono la prima esecuzione, quando il codice va letto dalla Flash, e l'arrivo di <code>SysTick</code> o di un'interruzione USB durante la misura. Per una garanzia real-time contano questi, non la mediana.</li>
+<li><b>La FPU costa 70 cicli</b>, circa un quarto in più, per salvare e ripristinare 33 registri aggiuntivi.</li>
+<li><b>L'unione costa meno della somma.</b> Una system call (116) e un cambio (265) farebbero 381 cicli, mentre <code>OS_Yield</code> ne richiede 351. Il risparmio è compatibile con il tail-chaining, che evita un ripristino e un salvataggio, ma non lo misura: <code>OS_GetTicks</code> e <code>OS_Yield</code> eseguono codice diverso dentro il kernel.</li>
+</ol>
+
+<div class="riq nota" id="nota-errore"><p class="testa"><b>Nota</b> Un risultato troppo bello</p>
+<p>Nella prima versione dell'esperimento i tempi con e senza FPU risultavano <b>identici</b>: 335 cicli. Il risultato contraddiceva la teoria, quindi era sospetto. Il codice macchina ha rivelato la causa: il compilatore, trovando un'istruzione in virgola mobile in un ramo della funzione, salvava un registro FPU già nel prologo (<code>vpush {d8}</code>). Tutti i task usavano la FPU, compresi quelli che non avrebbero dovuto. Quando una misura e un modello discordano, uno dei due è sbagliato, e non sempre è il modello.</p>
+</div>
+
+<p>L'esperimento è riproducibile: il programma si trova in <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/docs/libro/src/misure/cap05_cambio_contesto.c">cap05_cambio_contesto.c</a> e si compila, in una copia del repository, al posto di <code>Magenta/tests/main.c</code> con <code>TEST=core</code>. Nella copia va tolto da <code>Magenta/CMakeLists.txt</code> il controllo finale <code>check_elf_user_isolation.py</code>, che pretende i task del sistema completo e respingerebbe questo programma. Ogni avvio esegue le prove una sola volta, prima quelle senza FPU: un task che l'ha usata conserva quel contesto, e falserebbe le ripetizioni.</p>
+
+<h2 id="errori"><span class="num">5.10</span> Errori tipici e compromessi</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 5.4</b> Errori frequenti nella realizzazione di un cambio di contesto</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Assegnare a <code>PendSV</code> una priorità alta</td><td>lo scambio interrompe altri gestori a metà</td><td>usare sempre la priorità minima</td></tr>
+<tr><td>Chiamare il kernel da un'interruzione sopra la soglia di <code>BASEPRI</code></td><td>code dello scheduler corrotte, in modo sporadico</td><td>controllare la priorità del chiamante a runtime</td></tr>
+<tr><td>Eseguire <code>SVC</code> in sezione critica</td><td>l'eccezione, mascherata, degenera in <i>HardFault</i></td><td>non invocare system call con <code>BASEPRI</code> alzato</td></tr>
+<tr><td>Trascurare i registri della FPU</td><td>calcoli errati solo quando due task usano la virgola mobile</td><td>esaminare <code>EXC_RETURN.FType</code></td></tr>
+<tr><td>Perdere l'allineamento a 8 byte</td><td>errori nelle funzioni che usano dati a 64 bit</td><td>salvare un numero pari di parole</td></tr>
+<tr><td>Considerare lo stack del task affidabile</td><td>scalata di privilegi</td><td>validare puntatori ed <code>EXC_RETURN</code></td></tr>
+</tbody></table></div>
+
+<p>Alcune scelte restano invece dei veri compromessi. Una soglia di <code>BASEPRI</code> più bassa protegge un maggior numero di interruzioni ma ne aumenta la latenza. I controlli di sicurezza costano decine di cicli a ogni scambio. Lo stack unico risparmia memoria ma impone di riscrivere come macchine a stati le operazioni che attendono. Nessuna di queste scelte è giusta in assoluto: dipende dal valore che il sistema attribuisce a latenza, memoria e isolamento.</p>
+
+<h2 id="riepilogo"><span class="num">5.11</span> Riepilogo</h2>
+<ul>
+<li>Le interruzioni permettono al kernel di riprendere la CPU; il cambio di contesto permette di restituirla in modo trasparente.</li>
+<li>Il contesto è l'insieme minimo di stato condiviso nel tempo. La metà caller-saved si salva a ogni eccezione, la metà callee-saved solo quando cambia il task.</li>
+<li>Un kernel può avere uno stack per thread, come Linux, oppure uno solo, come MagentaRTOS. La scelta determina dove un'operazione può fermarsi.</li>
+<li>Su Armv8-M il ritorno da un'eccezione consuma il frame indicato da <code>PSP</code>: cambiare <code>PSP</code> significa cambiare task.</li>
+<li><code>PendSV</code>, a priorità minima, rinvia lo scambio al momento in cui nessun gestore è attivo. In Linux lo stesso ruolo è di <code>TIF_NEED_RESCHED</code>.</li>
+<li>Su RP2350 un cambio di contesto di MagentaRTOS richiede circa 1,8 µs senza FPU e 2,2 µs con la FPU, con una variabilità molto ridotta in assenza di altro carico.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">5.12</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">5.12.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Classificare come interruzione, trap, fault o abort: la pressione di un tasto; una divisione per zero; l'istruzione <code>SVC</code>; l'accesso a una pagina non ancora caricata; un errore di bus su una scrittura bufferizzata.</li>
+<li>Un task viene interrotto con <code>PSP = 0x20005F40</code>. Calcolare <code>PSP</code> dopo il salvataggio hardware e gli indirizzi a cui si trovano il PC e xPSR salvati, senza e con contesto FPU.</li>
+<li>Interpretare i valori <code>0xFFFFFFED</code>, <code>0xFFFFFFF9</code> e <code>0xFFFFFFF1</code> di <code>EXC_RETURN</code>.</li>
+</ol>
+<h3 id="es-medio"><span class="num">5.12.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Tre task periodici hanno <math display="inline"><mrow><mo>(</mo><msub><mi>C</mi><mi>i</mi></msub><mo>,</mo><msub><mi>T</mi><mi>i</mi></msub><mo>)</mo></mrow></math> pari a <math display="inline"><mrow><mo>(</mo><mn>0,2</mn><mo>;</mo><mspace width=".17em"/><mn>1</mn><mo>)</mo></mrow></math>, <math display="inline"><mrow><mo>(</mo><mn>1</mn><mo>;</mo><mspace width=".17em"/><mn>5</mn><mo>)</mo></mrow></math> e <math display="inline"><mrow><mo>(</mo><mn>4</mn><mo>;</mo><mspace width=".17em"/><mn>20</mn><mo>)</mo></mrow></math> ms. Calcolare l'utilizzazione con e senza il costo dei cambi di contesto, con <math display="inline"><mrow><mi>δ</mi><mo>=</mo><mn>2,35</mn></mrow></math> µs.</li>
+<li>Un collega propone di assegnare a <code>PendSV</code> la priorità <code>0x80</code>, «così il cambio di contesto è più veloce». Descrivere una sequenza di eventi che corrompe il kernel.</li>
+<li>In un sistema con un solo stack kernel l'uso massimo dei gestori è: USB (<code>0x80</code>) 200 byte, <code>SVCall</code> (<code>0xA0</code>) 600, <code>SysTick</code> (<code>0xC0</code>) 120, <code>PendSV</code> (<code>0xE0</code>) 160. I gestori non eseguono <code>SVC</code> né usano la FPU. Determinare l'uso massimo dello stack kernel.</li>
+<li>Perché <code>__switch_to_asm</code> di Linux salva solo sei registri generali, mentre il salvataggio di MagentaRTOS ne comprende otto più <code>LR</code>, e l'hardware altri otto?</li>
+</ol>
+<h3 id="es-alto"><span class="num">5.12.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="8">
+<li>Dimostrare che i callee-saved sono necessari: costruire due task, ciascuno corretto se eseguito da solo, che producono un risultato errato se <code>PendSV</code> omette il salvataggio di <code>R4–R11</code>.</li>
+<li>Con <code>PSPLIM = stack_base</code>, calcolare quale intervallo di memoria può sovrascrivere un task che <b>non</b> usa la FPU, e da quale valore di <code>SP</code>. Il risultato cambia se il kernel esegue i controlli sui limiti prima di salvare?</li>
+<li>Progettare la conversione di MagentaRTOS al modello a processi. Indicare quali strutture cambiano, che cosa accade a <code>MSP</code> durante lo scambio e quanta memoria servirebbe per undici task con stack kernel da 1 KB.</li>
+<li><i>Laboratorio.</i> Ripetere le misure con due task non privilegiati dotati di quattro regioni MPU ciascuno. Prevedere l'effetto prima di misurare e discutere le differenze.</li>
+</ol>
+
+<h2 id="letture"><span class="num">5.13</span> Letture consigliate</h2>
+<ul>
+<li>Il capitolo sulla <i>Limited Direct Execution</i> introduce lo stesso problema dal punto di vista di Unix <span class="cita">[<a href="bibliografia.html#ostep">OSTEP</a>]</span>.</li>
+<li>Il codice di xv6 mostra un cambio di contesto completo in poche decine di righe <span class="cita">[<a href="bibliografia.html#xv6">xv6</a>]</span>.</li>
+<li>Il confronto tra modello a processi e modello a interruzioni è svolto, con misure, sul kernel Fluke <span class="cita">[<a href="bibliografia.html#fluke">Ford 1999</a>]</span>.</li>
+<li>Per il comportamento esatto delle eccezioni fa fede il manuale dell'architettura <span class="cita">[<a href="bibliografia.html#armv8m">Arm DDI 0553</a>]</span>; per il microcontrollore, il suo datasheet <span class="cita">[<a href="bibliografia.html#rp2350">RP2350</a>]</span>.</li>
+</ul>
+
+</article>
+
+</main>
+</body>
+</html>

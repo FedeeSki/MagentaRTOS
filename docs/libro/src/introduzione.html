@@ -1,0 +1,15 @@
+<p class="attacco">Un sistema operativo si capisce davvero quando si può seguire un'istruzione dal codice utente fino al registro hardware che la rende possibile. Questo libro percorre quella strada due volte: prima con la teoria, che vale per ogni sistema, poi con un kernel reale, piccolo abbastanza da essere letto per intero.</p>
+
+<p>Il testo si rivolge a chi conosce il linguaggio C e i fondamenti dell'architettura dei calcolatori. Ogni capitolo parte da un problema, ne costruisce la soluzione teorica, mostra come la realizzano Unix e Linux e infine la esamina in <b>MagentaRTOS</b>, un microkernel real-time per il processore Arm Cortex-M33 del Raspberry Pi Pico 2 W. Ciò che MagentaRTOS non possiede, come la memoria virtuale o <code>fork</code>, è trattato comunque e dichiarato come tale.</p>
+
+{{indice}}
+
+<h2 id="leggere">Come leggere il libro</h2>
+<p>Negli schemi il colore indica sempre <b>chi compie l'azione</b>:</p>
+<ul class="legenda">
+<li><span class="tassello hw"></span><b>Ciano</b>: l'hardware, senza eseguire istruzioni.</li>
+<li><span class="tassello kr"></span><b>Magenta</b>: il codice del kernel.</li>
+<li><span class="tassello us"></span><b>Grigio</b>: il codice utente e i suoi dati.</li>
+</ul>
+<p>I frammenti di codice sono estratti dai sorgenti nel momento in cui il libro viene generato, e il collegamento accanto al titolo porta al file completo. Le misure sono state eseguite sulla scheda reale; dove compaiono, il testo ne indica le condizioni. Gli esercizi sono divisi in tre livelli e hanno le <a href="soluzioni.html">soluzioni</a> in appendice.</p>
+<p>I capitoli in grigio nell'indice sono in preparazione.</p>

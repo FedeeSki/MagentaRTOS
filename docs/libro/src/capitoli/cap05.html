@@ -1,0 +1,426 @@
+<div class="sommario"><p>Come fa un solo processore a eseguire molti programmi che non sanno di essere interrotti. Dalla definizione di contesto al codice che lo scambia in circa due microsecondi.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>classificare interruzioni ed eccezioni, e calcolarne la latenza;</li>
+<li>definire il contesto di un task e stabilire quali registri è necessario salvare;</li>
+<li>confrontare il cambio di contesto di Linux con quello di un RTOS;</li>
+<li>leggere un gestore <code>PendSV</code> reale e stimarne il costo in uno schedule.</li>
+</ul>
+<p><b>Prerequisiti:</b> linguaggio C, registri e stack, convenzioni di chiamata.</p>
+</div>
+
+<h2 id="problema">Il problema: una CPU, molte attività</h2>
+
+<p>Un microcontrollore legge un sensore ogni millisecondo e aggiorna un display. L'aggiornamento richiede 8 ms. La soluzione più semplice è un ciclo infinito, detto <dfn>superloop</dfn>, che esegue le due attività una dopo l'altra:</p>
+
+<pre class="libero"><code>for (;;) {
+    leggi_sensore();      /* 20 µs, da eseguire ogni 1 ms */
+    aggiorna_display();   /* 8 ms                         */
+}</code></pre>
+
+<p>Il programma è corretto dal punto di vista funzionale, ma perde circa sette campioni su otto: finché il display non è aggiornato, il sensore attende. In generale, in un superloop con $n$ attività di durata massima $C_i$, un evento può attendere fino a</p>
+
+$$L_{\text{max}} = \sum_{i=1}^{n} C_i$$
+
+<p>La latenza di ogni attività dipende quindi da <b>tutte</b> le altre, comprese quelle meno importanti. Aggiungere una funzione al sistema può compromettere una scadenza che non la riguarda.</p>
+
+<p>Si vorrebbe invece scrivere ogni attività come se avesse una CPU propria e lasciare a un altro componente la decisione su quando eseguirla. La [[fig-illusione]] mostra questa illusione e la realtà che la sostiene.</p>
+
+<figure id="fig-illusione" data-fig="illusione">Tre task e una sola CPU. Il kernel alterna i flussi abbastanza in fretta, e con sufficiente cura, da rendere invisibili le sospensioni.</figure>
+
+<p>Per costruirla servono due ingredienti distinti:</p>
+<ol>
+<li>un modo per <b>togliere la CPU</b> a un programma che non collabora, ossia le interruzioni;</li>
+<li>un modo per <b>restituirgliela senza che se ne accorga</b>, ossia il cambio di contesto.</li>
+</ol>
+<p>La scelta di <i>quale</i> task eseguire è un problema diverso, lo scheduling, trattato nel [[cap:7]]. La separazione tra il <dfn>meccanismo</dfn>, che esegue lo scambio, e la <dfn>politica</dfn>, che lo decide, è uno dei principi più utili nella progettazione dei sistemi operativi [@ostep].</p>
+
+<h2 id="interruzioni">Interruzioni ed eccezioni</h2>
+
+<h3 id="tassonomia">Una classificazione</h3>
+
+<div class="def" id="def-eccezione" data-titolo="Eccezione">
+<p>Un'<b>eccezione</b> è un evento che devia il flusso di controllo verso un gestore stabilito dal sistema, senza che il programma in esecuzione contenga una chiamata a quel gestore. È <b>sincrona</b> se è causata dall'istruzione in esecuzione, <b>asincrona</b> se la causa è esterna a essa. Un'eccezione asincrona generata da un dispositivo si chiama <b>interruzione</b>.</p>
+</div>
+
+<p>La terminologia varia tra architetture. Arm chiama «eccezione» ogni evento di questo tipo, interruzioni comprese, e in questo libro si segue tale uso. La distinzione che conta è però concettuale, e riguarda il punto in cui l'esecuzione riprende.</p>
+
+<table id="tab-classi">
+<caption>Classi di eccezioni e punto di ripresa</caption>
+<thead><tr><th>Classe</th><th>Origine</th><th>Ripresa</th><th>Esempi</th></tr></thead>
+<tbody>
+<tr><td>Interruzione</td><td>asincrona</td><td>istruzione successiva</td><td>timer, UART, fine di un trasferimento DMA</td></tr>
+<tr><td>Trap</td><td>sincrona, voluta</td><td>istruzione successiva</td><td>system call (<code>SVC</code>, <code>syscall</code>)</td></tr>
+<tr><td>Fault</td><td>sincrona, correggibile</td><td>la stessa istruzione</td><td>page fault in un sistema con memoria virtuale</td></tr>
+<tr><td>Abort</td><td>errore non recuperabile</td><td>nessuna</td><td>errore di bus impreciso, corruzione dello stack</td></tr>
+</tbody></table>
+
+<p>Riprendere dalla <i>stessa</i> istruzione è ciò che rende possibile la paginazione su richiesta: il kernel carica la pagina mancante e l'istruzione, rieseguita, ha successo ([[cap:14]]). Su un sistema privo di memoria virtuale, invece, un accesso vietato è quasi sempre un errore del programma. Il kernel può soltanto terminare il task o riavviarlo ([[cap:17]]).</p>
+
+<div class="def" id="def-precisa" data-titolo="Eccezione precisa">
+<p>Un'eccezione è <b>precisa</b> se, quando il gestore comincia, tutte le istruzioni che precedono il punto di interruzione hanno prodotto i loro effetti e nessuna di quelle successive ne ha prodotti di visibili.</p>
+</div>
+
+<p>La precisione è la proprietà che consente di descrivere lo stato di un programma con un solo valore del program counter. Un'eccezione imprecisa, come l'errore di bus generato da una scrittura ancora in un buffer, non permette di sapere con certezza quale istruzione, e talvolta quale task, l'abbia provocata.</p>
+
+<h3 id="procedura">Perché un'interruzione non è una chiamata di funzione</h3>
+
+<p>Entrambe salvano un indirizzo di ritorno ed eseguono altro codice. La differenza è nel contratto. Una chiamata è <b>concordata</b>: il compilatore sa dove avviene e può disporre i registri di conseguenza. La convenzione di chiamata Arm divide per questo i registri in due gruppi [@aapcs]:</p>
+<ul>
+<li><dfn>caller-saved</dfn> (<code>R0–R3</code>, <code>R12</code>, <code>LR</code>, <code>S0–S15</code>): la funzione chiamata può distruggerli, quindi il chiamante li salva se gli servono;</li>
+<li><dfn>callee-saved</dfn> (<code>R4–R11</code>, <code>SP</code>, <code>S16–S31</code>): la funzione chiamata deve restituirli intatti.</li>
+</ul>
+<p>Un'interruzione, al contrario, cade tra due istruzioni qualsiasi. Il codice interrotto non ha potuto preparare nulla e i suoi registri caller-saved contengono valori vivi. Qualcuno deve salvarli al suo posto. Su Armv8-M lo fa l'hardware, e questa scelta ha una conseguenza notevole: un gestore di interruzione può essere una normale funzione C, perché dal suo punto di vista il chiamante ha rispettato la convenzione.</p>
+
+<h3 id="latenza">Latenza</h3>
+
+<div class="def" id="def-latenza" data-titolo="Latenza di interruzione">
+<p>La <b>latenza di interruzione</b> è l'intervallo tra l'istante in cui un dispositivo segnala l'evento e l'esecuzione della prima istruzione utile del suo gestore.</p>
+</div>
+
+<p>Nel caso peggiore, per un'interruzione di priorità $p$ vale</p>
+$$L_p = L_{\text{masch}} + L_{\text{hw}} + B_p + \sum_{j \in hp(p)} H_j$$
+<p>dove $L_{\text{masch}}$ è la più lunga sezione di codice che tiene mascherata l'interruzione, $L_{\text{hw}}$ il tempo impiegato dal processore per salvare lo stato e raggiungere il gestore, $B_p$ il ritardo dovuto ai gestori di pari priorità, che non si possono interrompere, e $H_j$ la durata dei gestori più urgenti che possono attivarsi nel frattempo (qui si assume che ciascuno si attivi una volta sola; il caso generale richiede l'analisi dei tempi di risposta del [[cap:8]]).</p>
+
+<p>Dei quattro termini, il progettista del kernel governa soprattutto il primo. È la ragione per cui un RTOS si giudica dalla sua sezione critica più lunga, non dalla durata media delle sue operazioni.</p>
+
+<h3 id="nesting">Priorità e annidamento</h3>
+
+<p>Se i gestori non sono interrompibili, un evento urgente attende la fine di quello in corso. Se lo sono, si ottiene l'<dfn>annidamento</dfn>: un gestore può essere a sua volta interrotto da uno più urgente. Il guadagno in latenza si paga in memoria, perché ogni livello attivo occupa stack. Con $m$ livelli di priorità e un solo stack, è sufficiente che la sua dimensione soddisfi</p>
+$$S \ge \sum_{l=1}^{m} (F_l + M_l)$$
+<p>dove $F_l$ è il frame salvato all'ingresso e $M_l$ il massimo uso di stack dei gestori di quel livello. La somma è finita proprio perché gestori dello stesso livello non si interrompono tra loro. È una stima prudente: il valore si raggiunge solo se ogni livello può interrompere tutti quelli meno urgenti. Sui Cortex-M, inoltre, il primo frame occupa lo stack del task interrotto, non quello del kernel.</p>
+
+<p>Per ridurre sia $H_j$ sia $M_l$ si tengono brevi i gestori: servono il dispositivo e affidano il resto a un task, che risvegliano prima di terminare. È l'<dfn>elaborazione differita</dfn>, che in Linux assume la forma di <i>softirq</i> e di gestori eseguiti in un thread ([[cap:18]]).</p>
+
+<h2 id="contesto">Il contesto e la sua invisibilità</h2>
+
+<h3 id="definizione">Che cosa va salvato</h3>
+
+<div class="def" id="def-contesto" data-titolo="Contesto">
+<p>Il <b>contesto</b> di un task è l'insieme minimo di informazioni che, ripristinato, permette al task di proseguire come se non fosse mai stato sospeso.</p>
+</div>
+
+<p>La parola importante è <i>minimo</i>. La memoria del task non fa parte del contesto da copiare, perché nessun altro la modifica: è compito della protezione garantirlo ([[cap:15]]). Restano le risorse che il task <b>condivide nel tempo</b> con gli altri: i registri del processore e la configurazione hardware che dipende da chi è in esecuzione, per esempio lo spazio di indirizzamento.</p>
+
+<div class="teo" id="teo-trasparenza" data-titolo="Trasparenza del cambio di contesto">
+<p>Sia $R$ l'insieme dei registri che un task può leggere. Se tra la sospensione e la ripresa di un task (i) ogni registro di $R$ torna al valore che aveva, (ii) il program counter torna all'istruzione non ancora eseguita, (iii) la memoria privata del task non è modificata e (iv) ogni altro dato che il task legge, come memoria condivisa e periferiche, ha il valore che avrebbe avuto senza sospensione, allora la sequenza di stati osservata dal task coincide con quella di un'esecuzione senza sospensione, a meno del tempo trascorso.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Il processore è una macchina a stati: l'effetto di un'istruzione dipende solo dallo stato $\sigma$ visibile al task, formato da registri, memoria e dati esterni che legge. Sia $\sigma_k$ lo stato dopo $k$ istruzioni e si supponga che la sospensione avvenga in quel punto. Per le quattro ipotesi lo stato alla ripresa è ancora $\sigma_k$, quindi l'istruzione successiva produce lo stesso $\sigma_{k+1}$ dell'esecuzione ininterrotta. Per induzione, lo stesso vale per ogni istruzione seguente e per ogni sospensione successiva. ∎</p>
+
+<p>Le ipotesi hanno ruoli diversi. Le prime tre sono compito del kernel. La (iii) riguarda la memoria in uso: l'area sotto <code>SP</code> è libera, e il kernel può scrivervi il contesto. La (iv) non dipende invece dal kernel: un orologio avanza, e una periferica o una memoria condivisa possono cambiare durante la sospensione. La proposizione mostra che salvare tutto $R$ è <b>sufficiente</b>; che i callee-saved siano anche necessari si dimostra con un controesempio, proposto nell'esercizio 8. La trasparenza riguarda la correttezza del calcolo sequenziale: non dice nulla sulle scadenze, oggetto del [[cap:8]], né sulle corse critiche, oggetto del [[cap:10]].</p>
+
+<h3 id="due-meta">Le due metà del contesto</h3>
+
+<p>Un semplice gestore di interruzione non deve salvare tutti i registri. Se è compilato secondo la convenzione di chiamata, restituisce intatti i callee-saved. Basta quindi proteggere gli altri. Quando però il gestore decide di <b>non tornare</b> al task interrotto ma a un altro, anche i callee-saved vanno salvati, perché sarà un programma diverso a usarli.</p>
+
+<p>Ne deriva una divisione naturale del lavoro in due metà:</p>
+<ul>
+<li>la <b>prima metà</b>, caller-saved, si salva a ogni eccezione;</li>
+<li>la <b>seconda metà</b>, callee-saved, si salva soltanto se cambia il task.</li>
+</ul>
+<p>Le interruzioni sono molto più frequenti dei cambi di task, quindi rinviare la seconda metà riduce il costo del caso comune.</p>
+
+<div class="alg" id="alg-cambio" data-titolo="Cambio di contesto, forma generale">
+<pre><code>CAMBIO(corrente):
+  1  salva i registri callee-saved nello stack di corrente
+  2  corrente.sp ← SP
+  3  prossimo ← SCEGLI()                    // politica: scheduler
+  4  attiva lo spazio di memoria di prossimo // MMU o MPU
+  5  SP ← prossimo.sp
+  6  ripristina i callee-saved dallo stack di prossimo
+  7  ritorna                                 // ma nel flusso di prossimo</code></pre>
+</div>
+
+<p>Il passo 5 è il cuore dell'algoritmo. Prima di esso si esegue «per conto» del task uscente, dopo «per conto» di quello entrante, pur restando nella stessa funzione. È anche il motivo per cui il ritorno al passo 7 non riporta a chi ha chiamato: l'indirizzo di ritorno viene letto da un altro stack. Il costo è $O(1)$, poiché il numero di registri è costante, a condizione che lo sia anche <code>SCEGLI</code>.</p>
+
+<h2 id="modelli">Quanti stack ha il kernel?</h2>
+
+<p>Quando un task entra nel kernel, il codice del kernel ha bisogno di uno stack. Le risposte possibili sono due e definiscono due modelli di esecuzione [@fluke].</p>
+
+<figure id="fig-modelli" data-fig="modelli">I due modelli di esecuzione del kernel. Cambia il luogo in cui si conserva lo stato di un'operazione lasciata a metà.</figure>
+
+<p>Nel <dfn>modello a processi</dfn> ogni thread possiede uno stack utente e uno stack kernel. Una system call può fermarsi in un punto qualsiasi, per esempio in attesa del disco all'interno di tre funzioni annidate: le variabili locali restano sullo stack kernel del thread, in attesa della ripresa. Unix e Linux adottano questo modello. Il prezzo è la memoria, perché serve uno stack kernel per ogni thread, anche inattivo: su Linux a 64 bit sono tipicamente 16 KB.</p>
+
+<p>Nel <dfn>modello a interruzioni</dfn> esiste un solo stack kernel per processore. Quando si cambia task, quello stack deve essere <b>vuoto</b>, quindi un'operazione non può sospendersi a metà di una funzione del kernel. Se deve attendere, salva esplicitamente nel descrittore del task ciò che servirà alla ripresa e termina.</p>
+
+<table id="tab-modelli">
+<caption>Confronto tra i due modelli</caption>
+<thead><tr><th></th><th>A processi</th><th>A interruzioni</th></tr></thead>
+<tbody>
+<tr><td>Memoria kernel per task</td><td>uno stack intero</td><td>solo il descrittore</td></tr>
+<tr><td>Attesa dentro il kernel</td><td>in qualunque punto</td><td>solo alla fine dell'operazione</td></tr>
+<tr><td>Scrittura del codice</td><td>lineare</td><td>stato esplicito</td></tr>
+<tr><td>Uso tipico</td><td>Unix, Linux, Windows NT</td><td>seL4, MagentaRTOS</td></tr>
+</tbody></table>
+
+<p>La scelta non è imposta dalla dimensione della memoria. FreeRTOS, molto diffuso sui microcontrollori, segue di fatto il primo modello: un task che attende su una coda si ferma a metà della funzione <code>xQueueReceive</code>, le cui variabili locali restano sullo stack del task [@freertos]. Se però utente e kernel sono separati, il primo modello richiede un secondo stack per ogni task. MagentaRTOS evita questo costo con il modello a interruzioni, come il microkernel seL4 [@sel4], e usa un solo stack kernel di 2 KB per l'intero sistema.</p>
+
+<h2 id="linux">Il cambio di contesto in Unix e Linux</h2>
+
+<p>Anche Linux salva lo stato in due momenti distinti, ma li divide in modo diverso.</p>
+<ol>
+<li><b>Ingresso nel kernel.</b> A ogni interruzione o system call, il codice di ingresso salva <b>tutti</b> i registri generali dell'utente, callee-saved compresi, in una struttura (<code>pt_regs</code>) in cima allo stack kernel del thread. L'hardware contribuisce solo in piccola parte.</li>
+<li><b>Scambio.</b> Se occorre cambiare thread, la funzione <code>schedule()</code> chiama <code>context_switch()</code>, che cambia lo spazio di indirizzamento e poi, con <code>switch_to</code>, lo stack kernel e i registri callee-saved. Questi ultimi appartengono ormai al codice del kernel, non al programma utente, già al sicuro in <code>pt_regs</code>.</li>
+</ol>
+
+<p>La seconda parte è sorprendentemente breve. Su x86-64 sono sei registri generali salvati con <code>push</code>, lo scambio di <code>rsp</code> e sei <code>pop</code>. Su arm64 si salvano <code>x19–x29</code>, <code>sp</code> e <code>lr</code>, cioè tredici valori [@linux]. Il sistema didattico xv6 fa lo stesso su RISC-V con quattordici registri [@xv6]. In tutti e tre i casi basta la metà callee-saved per la ragione vista nella [[due-meta]]: <code>switch_to</code> è una normale funzione C, invocata in un punto noto al compilatore.</p>
+
+<h3 id="quando">Quando avviene lo scambio</h3>
+
+<p>Un thread cede la CPU in due modi:</p>
+<ul>
+<li><b>volontariamente</b>, quando attende un evento o chiama <code>sched_yield()</code>;</li>
+<li><b>per prelazione</b>, quando il kernel decide che un altro thread deve proseguire.</li>
+</ul>
+<p>Nel secondo caso Linux non esegue lo scambio dentro il gestore del timer. Il gestore imposta un flag, <code>TIF_NEED_RESCHED</code>, che viene esaminato in un punto sicuro, tipicamente all'uscita dall'interruzione. L'idea di <b>chiedere</b> un cambio di contesto e di <b>rinviarlo</b> a un momento opportuno tornerà nella [[pendsv]], realizzata in hardware.</p>
+
+<h3 id="fpu-linux">La FPU: una lezione di sicurezza</h3>
+
+<p>I registri in virgola mobile e vettoriali sono molti e la maggior parte dei thread non li usa. Per anni i kernel li hanno perciò gestiti in modo <dfn>pigro</dfn> (<i>lazy</i>): al cambio di contesto si lasciavano i valori del vecchio thread, disabilitando la FPU. Al primo uso, un'eccezione avvisava il kernel, che solo allora effettuava lo scambio.</p>
+
+<p>Nel 2018 l'attacco <i>LazyFP</i> (CVE-2018-3665) mostrò che su molti processori Intel l'esecuzione speculativa poteva leggere quei registri prima che l'eccezione avesse effetto, rivelando per esempio chiavi AES di un altro processo [@lazyfp]. Linux adottava già da circa due anni lo scambio immediato (<i>eager</i>) come scelta predefinita, anche perché le istruzioni moderne lo avevano reso conveniente. Le versioni attuali salvano subito i registri del thread uscente e caricano quelli del nuovo prima di tornare nello spazio utente [@linux]: il rinvio è sicuro, perché nessun programma utente viene eseguito nel frattempo. La lezione è generale: <b>rinviare la pulizia di uno stato condiviso significa lasciare in giro i dati di qualcun altro</b>. Un problema analogo, senza alcuna speculazione, si presenta sui microcontrollori ([[scrubbing]]).</p>
+
+<h2 id="costo">Quanto costa</h2>
+
+<h3 id="diretto">Costo diretto e indiretto</h3>
+
+<p>Il <b>costo diretto</b> $\delta$ è il tempo di CPU impiegato per salvare, scegliere e ripristinare. Il <b>costo indiretto</b> è la perdita di prestazioni successiva, dovuta a cache, TLB e predittori di salto che contengono i dati del task precedente. Su un sistema con cache il secondo può superare il primo di molto: in uno studio su Linux il costo diretto medio era di 3,8 µs, quello indiretto variava da alcuni microsecondi a oltre un millisecondo, secondo la quantità di memoria usata e l'ordine degli accessi [@li07]. Il problema era noto da tempo: già nel 1990 si osservava che le operazioni dei sistemi operativi non accelerano quanto i processori, perché dipendono dalla banda della memoria e dalle attese del disco [@ousterhout90].</p>
+
+<p>Il Cortex-M33 dell'RP2350 accede direttamente alla SRAM interna, senza cache dati. L'effetto indiretto si limita alla cache XIP, che conserva istruzioni e costanti lette dalla Flash esterna [@rp2350], e il costo diventa piccolo e quasi costante. Per un sistema real-time la prevedibilità vale più della velocità media.</p>
+
+<h3 id="efficienza">Quanto tempo resta ai task</h3>
+
+<p>Con lo scheduling Round-Robin e quanto di tempo $q$, la frazione di CPU utile è</p>
+$$\eta = \frac{q}{q + \delta}$$
+<p>Ridurre $q$ migliora la reattività ma diminuisce $\eta$. Con task periodici a priorità fissa, invece, conviene attribuire il costo a chi lo provoca. Se un task non si sospende durante l'esecuzione, ogni sua attivazione causa al più due cambi di contesto: uno quando subentra, uno quando termina. Il suo tempo di esecuzione va quindi corretto, e l'utilizzazione del processore diventa [@buttazzo]</p>
+$$C'_i = C_i + 2\delta \qquad U' = \sum_{i=1}^{n} \frac{C_i + 2\delta}{T_i}$$
+
+<div class="ese" id="ese-overhead" data-titolo="Un controllo a 10 kHz">
+<p>Un anello di controllo di un motore ha periodo $T = 100$ µs. Con $\delta = 1,77$ µs, valore misurato nella [[misure]], i soli cambi di contesto occupano $2 \cdot 1,77 / 100 = 3,5\%$ della CPU. Lo stesso task a 1 kHz ne occuperebbe lo 0,35%. È un limite inferiore: non comprende la FPU né la system call con cui il task torna in attesa. Il costo è trascurabile per la maggior parte dei task, ma cresce in proporzione alla frequenza: oltre qualche decina di kilohertz è preferibile lavorare direttamente nel gestore dell'interruzione.</p>
+</div>
+
+<h2 id="armv8m">Il meccanismo hardware di Armv8-M</h2>
+
+<h3 id="modi">Due modi, due livelli di privilegio, due stack</h3>
+
+<p>Il Cortex-M33 distingue <b>chi</b> esegue e <b>con quali diritti</b>. In <i>Thread mode</i> esegue il codice ordinario, che può essere privilegiato o no secondo il bit <code>CONTROL.nPRIV</code>. In <i>Handler mode</i> eseguono i gestori delle eccezioni, sempre privilegiati. Un programma non privilegiato non può modificare <code>CONTROL.nPRIV</code>: l'unico modo di entrare nel kernel è un'eccezione [@armv8m].</p>
+
+<figure id="fig-modi" data-fig="modi">Modi di esecuzione di Armv8-M. Ogni passaggio verso Handler mode è compiuto dall'hardware, che fissa anche lo stack da usare.</figure>
+
+<p>Esistono due puntatori allo stack: <code>MSP</code> (<i>main</i>) per i gestori e <code>PSP</code> (<i>process</i>) per i task. La separazione è ciò che rende sicuro il modello a interruzioni: un task che corrompe il proprio puntatore non può sottrarre lo stack al kernel.</p>
+
+<h3 id="ingresso">Che cosa fa l'hardware all'ingresso</h3>
+
+<p>Quando accetta un'eccezione mentre esegue un task, il processore compie da solo queste operazioni:</p>
+<ol>
+<li>scrive sullo stack del task i registri caller-saved, il program counter e lo stato, cioè il <dfn>frame</dfn> della [[fig-frame]];</li>
+<li>passa in Handler mode e seleziona <code>MSP</code>;</li>
+<li>carica in <code>LR</code> un valore speciale, <code>EXC_RETURN</code>;</li>
+<li>legge dalla tabella dei vettori l'indirizzo del gestore e vi salta.</li>
+</ol>
+
+<figure id="fig-frame" data-fig="frame">Il frame salvato dall'hardware. Se lo stack non è allineato a 8 byte, il processore inserisce prima una parola di riempimento e lo annota nel bit 9 di xPSR.</figure>
+
+<p>Il gestore termina con un normale salto a <code>LR</code>. Il valore <code>EXC_RETURN</code>, però, non è un indirizzo: il processore lo riconosce e compie il percorso inverso. I suoi bit dicono dove si trova il frame e quale forma ha.</p>
+
+<figure id="fig-excret" data-fig="excret">Struttura di EXC_RETURN. In ciano i tre campi che descrivono il ritorno; gli altri riguardano soprattutto la Security Extension.</figure>
+
+<p>Si osservi la potenza di questo schema. Il ritorno da un'eccezione consuma il frame a cui punta <code>PSP</code>, chiunque ve lo abbia messo. <b>Se il gestore cambia <code>PSP</code> prima di uscire, il processore ritorna in un altro task.</b> L'intero cambio di contesto dei Cortex-M si fonda su questa osservazione.</p>
+
+<h3 id="lazy">Salvataggio pigro della FPU</h3>
+
+<p>Se il task ha usato la FPU, il frame comprende anche <code>S0–S15</code> e <code>FPSCR</code>. Scriverli a ogni interruzione aumenterebbe la latenza, spesso inutilmente. Con il <i>lazy stacking</i> il processore <b>riserva</b> lo spazio senza riempirlo e annota che il salvataggio è in sospeso. Se il gestore esegue un'istruzione in virgola mobile, la scrittura avviene in quel momento; altrimenti non avviene mai.</p>
+
+<p>La tecnica giova alle interruzioni semplici, non al cambio di contesto. Quando il kernel salva <code>S16–S31</code> esegue un'istruzione FPU, e questo completa anche il salvataggio rimasto in sospeso.</p>
+
+<h3 id="basepri">Priorità e mascheramento</h3>
+
+<p>Ogni eccezione ha una priorità numerica, e <b>un numero minore indica un'urgenza maggiore</b>. Il registro <code>BASEPRI</code> maschera tutte le eccezioni con priorità numerica maggiore o uguale al suo valore, lasciando passare le altre. È uno strumento più fine di <code>PRIMASK</code>, che blocca ogni interruzione ordinaria.</p>
+
+<figure id="fig-priorita" data-fig="priorita">Gerarchia delle priorità in MagentaRTOS. La soglia di BASEPRI separa le interruzioni che possono chiamare il kernel da quelle che non devono farlo.</figure>
+
+<p>La soglia comporta un contratto. Un'interruzione più urgente di <code>0xA0</code> può arrivare mentre il kernel sta modificando una coda: la sua latenza è minima, ma <b>non deve chiamare alcuna funzione del kernel</b>, perché ne troverebbe le strutture in uno stato incoerente.</p>
+
+<h3 id="pendsv">PendSV: chiedere ora, scambiare dopo</h3>
+
+<p>Sarebbe naturale eseguire lo scambio nel gestore del timer, che stabilisce quando il quanto è finito. Si consideri però il caso in cui il timer interrompe un <i>altro</i> gestore, meno urgente. Cambiando task in quel punto, il gestore interrotto resterebbe sospeso finché il vecchio task non viene rieseguito, forse dopo molto tempo. La latenza dell'interruzione dipenderebbe dallo scheduler dei task: esattamente ciò che si voleva evitare.</p>
+
+<p>La soluzione è un'eccezione dedicata, <code>PendSV</code>, con due proprietà:</p>
+<ul>
+<li>si attiva via software, scrivendo un bit (<code>PENDSVSET</code>);</li>
+<li>le si assegna la <b>priorità più bassa</b>, quindi viene eseguita soltanto quando nessun altro gestore è attivo.</li>
+</ul>
+
+<figure id="fig-annidamento" data-fig="annidamento">Il timer chiede il cambio di contesto, ma viene interrotto. PendSV attende la fine di tutti i gestori e poi scambia i task.</figure>
+
+<p>Nel passaggio da <code>SysTick</code> a <code>PendSV</code> il processore non ripristina il frame per poi risalvarlo identico: passa direttamente al gestore successivo. Questa ottimizzazione, il <dfn>tail-chaining</dfn>, rende conveniente dividere il lavoro tra due eccezioni.</p>
+
+<div class="nota" id="nota-need" data-titolo="Lo stesso schema in Linux">
+<p><code>PENDSVSET</code> svolge il ruolo di <code>TIF_NEED_RESCHED</code>. In entrambi i sistemi un gestore <i>annota</i> che serve un nuovo task e lo scambio avviene più tardi, all'uscita dalle interruzioni. In Linux, se l'interruzione ha colpito codice del kernel, può essere rinviato ancora, fino al ritorno nello spazio utente: dipende da quanto il kernel è configurato come prelazionabile. Linux lo verifica con del codice, il Cortex-M con il proprio controllore di interruzioni.</p>
+</div>
+
+<h2 id="magenta">Il cambio di contesto in MagentaRTOS</h2>
+
+<h3 id="tcb">Il descrittore del task</h3>
+
+<p>Il <i>Task Control Block</i> contiene tutto ciò che il kernel sa di un task. Al cambio di contesto servono soltanto i primi campi, che il codice assembly raggiunge con distanze fisse.</p>
+
+{{codice file="Magenta/rtos/inc/os_types.h" da="^typedef struct os_tcb" a="base_priority;" titolo="I campi del TCB usati dall'assembly"}}
+
+<p>Il C e l'assembly condividono così un contratto che nessun compilatore controlla: inserire un campo in testa alla struttura romperebbe il kernel in silenzio. Per questo le distanze sono verificate con <code>_Static_assert</code>, che interrompe la compilazione se cambiano.</p>
+
+<h3 id="passo">PendSV, passo per passo</h3>
+
+<p>Il simulatore segue una chiamata a <code>OS_Yield()</code>, con cui il task A cede la CPU al task B. Conviene percorrerlo una prima volta senza FPU, poi attivarla e osservare che cosa cambia.</p>
+
+<figure id="sim-cambio" data-sim="sim05">Cambio di contesto da A a B. Gli indirizzi sono di esempio; dimensioni e ordine dei registri sono quelli reali.</figure>
+
+<p>Si esaminano ora i punti salienti nel codice vero. La prima operazione è proteggere le strutture del kernel, alzando <code>BASEPRI</code>:</p>
+
+{{codice file="Magenta/rtos/port/os_port_asm.s" da="^isr_pendsv:" a="ISB" titolo="Ingresso in sezione critica"}}
+
+<p>La variante <code>BASEPRI_MAX</code> modifica il registro solo se il nuovo valore è più restrittivo. Le sezioni critiche possono così annidarsi senza che quella interna indebolisca quella esterna. Le barriere <code>DSB</code> e <code>ISB</code> sono una prudenza: quando la priorità di esecuzione <i>aumenta</i>, l'architettura garantisce già l'effetto sulle istruzioni seguenti. Una <code>ISB</code> serve invece quando la si abbassa e si vuole che un'interruzione in attesa sia servita subito.</p>
+
+<p>Segue il salvataggio della seconda metà. Lo stack usato è quello del task (<code>R0</code> contiene <code>PSP</code>), non quello del kernel:</p>
+
+{{codice file="Magenta/rtos/port/os_port_asm.s" da="Bounds verified: reload" a="STR     R0, \[R1, #TCB_OFF_STACK_PTR\]" titolo="Passi 1 e 2 dell'algoritmo: salvataggio"}}
+
+<p>Il test sul bit 4 di <code>LR</code> legge il campo <code>FType</code> di <code>EXC_RETURN</code> e stabilisce se il task ha usato la FPU. Anche <code>LR</code> viene salvato: ogni task conserva il proprio <code>EXC_RETURN</code>, perché al ritorno il processore dovrà sapere quale forma ha il suo frame. <code>R12</code> è già nel frame hardware e serve solo da riempimento, affinché le parole siano dieci e lo stack resti allineato a 8 byte.</p>
+
+{{codice file="Magenta/rtos/port/os_port_asm.s" da="2\. Run O\(1\) Scheduler" a="POP     \{R3, LR\}" titolo="Passi 3 e 4: scelta del task e memoria visibile"}}
+
+<p>Qui il meccanismo incontra la politica. Lo scheduler, una funzione C, si limita ad aggiornare <code>currentTCB</code>. <code>OS_MPU_Switch</code> riprogramma le regioni di memoria accessibili al nuovo task: è l'equivalente, su una MPU, del cambio di tabella delle pagine.</p>
+
+{{codice file="Magenta/rtos/port/os_port_asm.s" da="4\. Restore incoming task" a="BNE     pendsv_restore_corrupt" titolo="Passi 5 e 6: ripristino, con verifica di EXC_RETURN"}}
+
+<p>Prima di usare il valore appena letto, il kernel controlla che sia uno dei due ammessi. Un <code>EXC_RETURN</code> alterato potrebbe chiedere il ritorno in Handler mode, cioè con privilegi pieni. Il salvataggio risiede nello stack del task, quindi il controllo non è superfluo.</p>
+
+<p>Restano da aggiornare <code>PSP</code>, il limite dello stack e il livello di privilegio, dopo di che <code>BX LR</code> compie il passo 7: l'hardware ripristina la prima metà dallo stack di B.</p>
+
+<h3 id="primo">Il primo avvio di un task</h3>
+
+<p>Un task mai eseguito non ha un contesto da ripristinare. Invece di trattarlo come caso particolare, il kernel ne <b>costruisce uno artificiale</b>, identico a quello di un task sospeso un istante prima della sua prima istruzione.</p>
+
+{{codice file="Magenta/rtos/port/os_port.c" da="^os_stack_t \*OS_Port_StackInit" a="^}" titolo="Costruzione del contesto iniziale"}}
+
+<p>Tre valori meritano attenzione:</p>
+<ul>
+<li>il <b>PC</b> salvato è la funzione del task, da cui l'esecuzione «riprenderà»;</li>
+<li>l'<b>LR</b> salvato punta a <code>OS_TaskExit</code>: se la funzione termina con <code>return</code>, il task si chiude in modo ordinato;</li>
+<li>i registri restanti hanno valori riconoscibili (<code>0x04040404</code>, <code>0x05050505</code>…), utili in fase di debug.</li>
+</ul>
+<p>Unix ricorre allo stesso artificio. Un processo creato con <code>fork</code> possiede uno stack kernel preparato in modo che il primo cambio di contesto lo porti a <code>ret_from_fork</code> [@linux].</p>
+<p>Rimane l'avvio del sistema, quando non esiste alcun task uscente. MagentaRTOS lo riconosce da <code>PSP = 0</code> e salta il salvataggio.</p>
+
+<h3 id="pila">Difendere lo stack</h3>
+
+<p>Armv8-M offre i registri <code>PSPLIM</code> e <code>MSPLIM</code>: se il puntatore allo stack scende sotto il limite, il processore genera un errore <i>prima</i> di scrivere. Sembrerebbe sufficiente assegnare a <code>PSPLIM</code> l'inizio dello stack. Non lo è.</p>
+
+<p><code>PSPLIM</code> controlla le operazioni che usano il puntatore allo stack, compreso il salvataggio hardware. Il kernel salva invece la seconda metà attraverso <code>R0</code>, un registro generico che l'hardware non confronta con alcun limite.</p>
+
+<div class="ese" id="ese-attacco" data-titolo="Far scrivere il kernel al posto proprio">
+<p>Sia $b$ l'inizio dello stack e si supponga <code>PSPLIM</code> $= b$. Un task ostile usa la FPU, porta <code>SP</code> esattamente a $b + 104$ ed esegue la <code>SVC</code> di <code>OS_Yield</code>. Il frame hardware occupa $[b, b+104)$ e rispetta il limite. Al cambio di contesto il kernel salva altri 104 byte sotto <code>PSP</code>, cioè in $[b-104, b)$: memoria di un altro task, sovrascritta con valori che l'attaccante ha scelto e posto in <code>R4–R11</code> e <code>S16–S31</code>. Il task non ha i permessi per scrivere lì, il kernel sì.</p>
+</div>
+
+<p>È un esempio di <dfn>confused deputy</dfn>, un componente privilegiato indotto a usare i propri diritti per conto di altri. La difesa consiste nel fissare il limite più in alto, a <code>stack_base + 104</code>, riservando sempre lo spazio per il salvataggio più grande possibile.</p>
+
+<figure id="fig-pila" data-fig="pila">Lo stack di un task sospeso. La riserva in fondo garantisce che anche il salvataggio del kernel resti entro i confini.</figure>
+
+<p>Il kernel verifica inoltre, prima di scrivere, che <code>PSP</code> sia allineato e che i due frame rientrino interamente nello stack. I due controlli non sono ridondanti: <code>PSPLIM</code> protegge solo il limite inferiore, mentre un task potrebbe spostare il puntatore <b>oltre la cima</b> del proprio stack.</p>
+
+<h3 id="scrubbing">I residui nella FPU</h3>
+
+<p>Si supponga che A usi la FPU e B no. Il ripristino di B non tocca <code>S16–S31</code>, che contengono ancora i valori di A. A B basta eseguire un'istruzione in virgola mobile per leggerli. È lo stesso difetto visto nella [[fpu-linux]], con una differenza: qui non serve alcuna esecuzione speculativa, basta un'istruzione ordinaria.</p>
+
+<p>Azzerare sempre 32 registri penalizzerebbe i molti task che non usano la FPU. MagentaRTOS ricorda perciò l'ultimo task che l'ha usata e azzera i registri <b>solo</b> quando il controllo passa a un altro task non privilegiato, privo di un proprio contesto FPU. Tra task che lavorano soltanto con interi il costo si riduce al confronto con un puntatore.</p>
+
+<h2 id="misure">Misure sulla scheda</h2>
+
+<p>I tempi sono stati rilevati su un Raspberry Pi Pico 2 W con <code>DWT_CYCCNT</code>, un contatore che avanza a ogni ciclo di clock. Due task di pari priorità si cedono la CPU a vicenda: il primo legge il contatore subito prima di cedere, il secondo subito dopo aver ripreso. Per ogni prova sono stati raccolti 4000 campioni. Leggere il contatore costa un ciclo. I valori comprendono le istruzioni che provocano l'evento e le relative barriere.</p>
+
+<figure id="fig-misure" data-fig="misure">Costo mediano delle operazioni. I task usati nella prova sono privilegiati, non hanno regioni di memoria aggiuntive ed eseguono codice già presente nella cache della Flash.</figure>
+
+<table id="tab-misure">
+<caption>Cicli misurati a 150 MHz (4000 campioni per riga)</caption>
+<thead><tr><th>Operazione</th><th>Minimo</th><th>Mediana</th><th>99º percentile</th><th>Massimo</th><th>Mediana in µs</th></tr></thead>
+<tbody>
+<tr><td>Ingresso in un'interruzione</td><td>18</td><td>18</td><td>18</td><td>328</td><td>0,12</td></tr>
+<tr><td>System call minima (<code>OS_GetTicks</code>)</td><td>116</td><td>116</td><td>116</td><td>895</td><td>0,77</td></tr>
+<tr><td><code>PendSV</code>, senza FPU</td><td>265</td><td>265</td><td>265</td><td>548</td><td>1,77</td></tr>
+<tr><td><code>PendSV</code>, entrambi i task con FPU</td><td>335</td><td>335</td><td>335</td><td>972</td><td>2,23</td></tr>
+<tr><td><code>OS_Yield</code>, senza FPU</td><td>351</td><td>351</td><td>351</td><td>875</td><td>2,34</td></tr>
+<tr><td><code>OS_Yield</code>, con FPU</td><td>421</td><td>421</td><td>421</td><td>953</td><td>2,81</td></tr>
+</tbody></table>
+
+<p>Se ne ricavano quattro osservazioni.</p>
+<ol>
+<li><b>Il comportamento è quasi deterministico.</b> Minimo, mediana e novantanovesimo percentile coincidono. Il risultato è coerente con una SRAM senza cache e con codice già presente nella cache XIP, in una prova priva di altro carico.</li>
+<li><b>I massimi raccontano altro.</b> Il programma non registra la causa dei pochi valori elevati. Le più probabili sono la prima esecuzione, quando il codice va letto dalla Flash, e l'arrivo di <code>SysTick</code> o di un'interruzione USB durante la misura. Per una garanzia real-time contano questi, non la mediana.</li>
+<li><b>La FPU costa 70 cicli</b>, circa un quarto in più, per salvare e ripristinare 33 registri aggiuntivi.</li>
+<li><b>L'unione costa meno della somma.</b> Una system call (116) e un cambio (265) farebbero 381 cicli, mentre <code>OS_Yield</code> ne richiede 351. Il risparmio è compatibile con il tail-chaining, che evita un ripristino e un salvataggio, ma non lo misura: <code>OS_GetTicks</code> e <code>OS_Yield</code> eseguono codice diverso dentro il kernel.</li>
+</ol>
+
+<div class="nota" id="nota-errore" data-titolo="Un risultato troppo bello">
+<p>Nella prima versione dell'esperimento i tempi con e senza FPU risultavano <b>identici</b>: 335 cicli. Il risultato contraddiceva la teoria, quindi era sospetto. Il codice macchina ha rivelato la causa: il compilatore, trovando un'istruzione in virgola mobile in un ramo della funzione, salvava un registro FPU già nel prologo (<code>vpush {d8}</code>). Tutti i task usavano la FPU, compresi quelli che non avrebbero dovuto. Quando una misura e un modello discordano, uno dei due è sbagliato, e non sempre è il modello.</p>
+</div>
+
+<p>L'esperimento è riproducibile: il programma si trova in <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/docs/libro/src/misure/cap05_cambio_contesto.c">cap05_cambio_contesto.c</a> e si compila, in una copia del repository, al posto di <code>Magenta/tests/main.c</code> con <code>TEST=core</code>. Nella copia va tolto da <code>Magenta/CMakeLists.txt</code> il controllo finale <code>check_elf_user_isolation.py</code>, che pretende i task del sistema completo e respingerebbe questo programma. Ogni avvio esegue le prove una sola volta, prima quelle senza FPU: un task che l'ha usata conserva quel contesto, e falserebbe le ripetizioni.</p>
+
+<h2 id="errori">Errori tipici e compromessi</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nella realizzazione di un cambio di contesto</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Assegnare a <code>PendSV</code> una priorità alta</td><td>lo scambio interrompe altri gestori a metà</td><td>usare sempre la priorità minima</td></tr>
+<tr><td>Chiamare il kernel da un'interruzione sopra la soglia di <code>BASEPRI</code></td><td>code dello scheduler corrotte, in modo sporadico</td><td>controllare la priorità del chiamante a runtime</td></tr>
+<tr><td>Eseguire <code>SVC</code> in sezione critica</td><td>l'eccezione, mascherata, degenera in <i>HardFault</i></td><td>non invocare system call con <code>BASEPRI</code> alzato</td></tr>
+<tr><td>Trascurare i registri della FPU</td><td>calcoli errati solo quando due task usano la virgola mobile</td><td>esaminare <code>EXC_RETURN.FType</code></td></tr>
+<tr><td>Perdere l'allineamento a 8 byte</td><td>errori nelle funzioni che usano dati a 64 bit</td><td>salvare un numero pari di parole</td></tr>
+<tr><td>Considerare lo stack del task affidabile</td><td>scalata di privilegi</td><td>validare puntatori ed <code>EXC_RETURN</code></td></tr>
+</tbody></table>
+
+<p>Alcune scelte restano invece dei veri compromessi. Una soglia di <code>BASEPRI</code> più bassa protegge un maggior numero di interruzioni ma ne aumenta la latenza. I controlli di sicurezza costano decine di cicli a ogni scambio. Lo stack unico risparmia memoria ma impone di riscrivere come macchine a stati le operazioni che attendono. Nessuna di queste scelte è giusta in assoluto: dipende dal valore che il sistema attribuisce a latenza, memoria e isolamento.</p>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Le interruzioni permettono al kernel di riprendere la CPU; il cambio di contesto permette di restituirla in modo trasparente.</li>
+<li>Il contesto è l'insieme minimo di stato condiviso nel tempo. La metà caller-saved si salva a ogni eccezione, la metà callee-saved solo quando cambia il task.</li>
+<li>Un kernel può avere uno stack per thread, come Linux, oppure uno solo, come MagentaRTOS. La scelta determina dove un'operazione può fermarsi.</li>
+<li>Su Armv8-M il ritorno da un'eccezione consuma il frame indicato da <code>PSP</code>: cambiare <code>PSP</code> significa cambiare task.</li>
+<li><code>PendSV</code>, a priorità minima, rinvia lo scambio al momento in cui nessun gestore è attivo. In Linux lo stesso ruolo è di <code>TIF_NEED_RESCHED</code>.</li>
+<li>Su RP2350 un cambio di contesto di MagentaRTOS richiede circa 1,8 µs senza FPU e 2,2 µs con la FPU, con una variabilità molto ridotta in assenza di altro carico.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Classificare come interruzione, trap, fault o abort: la pressione di un tasto; una divisione per zero; l'istruzione <code>SVC</code>; l'accesso a una pagina non ancora caricata; un errore di bus su una scrittura bufferizzata.</li>
+<li>Un task viene interrotto con <code>PSP = 0x20005F40</code>. Calcolare <code>PSP</code> dopo il salvataggio hardware e gli indirizzi a cui si trovano il PC e xPSR salvati, senza e con contesto FPU.</li>
+<li>Interpretare i valori <code>0xFFFFFFED</code>, <code>0xFFFFFFF9</code> e <code>0xFFFFFFF1</code> di <code>EXC_RETURN</code>.</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Tre task periodici hanno $(C_i, T_i)$ pari a $(0,2;\,1)$, $(1;\,5)$ e $(4;\,20)$ ms. Calcolare l'utilizzazione con e senza il costo dei cambi di contesto, con $\delta = 2,35$ µs.</li>
+<li>Un collega propone di assegnare a <code>PendSV</code> la priorità <code>0x80</code>, «così il cambio di contesto è più veloce». Descrivere una sequenza di eventi che corrompe il kernel.</li>
+<li>In un sistema con un solo stack kernel l'uso massimo dei gestori è: USB (<code>0x80</code>) 200 byte, <code>SVCall</code> (<code>0xA0</code>) 600, <code>SysTick</code> (<code>0xC0</code>) 120, <code>PendSV</code> (<code>0xE0</code>) 160. I gestori non eseguono <code>SVC</code> né usano la FPU. Determinare l'uso massimo dello stack kernel.</li>
+<li>Perché <code>__switch_to_asm</code> di Linux salva solo sei registri generali, mentre il salvataggio di MagentaRTOS ne comprende otto più <code>LR</code>, e l'hardware altri otto?</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="8">
+<li>Dimostrare che i callee-saved sono necessari: costruire due task, ciascuno corretto se eseguito da solo, che producono un risultato errato se <code>PendSV</code> omette il salvataggio di <code>R4–R11</code>.</li>
+<li>Con <code>PSPLIM = stack_base</code>, calcolare quale intervallo di memoria può sovrascrivere un task che <b>non</b> usa la FPU, e da quale valore di <code>SP</code>. Il risultato cambia se il kernel esegue i controlli sui limiti prima di salvare?</li>
+<li>Progettare la conversione di MagentaRTOS al modello a processi. Indicare quali strutture cambiano, che cosa accade a <code>MSP</code> durante lo scambio e quanta memoria servirebbe per undici task con stack kernel da 1 KB.</li>
+<li><i>Laboratorio.</i> Ripetere le misure con due task non privilegiati dotati di quattro regioni MPU ciascuno. Prevedere l'effetto prima di misurare e discutere le differenze.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>Il capitolo sulla <i>Limited Direct Execution</i> introduce lo stesso problema dal punto di vista di Unix [@ostep].</li>
+<li>Il codice di xv6 mostra un cambio di contesto completo in poche decine di righe [@xv6].</li>
+<li>Il confronto tra modello a processi e modello a interruzioni è svolto, con misure, sul kernel Fluke [@fluke].</li>
+<li>Per il comportamento esatto delle eccezioni fa fede il manuale dell'architettura [@armv8m]; per il microcontrollore, il suo datasheet [@rp2350].</li>
+</ul>

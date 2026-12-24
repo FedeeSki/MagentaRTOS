@@ -1,0 +1,16 @@
+"""Fonti del libro: chiave -> (etichetta, descrizione). Si pubblicano solo quelle citate."""
+FONTI = {
+ "armv8m": ("Arm DDI 0553", "Arm Ltd., <i>Armv8-M Architecture Reference Manual</i>, documento DDI 0553. Riferimento normativo per eccezioni, <code>EXC_RETURN</code>, limiti di stack e FPU."),
+ "aapcs": ("Arm AAPCS32", "Arm Ltd., <i>Procedure Call Standard for the Arm Architecture</i>, documento IHI 0042. Definisce registri <i>caller-saved</i> e <i>callee-saved</i>."),
+ "rp2350": ("RP2350", "Raspberry Pi Ltd., <i>RP2350 Datasheet</i>. Organizzazione del microcontrollore, memoria e periferiche."),
+ "fluke": ("Ford 1999", 'B. Ford, M. Hibler, J. Lepreau, R. McGrath, P. Tullmann, «Interface and Execution Models in the Fluke Kernel», <i>OSDI \'99</i>, USENIX, 1999. <a href="https://www.usenix.org/conference/osdi-99/interface-and-execution-models-fluke-kernel">usenix.org</a>'),
+ "li07": ("Li 2007", 'C. Li, C. Ding, K. Shen, «Quantifying the Cost of Context Switch», <i>Workshop on Experimental Computer Science (ExpCS)</i>, ACM, 2007. <a href="https://doi.org/10.1145/1281700.1281702">doi:10.1145/1281700.1281702</a>'),
+ "ousterhout90": ("Ousterhout 1990", "J. Ousterhout, «Why Aren't Operating Systems Getting Faster As Fast as Hardware?», <i>USENIX Summer Conference</i>, 1990. <a href=\"https://web.stanford.edu/~ouster/cgi-bin/papers/osfaster.pdf\">stanford.edu</a>"),
+ "lazyfp": ("Stecklina 2018", 'J. Stecklina, T. Prescher, «LazyFP: Leaking FPU Register State using Microarchitectural Side-Channels», 2018. <a href="https://arxiv.org/abs/1806.07480">arXiv:1806.07480</a>'),
+ "ostep": ("OSTEP", 'R. Arpaci-Dusseau, A. Arpaci-Dusseau, <i>Operating Systems: Three Easy Pieces</i>, capp. «The Process» (meccanismi e politiche) e «Mechanism: Limited Direct Execution». Libero su <a href="https://ostep.org">ostep.org</a>'),
+ "xv6": ("xv6", 'R. Cox, F. Kaashoek, R. Morris, <i>xv6: a simple, Unix-like teaching operating system</i>, MIT. Il cambio di contesto è in <a href="https://github.com/mit-pdos/xv6-riscv/blob/riscv/kernel/swtch.S">kernel/swtch.S</a>'),
+ "linux": ("Linux 6.12", 'Codice sorgente di Linux 6.12: <a href="https://github.com/torvalds/linux/blob/v6.12/arch/arm64/kernel/entry.S">arch/arm64/kernel/entry.S</a> (<code>cpu_switch_to</code>), <a href="https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S">arch/x86/entry/entry_64.S</a> (<code>__switch_to_asm</code>), <a href="https://github.com/torvalds/linux/blob/v6.12/kernel/sched/core.c">kernel/sched/core.c</a> (<code>context_switch</code>), <a href="https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/fpu/sched.h">arch/x86/include/asm/fpu/sched.h</a> (caricamento della FPU).'),
+ "freertos": ("FreeRTOS", 'Codice sorgente di FreeRTOS: <a href="https://github.com/FreeRTOS/FreeRTOS-Kernel/blob/main/queue.c">queue.c</a> (<code>xQueueReceive</code>).'),
+ "sel4": ("Klein 2014", 'G. Klein, J. Andronick, K. Elphinstone, T. Murray, T. Sewell, R. Kolanski, G. Heiser, «Comprehensive Formal Verification of an OS Microkernel», <i>ACM Transactions on Computer Systems</i>, 32(1), 2014. <a href="https://trustworthy.systems/publications/nicta_full_text/7371.pdf">trustworthy.systems</a>'),
+ "buttazzo": ("Buttazzo", "G. Buttazzo, <i>Hard Real-Time Computing Systems: Predictable Scheduling Algorithms and Applications</i>, Springer."),
+}
