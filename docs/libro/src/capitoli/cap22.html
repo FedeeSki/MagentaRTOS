@@ -1,0 +1,249 @@
+<div class="sommario"><p>La shell è un programma come gli altri: il kernel non la distingue da un gioco. Questo capitolo segue un carattere dalla tastiera allo schermo, costruisce una shell in poco più di cento righe, e mostra come si avvia un programma dove <code>fork</code> non esiste.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>dire chi mostra i caratteri che si digitano, e perché a volte non compaiono;</li>
+<li>spiegare come una shell collega i programmi con pipe e redirezioni;</li>
+<li>seguire <code>Ctrl+C</code> dal tasto alla fine del programma;</li>
+<li>progettare un editor a schermo intero con poca memoria e un collegamento lento;</li>
+<li>confrontare l'avvio di un programma in Unix e in MagentaRTOS.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:4]], [[cap:13]] e [[cap:19]].</p>
+</div>
+
+<h2 id="problema">Il problema: la pipe che non finisce</h2>
+
+<p>Una shell appena scritta esegue bene ogni comando. Poi si prova <code>seq 5 | wc -l</code>. Compare il risultato giusto, 5? No: non compare nulla, per sempre. <code>seq</code> è terminato, <code>wc</code> è ancora vivo e non consuma CPU. Aspetta.</p>
+
+<p>Manca una sola riga, e non si trova né in <code>seq</code> né in <code>wc</code>. È una <code>close</code> dimenticata nella shell.</p>
+
+<h2 id="terminale">Il terminale</h2>
+
+<p>Un terminale era una macchina: tastiera, schermo o stampante, e un cavo seriale verso il computer. Inviava un byte per tasto e disegnava i byte ricevuti. Oggi è un programma, ma il protocollo è rimasto: <b>due flussi di byte</b>, uno per verso, e nient'altro.</p>
+
+<p>Tutto il resto si codifica in quei flussi. <code>Invio</code> è il byte 13, <code>Ctrl+C</code> il 3, <code>Ctrl+D</code> il 4. Una freccia non ha un proprio byte e ne invia tre: <code>ESC [ A</code>. Nel verso opposto le <dfn>sequenze di escape</dfn> comandano lo schermo [@xtermseq]: <code>ESC [ 5 ; 1 H</code> porta il cursore alla riga 5, <code>ESC [ K</code> cancella fino a fine riga.</p>
+
+<p>Nasce subito un'ambiguità. Se arriva il byte <code>ESC</code>, l'utente ha premuto quel tasto o è l'inizio di una freccia? Nulla nel flusso lo dice. I programmi attendono qualche millisecondo: se non segue altro, era il tasto. Con una rete lenta la scelta può essere sbagliata.</p>
+
+<h3 id="disciplina">La disciplina di linea</h3>
+
+<p>Tra il cavo e il programma, Unix inserisce uno strato del kernel.</p>
+
+<div class="def" id="def-disciplina" data-titolo="Disciplina di linea">
+<p>La <dfn>disciplina di linea</dfn> elabora i caratteri di un terminale tra il driver e i programmi. In modalità <b>canonica</b> conserva una riga, ne permette la correzione e la consegna alla pressione di <code>Invio</code>. In modalità <b>non canonica</b> consegna i caratteri appena arrivano [@posixtty].</p>
+</div>
+
+<p>Lo stesso strato, se le opzioni corrispondenti sono attive, compie altre due azioni. Rimanda allo schermo ogni carattere, l'<b>eco</b>: è il kernel, non il programma, a mostrare ciò che si digita. E trasforma alcuni tasti in <b>segnali</b>: <code>Ctrl+C</code> non raggiunge il programma come carattere, ma come <code>SIGINT</code>.</p>
+
+<p>Un programma semplice come <code>cat</code> riceve così la correzione della riga senza scrivere codice. Un editor disattiva tutto e gestisce ogni tasto da sé: è la modalità detta <b>raw</b>. Un programma che chiede una password disattiva solo l'eco. Se un editor termina male senza ripristinare le impostazioni, il terminale sembra guasto: si scrive e non si vede nulla.</p>
+
+<p><code>Ctrl+D</code> merita una nota. Non significa «fine del file»: fa consegnare subito ciò che è nella riga. Se la riga è vuota la <code>read</code> restituisce 0 byte, ed è il programma a interpretarlo come fine.</p>
+
+<figure id="sim-disciplina" data-sim="sim22">Premere i tasti e osservare chi li riceve. Provare «Cancella» e «Ctrl+C» nelle due modalità.</figure>
+
+<h3 id="pseudo">Pseudo-terminali</h3>
+
+<p>Una finestra sul desktop e una connessione SSH non hanno un cavo. Il kernel offre allora una coppia di dispositivi collegati, lo <dfn>pseudo-terminale</dfn>. Da un lato c'è il programma che fa la parte della macchina, dall'altro la shell, che vede un terminale normale. In mezzo resta la disciplina di linea.</p>
+
+<figure id="fig-pty" data-fig="pty">Una sessione SSH in Unix. Il terminale vero è in fondo a sinistra, la disciplina di linea che conta è sul computer remoto.</figure>
+
+<p>Le dimensioni della finestra viaggiano a parte, perché il flusso di byte non le contiene: chi gestisce la finestra le comunica al kernel, che avvisa i programmi con <code>SIGWINCH</code>.</p>
+
+<h2 id="shell">Una shell in poco più di cento righe</h2>
+
+<div class="alg" id="alg-shell" data-titolo="Il ciclo di una shell">
+<pre><code>ripeti:
+  1  leggi una riga; se è finito l'ingresso, termina
+  2  dividila in comandi, argomenti e redirezioni
+  3  se è un comando interno, eseguilo qui
+  4  per ogni comando della pipeline:
+         crea la pipe verso il successivo, se c'è
+         fork; il figlio collega 0 e 1, poi exec; il padre chiude ciò che non usa
+  5  se non è in sfondo, attendi la fine dei figli</code></pre>
+</div>
+
+<p>Il file <code>docs/libro/src/misure/cap22_minishell.c</code> lo realizza per intero. La parte centrale è il figlio, tra <code>fork</code> ed <code>exec</code>.</p>
+
+{{codice file="docs/libro/src/misure/cap22_minishell.c" da="^        if \(f == 0\)" a="^        }" titolo="Il figlio prepara se stesso, poi diventa il programma"}}
+
+<p>Il programma che verrà eseguito non sa nulla di tutto ciò. Legge dal descrittore 0 e scrive sull'1: non gli importa se siano terminale, file o pipe. È la ragione per cui <code>fork</code> ed <code>exec</code> sono separate. Nello spazio tra le due si può cambiare qualsiasi cosa usando le chiamate ordinarie, senza un'interfaccia con decine di opzioni.</p>
+
+<p><code>cd</code> è interno per forza. La directory corrente appartiene al processo: un figlio cambierebbe la propria e poi terminerebbe.</p>
+
+<h3 id="fine">Quando finisce una pipe</h3>
+
+<div class="teo" id="teo-pipe" data-titolo="Fine di una pipe">
+<p>Una <code>read</code> da una pipe vuota restituisce 0 se e solo se nessun processo tiene aperto un descrittore di scrittura. Altrimenti, se il descrittore è bloccante, attende che arrivino dati o un segnale; se è non bloccante, fallisce con <code>EAGAIN</code>.</p>
+</div>
+
+<p>È una proprietà dell'interfaccia, non un teorema da dimostrare, ma ha una conseguenza da ricavare. Dopo le <code>fork</code> il lato di scrittura è aperto in <b>due</b> processi: <code>seq</code> e la shell. Quando <code>seq</code> termina ne resta uno. Se la shell non chiude la propria copia, <code>wc</code> non vedrà mai la fine; e la shell attende <code>wc</code>. È un deadlock ([[cap:12]]) tra due processi che non condividono alcun lock.</p>
+
+<p>Vale anche il caso opposto. In <code>yes | head -n 2</code> il primo programma scriverebbe all'infinito. Quando <code>head</code> termina non resta alcun lettore, la <code>write</code> seguente produce <code>SIGPIPE</code>, e <code>yes</code> termina. La pipe, di capacità limitata, regola anche il ritmo: chi scrive troppo in fretta attende.</p>
+
+<h3 id="lavori">Ctrl+C e i lavori in sfondo</h3>
+
+<p>Un tasto deve fermare l'intera pipeline, ma non la shell. I processi sono perciò riuniti in <b>gruppi</b>, e ogni terminale ha un gruppo <b>in primo piano</b>. La disciplina di linea invia il segnale a quello.</p>
+
+<p>La shell crea un gruppo per ogni riga e lo porta in primo piano, poi si riprende il terminale. Un gruppo in sfondo che tenta di leggere dalla tastiera viene sospeso, invece di rubare i caratteri. Il figlio e il padre chiamano entrambi <code>setpgid</code>: non si sa chi esegua per primo, e il gruppo deve esistere prima di essere usato.</p>
+
+<p>Anche <code>Ctrl+\</code> e <code>Ctrl+Z</code> generano segnali. La shell di esempio li ignora entrambi e restituisce al figlio solo <code>SIGQUIT</code>: non avendo <code>fg</code> e <code>bg</code>, un programma sospeso non avrebbe modo di riprendere, e la shell lo attenderebbe per sempre.</p>
+
+<p>L'esito di un programma è un numero da 0 a 255; 0 significa successo. Le shell indicano una fine dovuta al segnale $s$ con $128 + s$: dopo <code>Ctrl+C</code> si trova 130, dopo un accesso illegale alla memoria 139.</p>
+
+<h2 id="editor">Un editor a schermo intero</h2>
+
+<h3 id="testo">Rappresentare il testo</h3>
+
+<table id="tab-strutture">
+<caption>Strutture per un testo di $n$ byte</caption>
+<thead><tr><th>Struttura</th><th>Inserire nel punto corrente</th><th>Spostarsi</th><th>Osservazione</th></tr></thead>
+<tbody>
+<tr><td>Vettore</td><td>$O(n)$</td><td>$O(1)$</td><td>semplice, nessuna memoria in più</td></tr>
+<tr><td>Vettore con spazio al cursore (<i>gap buffer</i>)</td><td>$O(1)$ di solito</td><td>$O(d)$, con $d$ distanza</td><td>usato da Emacs</td></tr>
+<tr><td>Elenco di pezzi (<i>piece table</i>)</td><td>dipende dal numero di pezzi</td><td>idem</td><td>il file originale non cambia mai</td></tr>
+</tbody></table>
+
+<p>La struttura migliore dipende da $n$. Spostare 4 KB un byte per volta costa al Cortex-M33 una frazione di millisecondo (stima), molto meno dell'intervallo tra due tasti: il vettore semplice è la scelta giusta per un file piccolo, e quella sbagliata per uno da 100 MB [@finseth91].</p>
+
+<h3 id="annulla">Annullare</h3>
+
+<p>Ogni modifica si può ridurre a una sola operazione $R(p, d, s)$: alla posizione $p$ togliere $d$ byte e mettere la stringa $s$. Inserire è $d = 0$, cancellare è $s$ vuota.</p>
+
+<div class="teo" id="teo-annulla" data-titolo="Annullamento">
+<p>Se prima di $R(p, d, s)$ si salvano $p$, la lunghezza di $s$ e i $d$ byte tolti $D$, allora $R(p, |s|, D)$ ripristina il testo precedente. Annullando le registrazioni dall'ultima alla prima si torna a ogni stato intermedio.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Il testo è $A D B$, con $A$ lungo $p$. Dopo la modifica è $A s B$. $R(p, |s|, D)$ toglie proprio $s$ e mette $D$: si ottiene $A D B$. Per più modifiche si procede per induzione: annullata l'ultima, il testo è quello che la penultima aveva prodotto, e la sua registrazione è di nuovo applicabile. ∎</p>
+
+<p>L'ordine è essenziale. Le posizioni registrate valgono solo per il testo di quel momento.</p>
+
+<h3 id="ridisegno">Disegnare poco</h3>
+
+<p>Riscrivere lo schermo a ogni tasto è semplice, ma su un collegamento seriale o una rete lenta si vede. L'editor conserva perciò una traccia di ciò che è già sullo schermo, e invia solo le differenze.</p>
+
+<h2 id="magenta">MagentaRTOS: programmi senza <code>fork</code></h2>
+
+<p>MagentaRTOS non può creare processi né caricare codice macchina. Ha una shell per la console USB e una per SSH, che sono due istanze dello stesso codice in due task utente. Ognuna ha due domini privati da 4 KB: stato e testo dell'editor.</p>
+
+<h3 id="shell-magenta">La shell</h3>
+
+<p>I comandi sono funzioni compilate nel firmware, elencate in una tabella con nome, argomenti, descrizione e puntatore. <code>help</code> e i messaggi d'uso si ricavano dalla tabella, quindi non possono restare indietro rispetto al codice.</p>
+
+{{codice file="Magenta/shell/shell.c" da="^static int32_t execute" a="^}" titolo="Cercare, controllare gli argomenti, eseguire"}}
+
+<p>Il kernel offre solo due flussi di byte per console: <b>non c'è disciplina di linea</b>. Eco, correzione, cronologia e <code>Ctrl+C</code> sono nella shell. L'editor riceve quindi ogni tasto senza cambiare modalità, e nel kernel non resta alcuna modalità da ripristinare. Il terminale dall'altro capo ha però le proprie: un editor che si guasta a metà di un ridisegno può lasciare il cursore nascosto o il testo invertito. Il prezzo è che ogni programma deve provvedere da sé.</p>
+
+<p>Le mancanze rispetto a una shell Unix sono molte: niente pipe, variabili, script o caratteri jolly. La redirezione esiste solo per <code>echo</code>, che la interpreta direttamente: senza descrittori ereditati non c'è un modo generale di collegare un comando a un file.</p>
+
+<h3 id="avvio">Eseguire un programma</h3>
+
+<p>I programmi sono sorgenti in C. Li compila ed esegue, ogni volta, un task apposito: <code>Task_UserApp</code>, senza diritti amministrativi. Come vi riesca è l'argomento del [[cap:23]]. Qui interessa come i due task collaborano.</p>
+
+<figure id="fig-avvio" data-fig="avvio">Il comando <code>run</code>. La shell chiede e osserva, il kernel tiene lo stato, il programma scrive sulla console di chi lo ha avviato.</figure>
+
+<table id="tab-confronto">
+<caption>Lo stesso compito nei due sistemi</caption>
+<thead><tr><th>Passo</th><th>Unix</th><th>MagentaRTOS</th></tr></thead>
+<tbody>
+<tr><td>Avviare</td><td><code>fork</code> ed <code>exec</code></td><td>richiesta con il percorso, a un task già esistente</td></tr>
+<tr><td>Ingresso e uscita</td><td>descrittori ereditati</td><td>il kernel instrada verso il canale di chi ha avviato</td></tr>
+<tr><td>Tastiera</td><td>il gruppo in primo piano legge il terminale</td><td>la shell legge e passa i tasti uno per uno</td></tr>
+<tr><td>Interrompere</td><td>segnale</td><td>una bandierina, che la macchina virtuale controlla</td></tr>
+<tr><td>Attendere</td><td><code>wait</code></td><td>la shell interroga lo stato ogni 10 ms</td></tr>
+<tr><td>Quanti insieme</td><td>limitati dalle risorse</td><td>uno in tutto il sistema</td></tr>
+</tbody></table>
+
+<p>L'arresto è <b>cooperativo</b>, ma non dipende dalla buona volontà del programma: è la macchina virtuale a controllare la bandierina, anche in un ciclo infinito. Se il task va in guasto, il kernel registra l'esito 139 e la shell riceve una risposta comunque.</p>
+
+<p>Tre dettagli evitano confusioni di identità, tutti con un numero progressivo. Un avvio riceve un <b>numero di lavoro</b>, così la shell si accorge se sta guardando il risultato di un altro. L'uscita verso SSH è legata alla <b>generazione</b> della sessione. E un programma in primo piano la cui sessione è caduta viene fermato, come in Unix con <code>SIGHUP</code>.</p>
+
+<h3 id="nano">L'editor</h3>
+
+<p>Il <code>nano</code> di MagentaRTOS modifica file fino a 4095 byte. Il testo è un vettore semplice; il riquadro degli appunti usa la parte <b>libera</b> dello stesso vettore, in fondo. Tagliare una riga significa spostarla lì senza un secondo buffer, anche quando il file occupa quasi tutto. Si può con tre inversioni.</p>
+
+{{codice file="Magenta/user/os_nano.c" da="^static void nano_to_clipboard" a="^}" titolo="Spostare senza memoria aggiuntiva"}}
+
+<div class="teo" id="teo-rotazione" data-titolo="Rotazione con tre inversioni">
+<p>Sia $X^R$ la stringa $X$ letta al contrario. Allora $(X^R \, Y^R)^R = Y X$.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Invertire una concatenazione inverte i pezzi e ne scambia l'ordine: $(U V)^R = V^R U^R$. Con $U = X^R$ e $V = Y^R$ si ha $(Y^R)^R (X^R)^R = Y X$. ∎</p>
+
+<p>Qui $X$ è la riga tagliata e $Y$ tutto ciò che la segue nel vettore, compresi spazio libero e appunti precedenti. Il risultato pone la riga in fondo, dopo gli appunti già presenti. Il costo è lineare e la memoria aggiuntiva è un carattere.</p>
+
+<p>Il registro delle modifiche è limitato a 840 byte. Quando è pieno si dimenticano le più vecchie, che per il [[teo-annulla]] sono le uniche che si possono togliere senza danno.</p>
+
+<p>Per ogni riga dello schermo si conserva una firma a 32 bit del contenuto disegnato; si riscrive solo se cambia.</p>
+
+<table id="tab-schermo">
+<caption>Byte inviati al terminale, 80 × 24 (<code>cap22_schermo.c</code>)</caption>
+<thead><tr><th>Azione</th><th>Byte</th><th>Tempo a 115.200 bit/s</th></tr></thead>
+<tbody>
+<tr><td>Disegno completo</td><td>1648</td><td>143 ms</td></tr>
+<tr><td>Freccia</td><td>107</td><td>9 ms</td></tr>
+<tr><td>Una lettera, dopo la prima modifica (la prima ne costa 264: cambia il titolo)</td><td>171</td><td>15 ms</td></tr>
+<tr><td><code>Invio</code> sulla seconda riga: scendono le righe sotto</td><td>1339</td><td>116 ms</td></tr>
+</tbody></table>
+
+<p>Dei 107 byte di una freccia la maggior parte serve alla riga di stato, che mostra la posizione. Il caso di <code>Invio</code> indica un miglioramento possibile: i terminali sanno far scorrere una zona con una sola sequenza. Due contenuti diversi possono avere la stessa firma, con probabilità vicina a $2^{-32}$: la riga resterebbe non aggiornata, finché il suo contenuto non cambia di nuovo o si ridisegna tutto lo schermo. Il testo in memoria non ne risente.</p>
+
+<p>Un'altra lezione viene dai terminali veri. Dopo aver scritto l'ultima colonna, il cursore resta sospeso su di essa invece di andare a capo. Cancellare fino a fine riga in quel momento toglie l'ultimo carattere: sulle righe piene la sequenza va omessa.</p>
+
+<h2 id="unix">Unix e Linux</h2>
+
+<p>La shell di Unix è un programma ordinario, conservato in un file e sostituibile, non una parte del kernel: Ritchie indica questa scelta come decisiva per gli sviluppi successivi [@ritchie84]. Le pipe arrivarono nel 1972, su suggerimento, o insistenza, di McIlroy [@ritchie84]. La shell di Bourne aggiunse un vero linguaggio, con variabili e cicli [@bourne78], e la sua sintassi è ancora quella degli script di oggi.</p>
+
+<p>L'esecuzione di un file passa dal kernel, che ne guarda l'inizio. Con <code>#!</code> avvia l'interprete indicato; con l'intestazione ELF mappa i segmenti in memoria. Se il programma usa librerie condivise, il kernel avvia prima il <b>linker dinamico</b>, che le carica e completa gli indirizzi.</p>
+
+<p><code>posix_spawn</code> unisce creazione e avvio in una chiamata, con un elenco di azioni da compiere nel mezzo. È più veloce per i processi grandi e si può realizzare anche senza memoria virtuale. Somiglia alla soluzione di MagentaRTOS più di quanto <code>fork</code> le somigli.</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti con shell e terminali</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Non chiudere i lati inutili di una pipe</td><td>il lettore attende per sempre</td><td>chiudere in ogni processo ciò che non usa</td></tr>
+<tr><td>Costruire un comando unendo stringhe</td><td>un nome di file con <code>;</code> esegue altro</td><td>passare gli argomenti separati a <code>exec</code></td></tr>
+<tr><td>Non attendere i figli</td><td>processi zombie</td><td><code>waitpid</code>, anche per quelli in sfondo</td></tr>
+<tr><td>Uscire senza ripristinare il terminale</td><td>eco assente, righe scomposte</td><td>ripristinare su ogni percorso d'uscita</td></tr>
+<tr><td>Credere che <code>ESC</code> sia sempre un tasto</td><td>le frecce scrivono lettere</td><td>leggere la sequenza, con un limite di tempo</td></tr>
+<tr><td>Stampare dati non fidati sul terminale</td><td>sequenze di escape eseguite</td><td>sostituire i caratteri di controllo</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Un terminale scambia due flussi di byte; tasti speciali e schermo si codificano lì dentro.</li>
+<li>In Unix eco, correzione e <code>Ctrl+C</code> sono opera della disciplina di linea, nel kernel.</li>
+<li>La shell collega programmi che non si conoscono, preparando i descrittori tra <code>fork</code> ed <code>exec</code>.</li>
+<li>Una pipe finisce quando l'ultimo scrittore la chiude: contano tutte le copie.</li>
+<li>MagentaRTOS sostituisce la creazione di processi con una richiesta a un task isolato e già pronto.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>In modalità canonica l'utente digita <code>lx</code>, Cancella, <code>s</code>, Invio. Quante <code>read</code> riescono, e con quali byte? E in modalità non canonica?</li>
+<li>Perché <code>exit</code> deve essere un comando interno? E <code>pwd</code>?</li>
+<li>Applicare le tre inversioni a <code>abcde</code> per spostare <code>ab</code> in fondo. Scrivere ogni passaggio.</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Una shell attende la fine di ogni comando <b>prima</b> di avviare il successivo della pipeline. Per quali comandi funziona? Per quali si blocca, e perché?</li>
+<li>In <code>a | b | c</code> elencare, per ciascuno dei quattro processi, i lati delle due pipe da chiudere. Quanti descrittori restano aperti in tutto?</li>
+<li>Dimostrare con un esempio che annullare le modifiche in ordine diverso da quello inverso può produrre un testo mai esistito.</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Progettare le pipe per MagentaRTOS, sapendo che i comandi della shell sono funzioni e c'è un solo task per i programmi. Quali combinazioni sono possibili senza nuovi task? Che cosa richiede <code>run a.c | run b.c</code>?</li>
+<li>L'output di un programma scritto da altri può contenere sequenze di escape. Descrivere un inganno possibile ai danni di chi guarda lo schermo, e dire dove filtrare: nel programma, nel kernel, nella shell o nel terminale.</li>
+<li><i>Laboratorio.</i> Aggiungere <code>&gt;&gt;</code> alla shell minima. Poi togliere la riga <code>if (p[1] &gt;= 0) close(p[1]);</code> dal padre, eseguire <code>seq 5 | wc -l</code> e, da un altro terminale, individuare con <code>ls -l /proc/<i>pid</i>/fd</code> chi tiene aperta la pipe.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>Ritchie sull'origine di processi, shell e pipe, raccontata da chi c'era [@ritchie84].</li>
+<li>Åkesson, la guida più chiara su terminali, sessioni e segnali [@akesson].</li>
+<li>Finseth sulla costruzione di un editor di testi [@finseth91].</li>
+</ul>

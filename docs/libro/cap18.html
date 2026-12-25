@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>18. Driver, DMA e buffering</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li><a href="cap10.html"><span class="num">10</span>Corse critiche e sezioni critiche</a></li><li><a href="cap11.html"><span class="num">11</span>Semafori, mutex, monitor, eventi</a></li><li><a href="cap12.html"><span class="num">12</span>Inversione di priorità e deadlock</a></li><li><a href="cap13.html"><span class="num">13</span>Comunicazione tra processi</a></li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li><a href="cap14.html"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</a></li><li><a href="cap15.html"><span class="num">15</span>MMU e MPU</a></li><li><a href="cap16.html"><span class="num">16</span>Capability e modello di sicurezza</a></li><li><a href="cap17.html"><span class="num">17</span>Guasti: contenimento e recupero</a></li></ol><h2>Parte V. I/O e persistenza</h2><ol><li><a href="cap18.html" aria-current=page><span class="num">18</span>Driver, DMA e buffering</a><ol class=sez><li><a href="#problema">18.1 Il problema: tempi che non coincidono</a></li><li><a href="#driver">18.2 Che cos'è un driver</a></li><li><a href="#meta">18.3 Due metà</a></li><li><a href="#livelock">18.4 Troppe interruzioni</a></li><li><a href="#dma">18.5 Lasciare la copia a un altro</a></li><li><a href="#buffering">18.6 Perché serve un buffer</a></li><li><a href="#magenta">18.7 MagentaRTOS: quattro modi di attendere</a></li><li><a href="#unix">18.8 Unix e Linux</a></li><li><a href="#errori">18.9 Errori tipici</a></li><li><a href="#riepilogo">18.10 Riepilogo</a></li><li><a href="#esercizi">18.11 Esercizi</a></li><li><a href="#letture">18.12 Letture consigliate</a></li></ol></li><li><a href="cap19.html"><span class="num">19</span>File system</a></li><li><a href="cap20.html"><span class="num">20</span>Rete: dal driver ai socket</a></li><li><a href="cap21.html"><span class="num">21</span>Accesso remoto sicuro</a></li></ol><h2>Parte VI. Spazio utente</h2><ol><li><a href="cap22.html"><span class="num">22</span>Shell, terminali e programmi</a></li><li><a href="cap23.html"><span class="num">23</span>Compilatori e macchine virtuali</a></li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte V. I/O e persistenza</p><h1><span>18</span> Driver, DMA e buffering</h1><p>Un dispositivo ha i suoi tempi, e non sono quelli della CPU. Il driver traduce tra i due mondi: riceve le interruzioni, divide il lavoro, affida le copie al DMA e assorbe le differenze di velocità con un buffer. Ogni scelta sposta costi tra latenza, CPU e memoria.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi63" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph63" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk63" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><line class="ap1" x1="30" y1="95" x2="30" y2="155"/><line class="ap1" x1="44" y1="95" x2="44" y2="155"/><line class="ap1" x1="52" y1="95" x2="52" y2="155"/><line class="ap1" x1="110" y1="95" x2="110" y2="155"/><line class="ap1" x1="118" y1="95" x2="118" y2="155"/><line class="ap1" x1="124" y1="95" x2="124" y2="155"/><line class="ap1" x1="132" y1="95" x2="132" y2="155"/><line class="ap1" x1="176" y1="95" x2="176" y2="155"/><rect class="kr" x="210" y="85" width="120" height="80" rx="0"/><line class="lk" x1="235" y1="85" x2="235" y2="165"/><line class="lk" x1="259" y1="85" x2="259" y2="165"/><line class="lk" x1="283" y1="85" x2="283" y2="165"/><line class="lk" x1="307" y1="85" x2="307" y2="165"/><line class="ap2" x1="365" y1="95" x2="365" y2="155"/><line class="ap2" x1="393" y1="95" x2="393" y2="155"/><line class="ap2" x1="421" y1="95" x2="421" y2="155"/><line class="ap2" x1="449" y1="95" x2="449" y2="155"/><line class="ap2" x1="477" y1="95" x2="477" y2="155"/><line class="ap3" x1="10" y1="200" x2="510" y2="200"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>dividere un driver tra gestore di interruzione e task, senza perdere eventi;</li>
+<li>spiegare il livelock di ricezione e come si evita;</li>
+<li>descrivere un trasferimento DMA e chi possiede il buffer in ogni istante;</li>
+<li>dimensionare un buffer e decidere che cosa fare quando è pieno;</li>
+<li>riconoscere le quattro tecniche di attesa usate da MagentaRTOS e i loro limiti.</li>
+</ul>
+<p><b>Prerequisiti:</b> <a href="cap02.html">capitolo 2</a> per polling, interruzioni e DMA; <a href="cap05.html">capitolo 5</a>; <a href="cap13.html">capitolo 13</a> per la coda circolare.</p>
+</div>
+
+<h2 id="problema"><span class="num">18.1</span> Il problema: tempi che non coincidono</h2>
+
+<p>Su una linea seriale a 115.200 bit al secondo arriva un byte ogni 87 µs. Nessuno lo ha chiesto, e la periferica ne conserva pochi: poi si perdono. Se in quel momento MagentaRTOS sta cancellando un settore della flash, le interruzioni restano mascherate anche per 36,6 ms: nel frattempo arrivano 422 byte. Dove finiscono?</p>
+
+<p>La CPU, da parte sua, in 87 µs esegue migliaia di istruzioni. Attendere ogni byte la terrebbe occupata senza fare nulla. Il driver deve risolvere entrambi i problemi: non perdere ciò che arriva, non sprecare tempo quando non arriva niente.</p>
+
+<h2 id="driver"><span class="num">18.2</span> Che cos'è un driver</h2>
+
+<div class="riq def" id="def-driver"><p class="testa"><b>Definizione 18.1</b> Driver</p>
+<p>Un <dfn>driver</dfn> è il codice che conosce i registri e i tempi di un dispositivo, e lo presenta al resto del sistema attraverso un'interfaccia che non dipende da essi.</p>
+</div>
+
+<p>Verso il basso il driver legge e scrive registri (<a href="cap02.html">capitolo 2</a>). Verso l'alto offre poche operazioni comuni a molti dispositivi. Unix ne distingue tre famiglie: i dispositivi <b>a caratteri</b>, che producono o consumano un flusso; quelli <b>a blocchi</b>, che leggono e scrivono unità numerate; le <b>interfacce di rete</b>, che scambiano pacchetti.</p>
+
+<p>Il driver è anche la parte più fragile. In uno studio su Linux il tasso di errori nei driver risultò da tre a sette volte più alto che nel resto del kernel <span class="cita">[<a href="bibliografia.html#chou01">Chou 2001</a>]</span>. Le ragioni sono comprensibili: il codice è molto, dipende da un hardware che pochi possiedono, e viene eseguito in condizioni che le prove raramente riproducono.</p>
+
+<h2 id="meta"><span class="num">18.3</span> Due metà</h2>
+
+<p>Un gestore di interruzione ritarda tutto ciò che ha priorità uguale o minore (<a href="cap05.html">capitolo 5</a>). Perciò il driver si divide. La <dfn>metà superiore</dfn> (<i>top half</i>) gira nell'interruzione e fa solo ciò che non può aspettare. La <dfn>metà inferiore</dfn> (<i>bottom half</i>) fa il resto, in un contesto che lo scheduler controlla.</p>
+
+<figure id="fig-meta"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 290" role="img" aria-label="Tre pacchetti, due interruzioni. Il secondo pacchetto arriva mentre il task lavora: l&#x27;interruzione è mascherata, e lo trova il task."><defs><marker id="pi59" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph59" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk59" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="130" y="63" text-anchor="end">pacchetti</text><line class="l" x1="145" y1="76" x2="840" y2="76"/><text class="tb" x="130" y="123" text-anchor="end">interruzione</text><line class="l" x1="145" y1="136" x2="840" y2="136"/><text class="tb" x="130" y="183" text-anchor="end">task del driver</text><line class="l" x1="145" y1="196" x2="840" y2="196"/><text class="tb" x="130" y="243" text-anchor="end">altri task</text><line class="l" x1="145" y1="256" x2="840" y2="256"/><path class="lh" d="M210 28L210 70" marker-end="url(#ph59)"/><text class="tb" x="219" y="44" text-anchor="start">1</text><path class="lh" d="M330 28L330 70" marker-end="url(#ph59)"/><text class="tb" x="339" y="44" text-anchor="start">2</text><path class="lh" d="M640 28L640 70" marker-end="url(#ph59)"/><text class="tb" x="649" y="44" text-anchor="start">3</text><rect class="hw" x="212" y="104" width="26" height="32" rx="0"/><rect class="hw" x="642" y="104" width="26" height="32" rx="0"/><rect class="kr" x="240" y="164" width="110" height="32" rx="0"/><text class="tb" x="295.0" y="184.5" text-anchor="middle">elabora 1</text><rect class="kr" x="350" y="164" width="110" height="32" rx="0"/><text class="tb" x="405.0" y="184.5" text-anchor="middle">elabora 2</text><rect class="kr" x="670" y="164" width="110" height="32" rx="0"/><text class="tb" x="725.0" y="184.5" text-anchor="middle">elabora 3</text><rect class="us" x="148" y="224" width="62" height="32" rx="0"/><rect class="us" x="462" y="224" width="178" height="32" rx="0"/><rect class="us" x="782" y="224" width="56" height="32" rx="0"/><path class="lh" d="M242 120H458"/><text class="tp" x="350" y="112" text-anchor="middle">mascherata</text><path class="lh" d="M672 120H778"/><text class="tp" x="840" y="280" text-anchor="end">tempo →</text></svg></div><figcaption><b>Figura 18.1</b> Tre pacchetti, due interruzioni. Il secondo pacchetto arriva mentre il task lavora: l'interruzione è mascherata, e lo trova il task.</figcaption></figure>
+
+<p>Il punto delicato è il ritorno all'attesa. Il task trova il dispositivo vuoto e decide di dormire; se un pacchetto arriva proprio tra le due azioni, può restare lì senza che nessuno lo sappia. È il risveglio perduto del <a href="cap11.html">capitolo 11</a>.</p>
+
+<div class="riq alg" id="alg-meta"><p class="testa"><b>Algoritmo 18.1</b> Ricezione con interruzione a livello</p>
+<pre><code>INTERRUZIONE():
+  1  maschera l'interruzione del dispositivo
+  2  sveglia il task del driver
+TASK():
+  3  ripeti per sempre:
+  4      attendi il risveglio
+  5      finché il dispositivo ha un pacchetto: prelevalo ed elaboralo
+  6      riabilita l'interruzione del dispositivo</code></pre>
+</div>
+
+<p>Un'interruzione può essere <b>a livello</b>, attiva finché la condizione dura, o <b>a fronte</b>, attiva solo quando la condizione inizia. La differenza decide se l'algoritmo è corretto.</p>
+
+<div class="riq teo" id="teo-livello"><p class="testa"><b>Proposizione 18.1</b> Nessun pacchetto dimenticato</p>
+<p>Se la richiesta è a livello, cioè resta attiva finché il dispositivo contiene almeno un pacchetto, e se il risveglio viene ricordato anche quando il task non è in attesa, allora con l'algoritmo precedente nessun pacchetto resta nel dispositivo mentre il task dorme per sempre.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Si supponga che il task sia fermo al passo 4 e che ci sia un pacchetto. L'interruzione era stata riabilitata al passo 6, o all'avvio. Se da allora non è più stata mascherata, la richiesta è attiva e abilitata, quindi il gestore viene eseguito. Se è stata mascherata, lo ha fatto il passo 1, a cui segue il passo 2: il risveglio c'è stato, ed è ricordato. In entrambi i casi il task riparte. ∎</p>
+
+<p>Con una richiesta a fronte la dimostrazione cade: un pacchetto arrivato tra i passi 5 e 6 ha già prodotto il suo fronte, a interruzione mascherata. Se l'hardware non lo conserva, dopo il passo 6 bisogna controllare di nuovo il dispositivo.</p>
+
+<h2 id="livelock"><span class="num">18.4</span> Troppe interruzioni</h2>
+
+<p>L'interruzione passa davanti a tutto. Se ogni pacchetto ne genera una, il carico in arrivo decide da solo quanta CPU occupare. Sia <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub></mrow></math> il tempo speso nell'interruzione per un pacchetto e <math display="inline"><mrow><msub><mi>c</mi><mi>t</mi></msub></mrow></math> quello speso nel task. Con <math display="inline"><mrow><mi>λ</mi></mrow></math> arrivi al secondo i pacchetti elaborati fino in fondo sono al massimo</p>
+<div class="formula"><math display="block"><mrow><mi>X</mi><mo>(</mo><mi>λ</mi><mo>)</mo><mo>=</mo><mfrac><mrow><mn>1</mn><mo>−</mo><mi>λ</mi><msub><mi>c</mi><mi>i</mi></msub></mrow><mrow><msub><mi>c</mi><mi>t</mi></msub></mrow></mfrac></mrow></math></div>
+<p>quando la CPU è satura, cioè per <math display="inline"><mrow><mi>λ</mi><mo>&gt;</mo><mn>1</mn><mo>/</mo><mo>(</mo><msub><mi>c</mi><mi>i</mi></msub><mo>+</mo><msub><mi>c</mi><mi>t</mi></msub><mo>)</mo></mrow></math>. Al crescere di <math display="inline"><mrow><mi>λ</mi></mrow></math> il risultato <b>diminuisce</b>, e a <math display="inline"><mrow><mi>λ</mi><mo>=</mo><mn>1</mn><mo>/</mo><msub><mi>c</mi><mi>i</mi></msub></mrow></math> è zero.</p>
+
+<div class="riq def" id="def-livelock"><p class="testa"><b>Definizione 18.2</b> Livelock di ricezione</p>
+<p>Si ha <dfn>livelock di ricezione</dfn> quando il sistema dedica tutto il tempo a ricevere, e nessun pacchetto viene elaborato fino in fondo <span class="cita">[<a href="bibliografia.html#mogul97">Mogul 1997</a>]</span>. Non è un deadlock: il codice gira, ma non avanza nulla di utile.</p>
+</div>
+
+<p>Il programma <code>docs/libro/src/misure/cap18_carico.c</code> simula il fenomeno. Ogni pacchetto costa 100 µs. Nel caso A l'interruzione ne spende 30 e il task 70; nel caso B tutti i 100 µs sono spesi nel task. L'interruzione ne usa 10 a ogni attivazione, solo per svegliarlo, e resta mascherata finché il dispositivo non è vuoto.</p>
+
+<figure id="fig-carico"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 340" role="img" aria-label="Pacchetti elaborati al secondo in funzione di quelli arrivati (simulazione). Oltre la capacità, A crolla e B resta costante."><defs><marker id="pi60" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph60" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk60" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><line class="l" x1="90" y1="290" x2="800" y2="290"/><line class="l" x1="90" y1="290" x2="90" y2="50"/><text class="tp" x="90.0" y="310" text-anchor="middle">0</text><text class="tp" x="190.0" y="310" text-anchor="middle">5</text><text class="tp" x="290.0" y="310" text-anchor="middle">10</text><text class="tp" x="390.0" y="310" text-anchor="middle">15</text><text class="tp" x="490.0" y="310" text-anchor="middle">20</text><text class="tp" x="590.0" y="310" text-anchor="middle">25</text><text class="tp" x="690.0" y="310" text-anchor="middle">30</text><text class="tp" x="790.0" y="310" text-anchor="middle">35</text><text class="tp" x="80" y="294.0" text-anchor="end">0</text><text class="tp" x="80" y="202.3" text-anchor="end">5</text><line class="l" x1="86" y1="198.3" x2="90" y2="198.3"/><text class="tp" x="80" y="110.7" text-anchor="end">10</text><line class="l" x1="86" y1="106.7" x2="90" y2="106.7"/><path class="lk" d="M90.0 290.0L290.0 106.7H790.0"/><path class="lh" d="M90.0 290.0L290.0 106.7L756.7 290.0H790.0"/><text class="tb" x="610.0" y="94.7" text-anchor="middle">B: interruzione mascherata, il task interroga</text><text class="tb" x="582.0" y="211.2" text-anchor="start">A: un&#x27;interruzione per pacchetto</text><text class="tp" x="90" y="34" text-anchor="start">elaborati al secondo (migliaia)</text><text class="tp" x="800" y="330" text-anchor="end">arrivati al secondo (migliaia)</text></svg></div><figcaption><b>Figura 18.2</b> Pacchetti elaborati al secondo in funzione di quelli arrivati (simulazione). Oltre la capacità, A crolla e B resta costante.</figcaption></figure>
+
+<p>Il caso B unisce i due metodi del <a href="cap02.html">capitolo 2</a>: interruzioni quando il traffico è raro, interrogazione quando è fitto. I pacchetti in eccesso si perdono nel dispositivo, <b>prima</b> che la CPU vi abbia speso tempo. È il principio generale: se bisogna scartare, conviene farlo presto.</p>
+
+<p>Resta un problema. In B il driver lavora per tutto il tempo in cui arrivano pacchetti, e i task meno urgenti non eseguono più. Serve un <dfn>budget</dfn>: dopo un certo numero di pacchetti il driver cede la CPU, anche se ne restano altri.</p>
+
+<figure id="sim-carico"><div class="sim" id="sim-sim18"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim18.js" defer></script><figcaption><b>Figura 18.3</b> Aumentare gli arrivi e confrontare le tre politiche. Osservare quanta CPU resta alle applicazioni.</figcaption></figure>
+
+<h2 id="dma"><span class="num">18.5</span> Lasciare la copia a un altro</h2>
+
+<p>Il <b>DMA</b> copia mentre la CPU fa altro. Un trasferimento si descrive con quattro dati: sorgente, destinazione, quantità, e il segnale con cui la periferica dice di essere pronta. Senza quest'ultimo il controllore scriverebbe alla massima velocità in una periferica che non può tenere il passo.</p>
+
+<p>Mentre il DMA lavora, il buffer non appartiene più al programma.</p>
+
+<div class="riq alg" id="alg-dma"><p class="testa"><b>Algoritmo 18.2</b> Ricevere un blocco con il DMA</p>
+<pre><code>  1  scegli un buffer allineato che nessuno sta usando
+  2  rendi coerente la memoria: cache e barriere          // il buffer passa al dispositivo
+  3  programma destinazione, quantità e segnale; avvia
+  4  attendi la fine                                      // vietato leggere o scrivere il buffer
+  5  rendi coerente la memoria: cache e barriere          // il buffer torna alla CPU
+  6  usa i dati</code></pre>
+</div>
+
+<p>I passi 2 e 5 dipendono dalla macchina. Dove la cache dei dati non è coerente con il DMA, si rischia in entrambe le direzioni. Prima di trasmettere, i dati ancora in cache vanno scritti in memoria. In ricezione la cache può contenere valori vecchi: va invalidata prima dell'avvio, perché una riga modificata non venga scritta sopra i dati in arrivo, e di nuovo prima di leggere. L'invalidazione agisce su linee intere, e se il buffer condivide una linea con un'altra variabile, anche quella viene coinvolta. Per questo i buffer per il DMA si allineano alla linea di cache. Dove la cache non c'è, resta il compilatore: non sa che la memoria è cambiata e può riusare un valore già letto.</p>
+
+<p>Un solo buffer non basta per un flusso continuo: mentre lo si elabora, il dispositivo non ha dove scrivere. Con due buffer alternati (<i>ping-pong</i>) si elabora uno mentre si riempie l'altro. Funziona se elaborare un blocco di <math display="inline"><mrow><mi>n</mi></mrow></math> byte richiede meno del tempo <math display="inline"><mrow><mi>n</mi><mo>/</mo><mi>r</mi></mrow></math> in cui l'altro si riempie, con <math display="inline"><mrow><mi>r</mi></mrow></math> velocità di arrivo.</p>
+
+<p>La forma generale è un <dfn>anello di descrittori</dfn>, usato da quasi tutte le schede di rete. Ogni descrittore indica un buffer e ha un bit che dice chi lo possiede.</p>
+
+<figure id="fig-descrittori"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 230" role="img" aria-label="Un anello di otto descrittori. La scheda riempie i suoi e li restituisce; il driver li elabora e li riconsegna."><defs><marker id="pi61" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph61" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk61" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><rect class="hw" x="50" y="80" width="88" height="60" rx="0"/><text class="tb" x="94.0" y="106.0" text-anchor="middle">buffer 0</text><text class="tp" x="94.0" y="123.0" text-anchor="middle">scheda</text><rect class="hw" x="145" y="80" width="88" height="60" rx="0"/><text class="tb" x="189.0" y="106.0" text-anchor="middle">buffer 1</text><text class="tp" x="189.0" y="123.0" text-anchor="middle">scheda</text><rect class="kr" x="240" y="80" width="88" height="60" rx="0"/><text class="tb" x="284.0" y="106.0" text-anchor="middle">buffer 2</text><text class="tp" x="284.0" y="123.0" text-anchor="middle">driver</text><rect class="kr" x="335" y="80" width="88" height="60" rx="0"/><text class="tb" x="379.0" y="106.0" text-anchor="middle">buffer 3</text><text class="tp" x="379.0" y="123.0" text-anchor="middle">driver</text><rect class="kr" x="430" y="80" width="88" height="60" rx="0"/><text class="tb" x="474.0" y="106.0" text-anchor="middle">buffer 4</text><text class="tp" x="474.0" y="123.0" text-anchor="middle">driver</text><rect class="hw" x="525" y="80" width="88" height="60" rx="0"/><text class="tb" x="569.0" y="106.0" text-anchor="middle">buffer 5</text><text class="tp" x="569.0" y="123.0" text-anchor="middle">scheda</text><rect class="hw" x="620" y="80" width="88" height="60" rx="0"/><text class="tb" x="664.0" y="106.0" text-anchor="middle">buffer 6</text><text class="tp" x="664.0" y="123.0" text-anchor="middle">scheda</text><rect class="hw" x="715" y="80" width="88" height="60" rx="0"/><text class="tb" x="759.0" y="106.0" text-anchor="middle">buffer 7</text><text class="tp" x="759.0" y="123.0" text-anchor="middle">scheda</text><path class="lk" d="M284 38L284 76" marker-end="url(#pk61)"/><text class="t" x="284" y="28" text-anchor="middle">prossimo da elaborare</text><path class="lh" d="M569 38L569 76" marker-end="url(#ph61)"/><text class="t" x="569" y="28" text-anchor="middle">prossimo da riempire</text><path class="l" d="M806 146V180H94V146" marker-end="url(#pi61)"/><text class="tp" x="450" y="204" text-anchor="middle">dopo l&#x27;ultimo si torna al primo</text></svg></div><figcaption><b>Figura 18.4</b> Un anello di otto descrittori. La scheda riempie i suoi e li restituisce; il driver li elabora e li riconsegna.</figcaption></figure>
+
+<p>È la coda del <a href="cap13.html">capitolo 13</a> tra due soggetti diversi, e vale la stessa regola: il bit di possesso si scrive <b>per ultimo</b>, dopo una barriera.</p>
+
+<p>Il DMA scrive dove gli viene detto, senza passare dalla MPU del processore (<a href="cap15.html">capitolo 15</a>). Un indirizzo sbagliato ma esistente non produce un guasto: produce memoria corrotta altrove. I sistemi maggiori interpongono una IOMMU tra dispositivi e memoria. Il controllore dell'RP2350 ha un proprio controllo a otto regioni, che confronta il livello di sicurezza e di privilegio del canale con quello della regione <span class="cita">[<a href="bibliografia.html#rp2350">RP2350</a>]</span>: può tenere separato il codice utente dal kernel, non un task da un altro.</p>
+
+<h2 id="buffering"><span class="num">18.6</span> Perché serve un buffer</h2>
+
+<p>Un buffer tra due parti serve a tre scopi: assorbire una pausa di chi consuma; adattare unità di misura diverse, come byte e settori; dividere un costo fisso su molti dati.</p>
+
+<h3 id="dimensione"><span class="num">18.6.1</span> Quanto grande</h3>
+
+<div class="riq teo" id="teo-buffer"><p class="testa"><b>Proposizione 18.2</b> Capacità sufficiente</p>
+<p>Se il buffer è vuoto all'inizio della prima pausa, i dati arrivano a velocità costante <math display="inline"><mrow><mi>r</mi></mrow></math>, il consumatore può restare fermo al più per un tempo <math display="inline"><mrow><mi>L</mi></mrow></math> e, quando lavora, consuma a velocità <math display="inline"><mrow><mi>s</mi><mo>&gt;</mo><mi>r</mi></mrow></math>, una capacità <math display="inline"><mrow><mi>B</mi><mo>≥</mo><mi>r</mi><mi>L</mi></mrow></math> basta a non perdere nulla, purché tra una pausa e l'altra passi almeno un tempo <math display="inline"><mrow><mi>r</mi><mi>L</mi><mo>/</mo><mo>(</mo><mi>s</mi><mo>−</mo><mi>r</mi><mo>)</mo></mrow></math>.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Durante la pausa si accumulano al più <math display="inline"><mrow><mi>r</mi><mi>L</mi></mrow></math> byte. Dopo, la quantità cala con velocità <math display="inline"><mrow><mi>s</mi><mo>−</mo><mi>r</mi></mrow></math> e si annulla entro <math display="inline"><mrow><mi>r</mi><mi>L</mi><mo>/</mo><mo>(</mo><mi>s</mi><mo>−</mo><mi>r</mi><mo>)</mo></mrow></math>. La pausa successiva comincia quindi da un buffer vuoto. ∎ Con meno di <math display="inline"><mrow><mi>r</mi><mi>L</mi></mrow></math> una pausa di durata <math display="inline"><mrow><mi>L</mi></mrow></math> causa invece una perdita: in quel caso la capacità è anche necessaria.</p>
+
+<p>Se invece il consumatore, contando le pause, smaltisce in media meno di <math display="inline"><mrow><mi>r</mi></mrow></math>, <b>nessuna</b> capacità basta: un buffer più grande ritarda la perdita e intanto aggiunge attesa. Un dato che entra in un buffer con <math display="inline"><mrow><mi>B</mi></mrow></math> byte davanti a sé esce dopo <math display="inline"><mrow><mi>B</mi><mo>/</mo><mi>s</mi></mrow></math> secondi. Un buffer sovradimensionato trasforma un sovraccarico in latenza.</p>
+
+<p>Per l'esempio iniziale, <math display="inline"><mrow><mn>11520</mn><mo>·</mo><mn>0</mn><mrow><mo>,</mo></mrow><mn>0366</mn><mo>≈</mo><mn>422</mn></mrow></math> byte. Il risultato vale però solo se qualcuno riempie il buffer durante la pausa: con le interruzioni mascherate può farlo soltanto l'hardware, cioè la memoria interna della periferica o il DMA.</p>
+
+<h3 id="blocco"><span class="num">18.6.2</span> Quanto alla volta</h3>
+
+<p>Spostare <math display="inline"><mrow><mi>n</mi></mrow></math> byte in una sola operazione costa <math display="inline"><mrow><msub><mi>c</mi><mi>f</mi></msub><mo>+</mo><msub><mi>c</mi><mi>b</mi></msub><mi>n</mi></mrow></math>: una parte fissa e una proporzionale. La misura seguente legge da <code>/dev/zero</code>, che non fa mai attendere (<code>cap18_blocchi.c</code>, PC con Linux).</p>
+
+<div class="scorri" tabindex="0"><table id="tab-blocchi"><caption><b>Tabella 18.1</b> Costo di una <code>read</code> al variare della dimensione</caption>
+<thead><tr><th>Byte per chiamata</th><th>Tempo per chiamata</th><th>Tempo per byte</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>85 ns</td><td>85 ns</td></tr>
+<tr><td>64</td><td>85 ns</td><td>1,3 ns</td></tr>
+<tr><td>4096</td><td>101 ns</td><td>0,025 ns</td></tr>
+<tr><td>65.536</td><td>0,8 µs</td><td>0,012 ns</td></tr>
+</tbody></table></div>
+
+<p>Fino a qualche centinaio di byte si paga quasi solo la chiamata. Per questo la libreria C raccoglie i caratteri di <code>putchar</code> in un buffer e li scrive insieme. Il prezzo è la latenza, perché il primo byte aspetta l'ultimo, e il rischio: se il programma si interrompe, ciò che è nel buffer è perso. Per lo stesso motivo un DMA che attende 64 byte da una tastiera è inutilizzabile senza un limite di tempo.</p>
+
+<h3 id="pieno"><span class="num">18.6.3</span> Quando è pieno</h3>
+
+<div class="scorri" tabindex="0"><table id="tab-pieno"><caption><b>Tabella 18.2</b> Che cosa fare con un buffer pieno</caption>
+<thead><tr><th>Scelta</th><th>Conseguenza</th><th>Adatta a</th></tr></thead>
+<tbody>
+<tr><td>Far attendere il produttore</td><td>il ritardo risale la catena</td><td>file, programmi, protocolli con controllo di flusso</td></tr>
+<tr><td>Scartare il nuovo</td><td>si conserva la storia</td><td>registri di eventi, dove conta la causa iniziale</td></tr>
+<tr><td>Scartare il vecchio</td><td>si conserva il presente</td><td>sensori, audio</td></tr>
+<tr><td>Restituire quanto è entrato</td><td>decide chi chiama</td><td>interfacce generali</td></tr>
+</tbody></table></div>
+
+<p>Un'interruzione non può attendere: chi produce lì dentro deve scartare, oppure lasciare il dato nel dispositivo. In ogni caso le perdite si <b>contano</b>. Un sistema che scarta in silenzio è molto più difficile da correggere.</p>
+
+<h2 id="magenta"><span class="num">18.7</span> MagentaRTOS: quattro modi di attendere</h2>
+
+<p>MagentaRTOS non ha un'interfaccia comune per i driver: ogni dispositivo ha la sua, chiamata direttamente dal codice privilegiato. È sostenibile finché i dispositivi sono pochi. In compenso ciascuno mostra una tecnica diversa.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-attese"><caption><b>Tabella 18.3</b> Come si attende un dispositivo</caption>
+<thead><tr><th>Dispositivo</th><th>Tecnica</th><th>Motivo</th></tr></thead>
+<tbody>
+<tr><td>Radio, arrivo di dati</td><td>interruzione a livello, lavoro in un task</td><td>evento imprevedibile</td></tr>
+<tr><td>Radio, copia sul bus</td><td>DMA, con attesa attiva della fine</td><td>durata breve</td></tr>
+<tr><td>Console USB</td><td>task che interroga ogni 1 o 2 ms</td><td>l'occhio umano non nota la differenza</td></tr>
+<tr><td>Flash</td><td>attesa attiva a interruzioni mascherate</td><td>il codice stesso sta nella flash</td></tr>
+</tbody></table></div>
+
+<h3 id="radio"><span class="num">18.7.1</span> La radio</h3>
+
+<p>Il driver del chip Wi-Fi fa parte del Pico SDK. Il kernel fornisce ciò che lo circonda: il contesto in cui eseguire il lavoro. Quando il chip ha qualcosa da dire alza un piedino; il gestore maschera la richiesta, che è a livello, e chiama questa funzione.</p>
+
+<figure class="codice"><figcaption>Tutto ciò che resta nell'interruzione <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/net/cyw43/async_context_magenta.c#L46-L66">async_context_magenta.c, righe 46–66</a></figcaption><pre tabindex="0"><code><b>static</b> <b>void</b> async_context_magenta_wake_up(async_context_t *self_base) {
+    async_context_magenta_t *self = (async_context_magenta_t *)self_base;
+    <b>if</b> (self-&gt;wake_event &lt;= <span class="n">0</span>) {
+        <b>return</b>;
+    }
+
+    <b>if</b> (OS_Port_InISR()) {
+        <b>os_status_t</b> st = OS_EventSetFromISR(self-&gt;wake_event, ASYNC_BIT_ALL);
+        <b>if</b> (st == OS_OK) {
+            self-&gt;irq_from_isr_ok++;
+        } <b>else</b> {
+            self-&gt;irq_from_isr_err++;
+        }
+        <b>return</b>;
+    }
+
+    <i>/* Never self-wake Task_Cyw43 (it already processes pending work before outermost unlock) */</i>
+    <b>if</b> (currentTCB != self-&gt;task_tcb) {
+        (<b>void</b>)OS_EventSet(self-&gt;wake_event, ASYNC_BIT_ALL);
+    }
+}</code></pre></figure>
+
+<figure id="fig-radio"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 270" role="img" aria-label="Dal piedino alla pila di rete. A sinistra il contesto di interruzione, a destra quello di un task."><defs><marker id="pi62" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph62" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk62" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><rect class="hw" x="20" y="90" width="130" height="60" rx="0"/><text class="tb" x="85.0" y="116.0" text-anchor="middle">chip radio</text><text class="tp" x="85.0" y="133.0" text-anchor="middle">piedino attivo</text><rect class="hw" x="205" y="90" width="160" height="60" rx="0"/><text class="tb" x="285.0" y="116.0" text-anchor="middle">gestore</text><text class="tp" x="285.0" y="133.0" text-anchor="middle">maschera, segnala</text><rect class="kr" x="430" y="90" width="180" height="60" rx="0"/><text class="tb" x="520.0" y="116.0" text-anchor="middle">Task_Cyw43</text><text class="tp" x="520.0" y="133.0" text-anchor="middle">priorità 14</text><rect class="kr" x="690" y="90" width="150" height="60" rx="0"/><text class="tb" x="765.0" y="116.0" text-anchor="middle">pila di rete</text><text class="tp" x="765.0" y="133.0" text-anchor="middle">tcpip</text><path class="lh" d="M152 120L201 120" marker-end="url(#ph62)"/><path class="lk" d="M367 120L426 120" marker-end="url(#pk62)"/><text class="tp" x="397" y="108" text-anchor="middle">evento</text><path class="lk" d="M612 120L686 120" marker-end="url(#pk62)"/><text class="tp" x="649" y="108" text-anchor="middle">coda</text><path class="lh" d="M490 152V205H70V154" marker-end="url(#ph62)"/><text class="tp" x="280" y="224" text-anchor="middle">preleva con il DMA, poi riabilita la richiesta</text><path class="l" d="M398 40V78"/><path class="l" d="M398 162V196"/><text class="tb" x="388" y="52" text-anchor="end">interruzione</text><text class="tb" x="410" y="52" text-anchor="start">task</text></svg></div><figcaption><b>Figura 18.5</b> Dal piedino alla pila di rete. A sinistra il contesto di interruzione, a destra quello di un task.</figcaption></figure>
+
+<p><code>Task_Cyw43</code>, priorità 14, attende l'evento, acquisisce il mutex della radio, svuota il chip e riabilita la richiesta: è l'algoritmo visto sopra. L'evento conserva il risveglio, come il teorema richiede. Due particolari meritano attenzione.</p>
+
+<p><b>Due bit per due destinatari.</b> Lo stesso evento può essere atteso dal task del driver e da un altro task che aspetta un progresso. L'attesa consuma il bit che trova. Con un bit solo, uno dei due potrebbe consumare il risveglio dell'altro; perciò ciascuno ha il proprio, e l'interruzione li imposta entrambi.</p>
+
+<p><b>La priorità dell'interruzione.</b> Il valore iniziale dell'SDK, <code>0x80</code>, non è mascherato dalle sezioni critiche del kernel. Un gestore che chiama il kernel da lì potrebbe interromperlo a metà di una modifica. Il codice abbassa la priorità a <code>0xA0</code> prima e dopo l'inizializzazione del driver.</p>
+
+<p>La copia tra chip e memoria usa due canali DMA. Con le impostazioni predefinite il bus trasferisce circa 37,5 milioni di bit al secondo: un pacchetto da 1500 byte richiede 320 µs. In quel tempo la CPU <b>attende la fine</b> in un ciclo, invece di dormire. Il DMA qui serve a tenere il ritmo del bus, non a liberare la CPU. Per trasferimenti di pochi byte è ragionevole, perché due cambi di contesto costerebbero di più; per i pacchetti lunghi è tempo sottratto ai task meno urgenti. Quelli più urgenti possono comunque interrompere il ciclo.</p>
+
+<p>Il ciclo dell'SDK che svuota il chip termina solo quando non ci sono più pacchetti, e tiene il mutex che serve anche ai protocolli. Mascherare l'interruzione non basta quindi a escludere il livelock: con un traffico intenso il task del driver, priorità 14, impedirebbe per sempre l'esecuzione di quello dei protocolli, priorità 12. È il caso che Mogul descrive per l'interrogazione senza quota. MagentaRTOS aggiunge perciò un <b>budget</b>.</p>
+
+<figure class="codice"><figcaption>Il conto cresce lavorando; oltre la soglia, quanti millisecondi riposare <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/net/cyw43/rx_budget.h#L28-L32">rx_budget.h, righe 28–32</a></figcaption><pre tabindex="0"><code><b>static</b> <b>inline</b> <b>uint32_t</b> rx_budget_charge(rx_budget_t *b, <b>uint32_t</b> now_us) {
+    b-&gt;level_us += now_us - b-&gt;last_us;
+    b-&gt;last_us   = now_us;
+    <b>return</b> (b-&gt;level_us &gt;= RX_BUDGET_MAX_US) ? ((b-&gt;level_us + <span class="n">999U</span>) / <span class="n">1000U</span>) : <span class="n">0U</span>;
+}</code></pre></figure>
+
+<p>Raggiunti 5 ms di lavoro accumulato, il task rilascia il mutex e si sospende per il tempo necessario a svuotare il secchio. In un intervallo lungo <math display="inline"><mrow><mi>L</mi></mrow></math> lavora quindi al più <math display="inline"><mrow><mi>L</mi><mo>/</mo><mn>2</mn></mrow></math> più 5 ms e un pacchetto: almeno metà della CPU resta agli altri, qualunque cosa arrivi dalla rete. L'eccesso si perde nel chip, prima di averne pagato la copia. Il punto in cui fermarsi è delicato: solo tra un pacchetto e l'altro, e mai mentre un comando alla radio attende risposta. La logica è provata sul PC con un driver simulato; sotto traffico reale resta da misurare.</p>
+
+<h3 id="console"><span class="num">18.7.2</span> La console</h3>
+
+<p>Un task utente che stampa non tocca l'USB. La chiamata di sistema copia i caratteri in un buffer circolare di 1024 byte e ritorna; <code>OS_Console_TaskFunc</code>, a priorità 4, li consegna alla libreria USB.</p>
+
+<figure class="codice"><figcaption>Quanto entra, quanto no, quanto si perde <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L323-L342">os_syscall.c, righe 323–342</a></figcaption><pre tabindex="0"><code><b>static</b> <b>int32_t</b> console_tx_enqueue(<b>const</b> <b>uint8_t</b> *src, <b>uint32_t</b> len, <b>uint32_t</b> flags) {
+    OS_CRITICAL_STATE();
+    OS_ENTER_CRITICAL();
+
+    <b>uint32_t</b> used = (g_tx_head - g_tx_tail) &amp; OS_CONSOLE_TX_MASK;
+    <b>uint32_t</b> free_space = (OS_CONSOLE_TX_SIZE - <span class="n">1U</span>) - used;
+    <b>uint32_t</b> to_copy = (len &lt;= free_space) ? len : free_space;
+
+    <b>for</b> (<b>uint32_t</b> i = <span class="n">0U</span>; i &lt; to_copy; i++) {
+        g_tx_buf[g_tx_head] = src[i];
+        g_tx_head = (g_tx_head + <span class="n">1U</span>) &amp; OS_CONSOLE_TX_MASK;
+    }
+
+    <b>if</b> ((flags &amp; OS_CONSOLE_WRITE_FINAL) != <span class="n">0U</span> &amp;&amp; to_copy &lt; len) {
+        g_tx_dropped += (len - to_copy);
+    }
+
+    OS_EXIT_CRITICAL();
+    <b>return</b> (<b>int32_t</b>)to_copy;
+}</code></pre></figure>
+
+<p>La funzione non attende mai. Restituisce il numero di byte accettati, e chi chiama può riprovare con gli altri. Solo se dichiara di non volerlo fare, i byte in eccesso contano come persi. C'è un altro punto di perdita, più a valle: se il computer non legge per mezzo secondo, la libreria USB scarta, e questi byte non sono contati. In ricezione, nelle configurazioni con il file system, vale la regola opposta: se il buffer è pieno, il task lascia i caratteri nella libreria USB. Il protocollo USB fa allora attendere il computer, e un testo lungo incollato nel terminale non perde caratteri.</p>
+
+<p>Un carattere viene copiato quattro volte: dalla memoria del task a quella del kernel, nel buffer circolare, in un blocco da 64 byte, nella libreria. Per una console è irrilevante; per la rete non lo sarebbe.</p>
+
+<h3 id="flash"><span class="num">18.7.3</span> La flash</h3>
+
+<p>Il programma esegue dalla stessa memoria che vuole scrivere. Durante una cancellazione la flash non risponde alle letture, quindi nemmeno alla lettura delle istruzioni. La funzione deve stare in SRAM, e nessuna interruzione può partire, perché il suo gestore potrebbe trovarsi in flash.</p>
+
+<figure class="codice"><figcaption>La sezione più lunga a interruzioni mascherate del sistema <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/fs/flash_hal.c#L40-L47">flash_hal.c, righe 40–47</a></figcaption><pre tabindex="0"><code><b>static</b> <b>uint32_t</b> __no_inline_not_in_flash_func(ram_erase_sector)(<b>uint32_t</b> flash_offs) {
+    <b>uint32_t</b> irq = save_and_disable_interrupts();
+    <b>uint64_t</b> t0  = OS_Port_GetTimeUs64();
+    flash_range_erase(flash_offs, MGFS_SECTOR_SIZE);
+    <b>uint64_t</b> t1  = OS_Port_GetTimeUs64();
+    restore_interrupts(irq);
+    <b>return</b> (<b>uint32_t</b>)(t1 - t0);
+}</code></pre></figure>
+
+<p>Sulla scheda si sono misurati fino a 36,6 ms (<code>docs/book/06</code>). Il dato da usare in un'analisi non è però questo. Per una memoria NOR di questo tipo il produttore indica 45 ms tipici e <b>400 ms</b> al massimo per settore <span class="cita">[<a href="bibliografia.html#w25q32">Winbond W25Q32JV</a>]</span>. Un'applicazione con scadenze più brevi non deve scrivere in flash mentre quelle scadenze sono attive. La programmazione avviene invece una pagina di 256 byte per volta, e tra una pagina e l'altra le interruzioni in attesa vengono servite.</p>
+
+<h2 id="unix"><span class="num">18.8</span> Unix e Linux</h2>
+
+<p>In Unix un dispositivo a caratteri o a blocchi ha un nome nel file system, per esempio <code>/dev/ttyUSB0</code>, e si usa con <code>open</code>, <code>read</code>, <code>write</code> <span class="cita">[<a href="bibliografia.html#unix74">Ritchie 1974</a>]</span>. Il nome porta a due numeri: il <i>major</i> sceglie il driver, il <i>minor</i> il dispositivo. Il driver registra una tabella di funzioni, per i dispositivi a caratteri di Linux <code>struct file_operations</code>, e il kernel le chiama attraverso puntatori. Le interfacce di rete fanno eccezione: non hanno un nome in <code>/dev</code> e si usano con i socket (<a href="cap20.html">capitolo 20</a>). Ciò che non rientra nel modello passa da <code>ioctl</code>, un codice numerico con un argomento libero.</p>
+
+<p>Per la metà inferiore Linux offre più strumenti. I <i>softirq</i> sono pochi, fissi, veloci, e non possono sospendersi. Le <i>workqueue</i> eseguono in un thread del kernel, che può farlo. Un <i>threaded interrupt</i> affida l'intero lavoro a un thread con la sua priorità <span class="cita">[<a href="bibliografia.html#linuxirq">Linux irq</a>]</span>: è la soluzione più vicina a quella di MagentaRTOS, ed è la regola nella configurazione <code>PREEMPT_RT</code>.</p>
+
+<p>La rete usa <dfn>NAPI</dfn> <span class="cita">[<a href="bibliografia.html#linuxnapi">Linux NAPI</a>]</span>, che realizza il caso B con un budget. L'interruzione si maschera e programma una funzione di interrogazione; questa elabora al più un certo numero di pacchetti in ricezione, di solito 64; se ha finito riabilita l'interruzione, altrimenti verrà richiamata. Se il lavoro non si esaurisce, passa a un thread di priorità ordinaria, che compete con i programmi.</p>
+
+<p>Per il DMA esiste un'interfaccia che nasconde cache, IOMMU e limiti di indirizzo del dispositivo <span class="cita">[<a href="bibliografia.html#linuxdma">Linux DMA</a>]</span>. Il driver dichiara la direzione del trasferimento e quando il buffer cambia proprietario: sono i passi 2 e 5 dell'algoritmo.</p>
+
+<h2 id="errori"><span class="num">18.9</span> Errori tipici</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 18.4</b> Errori frequenti nei driver</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Elaborare nell'interruzione</td><td>ritardo per tutti, livelock</td><td>dividere in due metà</td></tr>
+<tr><td>Riabilitare una richiesta a fronte senza ricontrollare</td><td>un dato resta fermo fino al successivo</td><td>controllare dopo il passo 6</td></tr>
+<tr><td>Buffer DMA sulla pila</td><td>il DMA scrive dopo che la funzione è finita</td><td>memoria statica, o attendere la fine</td></tr>
+<tr><td>Riabilitare una richiesta a livello senza servire il dispositivo</td><td>interruzione senza fine</td><td>mascherare o rimuovere la causa</td></tr>
+<tr><td>Ingrandire il buffer per un sovraccarico stabile</td><td>stesse perdite, più attesa</td><td>ridurre gli arrivi o il costo</td></tr>
+<tr><td>Attendere un bit senza limite di tempo</td><td>un dispositivo guasto ferma il sistema</td><td>scadenza e codice di errore</td></tr>
+</tbody></table></div>
+
+<h2 id="riepilogo"><span class="num">18.10</span> Riepilogo</h2>
+<ul>
+<li>L'interruzione segnala, il task lavora; con richieste a livello non si perdono eventi.</li>
+<li>Sotto sovraccarico conviene mascherare le interruzioni e interrogare, con un budget, scartando il prima possibile.</li>
+<li>Un trasferimento DMA cambia il proprietario del buffer; servono coerenza e barriere a ogni passaggio.</li>
+<li>Un buffer assorbe le pause se <math display="inline"><mrow><mi>B</mi><mo>≥</mo><mi>r</mi><mi>L</mi></mrow></math>, mai uno squilibrio permanente.</li>
+<li>MagentaRTOS usa interruzioni, interrogazione periodica e attesa attiva; la cancellazione della flash è il suo blocco più lungo.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">18.11</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">18.11.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Un sensore invia 2 KB al secondo; il task che li legge può restare fermo 25 ms. Quanto deve essere grande il buffer? Quale potenza di due conviene, se un posto resta vuoto?</li>
+<li>Con <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub><mo>=</mo><mn>20</mn></mrow></math> µs e <math display="inline"><mrow><msub><mi>c</mi><mi>t</mi></msub><mo>=</mo><mn>60</mn></mrow></math> µs, a quale ritmo la CPU si satura e a quale si ha livelock? Quanti pacchetti vengono elaborati con 25.000 arrivi al secondo?</li>
+<li>Per ciascun caso indicare che cosa fare a buffer pieno: temperatura letta ogni secondo; registro dei guasti; file inviato via rete; tastiera.</li>
+</ol>
+<h3 id="es-medio"><span class="num">18.11.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Riscrivere l'algoritmo di ricezione per una richiesta a fronte che l'hardware non conserva mentre è mascherata, e dimostrare che nessun pacchetto è dimenticato.</li>
+<li>La console legge al più 32 caratteri per giro e poi attende un tick di 1 ms. Qual è la velocità massima in ingresso? Che cosa succede se il computer invia più in fretta?</li>
+<li>Un DMA riempie due buffer alternati da 512 byte a 64 KB al secondo. Quanto tempo c'è per elaborarne uno? E se ogni tanto l'elaborazione dura il doppio, quanti buffer servono?</li>
+</ol>
+<h3 id="es-alto"><span class="num">18.11.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li><code>Task_Cyw43</code> ha un budget e, quando lo esaurisce, si sospende. Spiegare perché la semplice cessione del turno tra pari non basterebbe, perché deve prima rilasciare il mutex, e che cosa accade all'interruzione durante la pausa. Che cosa cambierebbe con un budget di 50 ms?</li>
+<li>Si vuole una scrittura in flash che non fermi le interruzioni per più di 1 ms. Consultare il datasheet alla voce <i>Erase Suspend</i> e abbozzare il progetto: quale codice deve stare in SRAM, chi riprende la cancellazione, che cosa accade a chi legge la flash nel frattempo.</li>
+<li><i>Laboratorio.</i> Aggiungere a <code>cap18_carico.c</code> una politica C con budget: 8 pacchetti ogni 2 ms. Misurare pacchetti elaborati e CPU libera fino a 35.000 arrivi al secondo. Che cosa cambia se si porta la coda da 32 a 1024 posti?</li>
+</ol>
+
+<h2 id="letture"><span class="num">18.12</span> Letture consigliate</h2>
+<ul>
+<li>Mogul e Ramakrishnan: un problema reale, misurato e risolto <span class="cita">[<a href="bibliografia.html#mogul97">Mogul 1997</a>]</span>.</li>
+<li><i>Linux Device Drivers</i>, in particolare i capitoli su interruzioni e DMA <span class="cita">[<a href="bibliografia.html#ldd3">Corbet 2005</a>]</span>.</li>
+<li>La documentazione di NAPI, breve e precisa sulle corse critiche <span class="cita">[<a href="bibliografia.html#linuxnapi">Linux NAPI</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="prec" href="cap17.html">Capitolo precedente: Guasti: contenimento e recupero</a><a class="succ" href="cap19.html">Capitolo successivo: File system</a></nav>
+</main>
+</body>
+</html>

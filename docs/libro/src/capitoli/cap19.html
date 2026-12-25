@@ -1,0 +1,289 @@
+<div class="sommario"><p>Un file system trasforma settori numerati in file con un nome. La parte difficile non è trovarli: è fare in modo che, se la corrente manca in un istante qualsiasi, al riavvio ci sia qualcosa di sensato. Strutture su disco, ordine delle scritture, copy-on-write e usura della flash.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>seguire un percorso fino ai blocchi di dati, con tre modi diversi di elencarli;</li>
+<li>spiegare perché una modifica richiede più scritture, e che cosa può restare a metà;</li>
+<li>confrontare journaling, copy-on-write e log;</li>
+<li>dimostrare l'atomicità di MagentaFS e dire da quali ipotesi dipende;</li>
+<li>stimare l'usura di una flash e scrivere un file in modo sicuro su Unix.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:2]]; [[cap:18]] per la scrittura in flash.</p>
+</div>
+
+<h2 id="problema">Il problema: la corrente manca adesso</h2>
+
+<p>Un file di configurazione da 10.000 byte occupa tre settori di flash. Per aggiornarlo sul posto si cancella il primo settore, lo si riscrive, si passa al secondo. Il programma <code>docs/libro/src/misure/cap19_taglio.c</code> toglie la corrente in 390 punti diversi di questa sequenza, su una flash simulata. In 353 casi il file che resta non è né quello vecchio né quello nuovo.</p>
+
+<p>L'errore non è nel codice che scrive: è nell'idea di distruggere l'unica copia buona prima di averne un'altra. Un file system deve offrire di più, e deve farlo con un dispositivo che garantisce pochissimo.</p>
+
+<h2 id="astrazione">File, directory, nomi</h2>
+
+<div class="def" id="def-file" data-titolo="File e inode">
+<p>Un <dfn>file</dfn> è una sequenza di byte con una lunghezza. L'<dfn>inode</dfn> è la struttura che lo descrive: tipo, dimensione, date, permessi e posizione dei blocchi di dati. Il nome <b>non</b> ne fa parte.</p>
+</div>
+
+<p>In Unix una <dfn>directory</dfn> è un file speciale che contiene coppie nome e numero di inode [@unix74]. Aprire <code>/home/hello.c</code> significa leggere l'inode della radice, cercarvi <code>home</code>, leggerne l'inode, cercarvi <code>hello.c</code>. Poiché il nome sta fuori dall'inode, lo stesso file può averne più d'uno.</p>
+
+<p>Dopo l'apertura il percorso non serve più. Il programma riceve un <dfn>descrittore</dfn>, un piccolo intero, e il kernel conserva l'inode e la posizione corrente. Il controllo dei permessi avviene all'apertura: il descrittore è una capability ([[cap:16]]).</p>
+
+<h2 id="blocchi">Dove sono i blocchi</h2>
+
+<p>Il dispositivo offre blocchi numerati, di solito da 4 KB. Il file system deve sapere quali appartengono a ciascun file e in quale ordine. Esistono tre famiglie di soluzioni.</p>
+
+<table id="tab-blocchi">
+<caption>Tre modi di elencare i blocchi di un file</caption>
+<thead><tr><th>Struttura</th><th>Accesso al blocco $k$</th><th>Esempi</th></tr></thead>
+<tbody>
+<tr><td>Catena in una tabella: ogni voce indica il blocco successivo</td><td>$k$ passi</td><td>FAT, MagentaFS</td></tr>
+<tr><td>Indice: l'inode elenca i blocchi, direttamente o tramite blocchi di indirizzi</td><td>al più tanti passi quanti i livelli</td><td>Unix, ext2</td></tr>
+<tr><td>Intervalli (<i>extent</i>): primo blocco e lunghezza</td><td>ricerca tra gli intervalli</td><td>ext4, XFS</td></tr>
+</tbody></table>
+
+<figure id="fig-inode" data-fig="inode">L'indice a più livelli. I file piccoli usano solo i puntatori diretti; quelli grandi pagano qualche lettura in più.</figure>
+
+<p>Con blocchi da 4 KB e puntatori da 4 byte, un blocco di indirizzi ne contiene 1024. Dodici puntatori diretti coprono 48 KB, il livello indiretto altri 4 MB, il doppio 4 GB, il triplo 4 TB. L'albero è sbilanciato di proposito: quasi tutti i file sono piccoli. Per un file grande e contiguo l'indice è però ripetitivo, e un intervallo lo sostituisce con una sola voce [@linuxext4].</p>
+
+<p>Serve infine un elenco dei blocchi liberi, spesso una mappa di bit, e un punto di partenza noto: il <dfn>superblock</dfn>, che descrive l'intero file system.</p>
+
+<h3 id="posizione">La posizione conta</h3>
+
+<p>Su un disco rotante leggere due blocchi lontani costa millisecondi di movimento. Il primo file system di Unix disperdeva i blocchi e usava una piccola parte della velocità del disco; il Fast File System pose vicini gli inode e i dati della stessa directory e ingrandì i blocchi [@mckusick84]. Sulla flash il movimento non esiste, e il vincolo diventa un altro.</p>
+
+<h2 id="flash">La flash non è un disco</h2>
+
+<p>Una flash NOR si legge a byte e si programma portando bit da 1 a 0. Per tornare a 1 si cancella un intero settore, 4096 byte, e ogni settore sopporta un numero limitato di cancellazioni: il produttore ne garantisce almeno 100.000 [@w25q32]. Ne derivano tre conseguenze [@gal05]:</p>
+<ul>
+<li>modificare un byte sul posto richiede di cancellare e riscrivere 4096 byte;</li>
+<li>tra la cancellazione e la riscrittura il contenuto non esiste;</li>
+<li>un settore riscritto sempre si consuma prima degli altri. Distribuire le cancellazioni si chiama <dfn>livellamento dell'usura</dfn>.</li>
+</ul>
+
+<p>Schede SD e SSD nascondono tutto ciò dietro un controllore che traduce i numeri dei blocchi e si comporta come un disco. Una flash collegata direttamente al microcontrollore no: se ne occupa il file system.</p>
+
+<h2 id="crash">Coerenza dopo un'interruzione</h2>
+
+<p>Aggiungere un blocco a un file richiede almeno tre scritture: i dati $D$, l'inode $I$ con nuova lunghezza e puntatore, la mappa dei liberi $M$. Il dispositivo ne completa una alla volta, in un ordine che può non essere quello richiesto. Se la corrente manca nel mezzo:</p>
+
+<table id="tab-crash">
+<caption>Che cosa resta, a seconda delle scritture completate</caption>
+<thead><tr><th>Completate</th><th>Stato</th></tr></thead>
+<tbody>
+<tr><td>solo $D$</td><td>come prima; i dati nuovi sono persi</td></tr>
+<tr><td>solo $M$</td><td>un blocco occupato che nessuno usa: spazio perso</td></tr>
+<tr><td>solo $I$</td><td>il file punta a un blocco libero, che contiene altro</td></tr>
+<tr><td>$D$, $M$</td><td>spazio perso</td></tr>
+<tr><td>$D$, $I$</td><td>il file è corretto, ma il blocco risulta libero: sarà dato a un altro</td></tr>
+<tr><td>$M$, $I$</td><td>metadati coerenti, contenuto estraneo</td></tr>
+</tbody></table>
+
+<p>L'ultima riga sfugge a ogni controllo dei metadati. Il caso $D$, $I$ è il più insidioso: tutto sembra funzionare, finché due file si scrivono addosso.</p>
+
+<div class="def" id="def-crash" data-titolo="Atomicità rispetto alle interruzioni">
+<p>Un'operazione è <dfn>atomica rispetto alle interruzioni</dfn> se, qualunque sia l'istante in cui manca la corrente, dopo il riavvio lo stato è quello precedente oppure quello successivo, per intero.</p>
+</div>
+
+<p>Tutte le soluzioni riducono il problema a <b>una sola scrittura decisiva</b>, il <dfn>commit</dfn>, prima della quale vale il vecchio e dopo la quale vale il nuovo.</p>
+
+<table id="tab-tecniche">
+<caption>Le tecniche principali</caption>
+<thead><tr><th>Tecnica</th><th>Idea</th><th>Costo</th></tr></thead>
+<tbody>
+<tr><td>Controllo all'avvio (<code>fsck</code>)</td><td>esaminare tutto e riparare</td><td>tempo proporzionale al disco; non recupera i dati</td></tr>
+<tr><td>Journaling [@hagmann87]</td><td>scrivere prima le modifiche in un registro, poi al loro posto</td><td>ciò che passa dal registro è scritto due volte</td></tr>
+<tr><td>Soft updates [@ganger00]</td><td>ordinare le scritture in modo che resti solo spazio perso</td><td>dipendenze complesse da seguire</td></tr>
+<tr><td>Copy-on-write</td><td>scrivere altrove, poi spostare un solo puntatore</td><td>si riscrivono i metadati fino alla radice</td></tr>
+<tr><td>File system a log [@rosenblum92]</td><td>tutto il disco è un registro in cui si aggiunge in coda</td><td>recuperare lo spazio dei dati superati</td></tr>
+</tbody></table>
+
+<p>Il <b>journaling</b> funziona così: si scrivono nel registro i blocchi nuovi, si attende che siano sul dispositivo, si scrive il record di commit. Al riavvio si ripetono le transazioni complete e si ignorano le altre. Una somma di controllo riconosce un record scritto a metà. Per ridurre il costo molti sistemi registrano solo i metadati: struttura sempre coerente, dati non sempre.</p>
+
+<p>Il <b>copy-on-write</b> non ha bisogno di ripetere nulla, perché i blocchi in uso non vengono mai toccati. Sulla flash ha un vantaggio in più: scrivere ogni volta altrove è anche un modo di distribuire l'usura.</p>
+
+<h2 id="magenta">MagentaRTOS: MagentaFS</h2>
+
+<p>MagentaFS occupa 512 KB, 128 settori. È copy-on-write nella sua forma più semplice: <b>tutti</b> i metadati stanno in un solo settore, riscritto per intero a ogni modifica.</p>
+
+<figure id="fig-partizione" data-fig="partizione">La partizione. Gli otto superblock formano un anello; quello con il numero di sequenza più alto è il valido.</figure>
+
+<p>Un superblock contiene 64 inode, la tabella dei 128 settori, un numero di sequenza e una somma di controllo CRC-32. L'inode, a differenza di Unix, contiene il nome e il numero della directory che lo ospita. Una directory non ha quindi contenuto: i suoi file si trovano scorrendo i 64 inode. È una ricerca lineare, accettabile per questa dimensione, e l'intera struttura sta in una copia in RAM. In cambio, un file ha un solo nome.</p>
+
+<p>Ogni settore di dati ha 16 byte di intestazione, con il proprietario, il numero di sequenza, la lunghezza e una CRC, e 4080 byte utili. Un file ne ha al massimo 8, cioè 32.640 byte.</p>
+
+<h3 id="scrittura">Scrivere un file</h3>
+
+<div class="alg" id="alg-scrittura" data-titolo="Sostituire il contenuto di un file">
+<pre><code>  1  per ogni blocco nuovo:
+  2      scegli un settore libero secondo il superblock attivo
+  3      cancella, programma, rileggi e confronta      // se fallisce: segnalo difettoso, riprova altrove
+  4  copia il superblock attivo in RAM; libera i blocchi vecchi, collega i nuovi
+  5  sequenza ← sequenza + 1; calcola la CRC
+  6  cancella e programma lo slot successivo dell'anello, rileggi e confronta   // commit
+  7  la copia in RAM diventa il superblock attivo</code></pre>
+</div>
+
+<figure id="fig-riscrittura" data-fig="riscrittura">Prima e dopo il commit. Il settore 8 e il superblock 7 restano intatti: sono ciò che si ritrova se la corrente manca prima.</figure>
+
+{{codice file="Magenta/fs/magenta_fs.c" da="^static os_status_t commit_staging_sb" a="^}" titolo="Il commit: due tentativi, poi sola lettura"}}
+
+<p>All'avvio si leggono gli otto slot e si sceglie, tra quelli con CRC corretta e struttura valida, la sequenza più alta. La validazione ricontrolla tutto: nomi, cicli tra directory, blocchi usati due volte, conteggi. Se lo slot con la sequenza più alta ha una CRC corretta ma una struttura non valida, il sistema <b>rifiuta</b> di montare invece di tornare in silenzio a una versione precedente: non è un'interruzione, è un difetto. E formatta da solo unicamente se tutti gli otto slot sono vuoti, come in una memoria mai usata. Un'interruzione durante la primissima formattazione lascia uno slot né vuoto né valido: in quel caso serve un <code>mkfs</code> esplicito.</p>
+
+<h3 id="atomicita">Perché funziona</h3>
+
+<p>Servono tre ipotesi:</p>
+<ul>
+<li><b>H1.</b> Un'interruzione altera al più il settore che si stava scrivendo.</li>
+<li><b>H2.</b> Uno slot la cui cancellazione o scrittura è stata interrotta non supera il controllo della CRC, oppure contiene per intero il superblock che c'era prima o quello nuovo.</li>
+<li><b>H3.</b> Ciò che è stato riletto correttamente si rilegge uguale dopo il riavvio.</li>
+</ul>
+
+<div class="teo" id="teo-atomicita" data-titolo="Atomicità di MagentaFS">
+<p>Sotto le ipotesi H1, H2 e H3, dopo un'interruzione in un istante qualsiasi della sostituzione di un file, il montaggio ritrova lo stato precedente oppure quello nuovo, per intero.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Sia $n$ la sequenza del superblock attivo $S_n$. Un invariante: durante l'operazione non viene mai scritto un settore usato da $S_n$, né lo slot che lo contiene. I blocchi nuovi sono infatti scelti tra quelli liberi secondo $S_n$, e il commit scrive uno slot diverso, perché l'anello ne ha più di uno.</p>
+<p>Se l'interruzione avviene prima del passo 6, per H1 e H3 lo slot di $S_n$ e i suoi blocchi sono intatti. Nessuno slot contiene una sequenza maggiore, quindi si monta $S_n$. Se avviene durante il passo 6, per H2 ci sono tre casi. Lo slot viene scartato, oppure contiene ancora il superblock precedente, che ha una sequenza minore di $n$: in entrambi si monta $S_n$, ancora intatto. Oppure lo slot è completo e si monta $S_{n+1}$: i blocchi a cui punta erano stati scritti e riletti al passo 3, prima del commit, quindi per H3 sono corretti. Dopo il passo 6 vale lo stesso ragionamento. ∎</p>
+
+<p>La stessa prova dell'inizio, sul vero codice di MagentaFS, dà il risultato atteso. Lo stesso file da 10.000 byte richiede ora quattro settori, tre di dati e un superblock.</p>
+
+<table id="tab-taglio">
+<caption>Che cosa si trova al riavvio (<code>cap19_taglio.c</code>, flash simulata)</caption>
+<thead><tr><th>Metodo</th><th>Tagli</th><th>Vecchio</th><th>Nuovo</th><th>Né l'uno né l'altro</th></tr></thead>
+<tbody>
+<tr><td>Riscrittura sul posto</td><td>390</td><td>1</td><td>36</td><td>353</td></tr>
+<tr><td>MagentaFS</td><td>520</td><td>519</td><td>1</td><td>0</td></tr>
+</tbody></table>
+
+<p>L'unico «nuovo» di MagentaFS è il taglio dopo l'ultimo byte del superblock. In quel caso <code>close</code> non ha potuto rispondere, eppure il file è cambiato: chi non riceve risposta non sa in quale dei due stati si trova. Può però contare sul contrario: se <code>close</code> è riuscita, il nuovo contenuto è permanente.</p>
+
+<p><b>I limiti della prova.</b> La simulazione interrompe dopo un numero intero di byte. In una flash vera una cancellazione interrotta può lasciare bit incerti, letti ora come 0 ora come 1. H3 riguarda proprio questo, e nessun programma sul PC può dimostrarla. La scheda non è mai stata privata della corrente durante una scrittura.</p>
+
+<figure id="sim-taglio" data-sim="sim19">Eseguire una riscrittura passo per passo e togliere la corrente quando si vuole. Confrontare i due metodi.</figure>
+
+<h3 id="usura">Usura</h3>
+
+{{codice file="Magenta/fs/magenta_fs.c" da="^static int32_t pick_free_data_sector" a="^}" titolo="Il cursore gira: ogni scrittura riparte da dove era arrivata la precedente"}}
+
+<p>Il programma <code>cap19_usura.c</code> riscrive 12.000 volte un file da 100 byte e conta le cancellazioni.</p>
+
+<table id="tab-usura">
+<caption>Cancellazioni per settore dopo 12.000 riscritture</caption>
+<thead><tr><th>Partizione</th><th>Ogni superblock</th><th>Settori di dati coinvolti</th><th>Ognuno di essi</th></tr></thead>
+<tbody>
+<tr><td>quasi vuota</td><td>1500</td><td>119</td><td>100–101</td></tr>
+<tr><td>100 settori con file mai modificati</td><td>1500</td><td>19</td><td>631–632</td></tr>
+</tbody></table>
+
+<p>Due osservazioni. In queste prove i superblock si consumano per primi: ogni modifica ne scrive uno, e sono soltanto otto. Più in generale, se ogni modifica scrive $b$ blocchi e $F$ settori liberi ruotano, cedono prima i superblock quando $F > 8 b$; con file grandi e poco spazio libero cedono prima i dati. Con 100.000 cancellazioni ciascuno, l'anello sopporta 800.000 modifiche: a una al minuto dura circa un anno e mezzo, a una all'ora più di 90. Inoltre il livellamento è <b>dinamico</b>, cioè riguarda solo i settori liberi. I file che non cambiano tengono fermi i loro, e l'usura si concentra sul resto. Un livellamento <b>statico</b> sposterebbe ogni tanto anche quelli.</p>
+
+<p>Il rapporto tra byte scritti in flash e byte richiesti si chiama <dfn>amplificazione di scrittura</dfn>. Per un file di $x$ byte vale $4096 \cdot (\lceil x / 4080 \rceil + 1) / x$: 8192 volte per un byte, 2 per 4080 byte, 1,1 per 32.640. Un programma che registra una misura al secondo, riaprendo ogni volta il file, consumerebbe l'anello in nove giorni. La soluzione è raccogliere le misure in RAM e scrivere di rado, accettando di perdere le ultime.</p>
+
+<p>Contro gli abusi, i task ordinari <b>condividono</b> una riserva di 16 cancellazioni, che si ricarica di una ogni 500 ms. Questo limita quanto spesso si fermano le interruzioni, ma un task avido può esaurire la riserva di tutti. Non protegge neppure dall'usura: il ritmo di regime basta comunque a consumare l'anello in pochi giorni.</p>
+
+<h3 id="semantica">Che cosa cambia per chi programma</h3>
+
+<table id="tab-semantica">
+<caption>Unix e MagentaFS a confronto</caption>
+<thead><tr><th>Situazione</th><th>Unix</th><th>MagentaFS</th></tr></thead>
+<tbody>
+<tr><td>Quando i dati sono al sicuro</td><td>dopo <code>fsync</code></td><td>dopo <code>close</code> riuscita</td></tr>
+<tr><td>Quando gli altri vedono le modifiche</td><td>subito, a ogni <code>write</code></td><td>tutte insieme, alla chiusura</td></tr>
+<tr><td>Più scrittori</td><td>ammessi</td><td>uno in tutto il sistema; fino alla chiusura ogni altra modifica, anche <code>mkdir</code> o <code>rename</code>, riceve <code>OS_ERR_RESOURCE_BUSY</code></td></tr>
+<tr><td>Aprire in scrittura, o cancellare, un file aperto in lettura</td><td>ammesso</td><td>rifiutato</td></tr>
+<tr><td>Rinominare su un nome esistente</td><td>lo sostituisce, atomicamente</td><td>rifiutato, <code>OS_ERR_EXISTS</code></td></tr>
+<tr><td>Scrittura in un punto qualsiasi</td><td>sì, con <code>lseek</code></td><td>no: riscrivere tutto o aggiungere in coda</td></tr>
+</tbody></table>
+
+<p>La chiusura che conferma è comoda e pericolosa insieme: ignorarne il risultato significa non sapere se il file è stato salvato. Se un task termina o va in guasto con un file aperto in scrittura, la transazione viene annullata e resta il contenuto precedente.</p>
+
+<p>Un file si può aprire in lettura anche dopo che una sostituzione è cominciata: fino al commit si legge il vecchio contenuto. Poi le letture falliscono con <code>OS_ERR_DESTROYED</code>, perché quei blocchi possono essere riutilizzati.</p>
+
+<h3 id="costi">I costi</h3>
+
+<ul>
+<li><b>Tempo.</b> Ogni settore scritto ferma le interruzioni per la durata della cancellazione, fino a 36,6 ms misurati ([[cap:18]]). Chiudere un file è diviso in due chiamate di sistema, dati e commit, per lasciare spazio agli altri task tra le due.</li>
+<li><b>Lettura.</b> Una chiamata legge al più 512 byte, ma ogni volta ricalcola la CRC dei dati dell'intero settore. Leggere un blocco pieno in sequenza la calcola otto volte. È il prezzo di non fidarsi mai del contenuto e di non tenere una cache.</li>
+<li><b>Memoria.</b> Quattro buffer statici da 4 KB: due superblock e due settori di dati. Nessuna allocazione dinamica.</li>
+<li><b>Riservatezza.</b> Non esistono permessi per file né cifratura. Un task può leggere tutto o niente, secondo le sue capability.</li>
+</ul>
+
+<h2 id="unix">Unix e Linux</h2>
+
+<p>Linux mette tra le chiamate di sistema e i singoli file system uno strato comune, il <dfn>VFS</dfn> [@linuxvfs]. Definisce oggetti astratti, tra cui superblock, inode, voce di directory e file aperto, con tabelle di funzioni che ciascun file system riempie. Per questo la stessa <code>read</code> funziona su ext4, su una cartella di rete e su <code>/proc</code>.</p>
+
+<p>Tre strutture separano ciò che un programma vede da ciò che è condiviso: la tabella dei descrittori del processo, la descrizione del file aperto, con la posizione, e l'inode. Dopo una <code>fork</code> padre e figlio hanno descrittori diversi e la <b>stessa</b> descrizione: se uno avanza nella lettura, avanza anche l'altro.</p>
+
+<p>Le scritture finiscono nella <dfn>page cache</dfn>, in RAM, e raggiungono il dispositivo più tardi, spesso dopo secondi. Chi vuole la certezza la chiede con <code>fsync</code>. La differenza si misura (<code>cap19_linux.c</code>, SSD NVMe con ext4, 4096 byte, mediana di 200 prove):</p>
+
+<table id="tab-fsync">
+<caption>Il prezzo della durabilità</caption>
+<thead><tr><th>Operazione</th><th>Tempo</th></tr></thead>
+<tbody>
+<tr><td><code>write</code></td><td>0,3 µs</td></tr>
+<tr><td><code>write</code> e <code>fsync</code></td><td>332 µs</td></tr>
+<tr><td>sostituzione atomica completa</td><td>979 µs</td></tr>
+</tbody></table>
+
+<p>Sovrascrivere un file con <code>write</code> non è atomico rispetto alle interruzioni. La sequenza corretta per sostituirlo è questa:</p>
+
+<div class="alg" id="alg-sostituzione" data-titolo="Sostituire un file su Unix">
+<pre><code>  1  scrivi il nuovo contenuto in un file temporaneo nella stessa directory
+  2  fsync del file temporaneo                 // i dati prima del nome
+  3  rename del temporaneo sul nome definitivo // il commit
+  4  fsync della directory                     // il nuovo nome è permanente</code></pre>
+</div>
+
+<p>Senza il passo 2 il nome può arrivare sul disco prima dei dati: dopo il riavvio si trova un file vuoto o incompleto. Molti programmi diffusi sbagliano: uno studio su undici applicazioni, tra cui database e sistemi di controllo delle versioni, trovò 60 punti vulnerabili, spesso dovuti a garanzie supposte e mai promesse [@pillai14]. Lo schema è lo stesso di MagentaFS: prima i dati, poi un solo cambiamento decisivo.</p>
+
+<p>Con le impostazioni predefinite ext4 registra nel journal solo i metadati [@linuxext4]. Scrive sì i dati prima del commit che li riguarda, ma decide tardi quali blocchi usare: un file appena scritto può avere già il nuovo nome e non ancora i blocchi. Il kernel riconosce alcuni di questi casi e anticipa la scrittura, senza prometterlo; il passo 2 resta necessario. ZFS e Btrfs sono copy-on-write, con somme di controllo e istantanee, che costano poco proprio perché i blocchi vecchi restano dov'erano. Nel mondo dei microcontrollori littlefs combina piccoli registri per i metadati e copy-on-write per i dati, così da non riscrivere un intero superblock a ogni modifica e da usare poca RAM anche su memorie più grandi [@littlefs].</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti con i file</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Riscrivere sul posto</td><td>file a metà dopo un'interruzione</td><td>scrivere altrove, poi un commit</td></tr>
+<tr><td>Ignorare l'esito di <code>close</code> o <code>fsync</code></td><td>si crede salvato ciò che non lo è</td><td>controllarlo e avvisare</td></tr>
+<tr><td><code>rename</code> senza <code>fsync</code> prima</td><td>nome nuovo, contenuto mancante</td><td>rispettare l'ordine</td></tr>
+<tr><td>Registrare ogni misura in flash</td><td>memoria consumata in giorni</td><td>raccogliere in RAM, scrivere di rado</td></tr>
+<tr><td>Formattare se il montaggio fallisce</td><td>un difetto passeggero cancella tutto</td><td>rifiutare, chiedere conferma</td></tr>
+<tr><td>Provare solo lo spegnimento ordinato</td><td>il caso reale resta ignoto</td><td>interrompere in ogni punto</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>L'inode descrive il file; catene, indici e intervalli ne elencano i blocchi.</li>
+<li>Una modifica richiede più scritture; l'atomicità si ottiene riducendola a un solo commit.</li>
+<li>MagentaFS non tocca mai ciò che il superblock attivo usa: prima o dopo, mai a metà, se le ipotesi sull'hardware reggono.</li>
+<li>Con file piccoli è l'anello dei superblock a limitare la vita della memoria: contano le modifiche, non i byte.</li>
+<li>Su Unix la sicurezza va chiesta: temporaneo, <code>fsync</code>, <code>rename</code>, <code>fsync</code> della directory.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Con blocchi da 4 KB e puntatori da 4 byte, quante letture servono per il byte 5.000.000 di un file con indice Unix, se in memoria c'è solo l'inode? E per il byte 40.000?</li>
+<li>Quanti settori vengono cancellati in MagentaFS per creare una directory, creare un file vuoto, scrivere un file da 9000 byte, rinominarlo?</li>
+<li>Perché il numero di sequenza non basta, senza la CRC, a scegliere il superblock?</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Un dispositivo salva la configurazione 10 volte al giorno e un contatore ogni 5 minuti. Quanto dura l'anello? Proporre una modifica al programma e una al formato che allunghino la vita di almeno dieci volte.</li>
+<li>Con un solo superblock, riscritto sempre nello stesso settore, quale passo della dimostrazione cade? E con due soli slot?</li>
+<li>In MagentaFS <code>rename</code> rifiuta un nome esistente. Come si sostituisce un file in modo atomico? Quale caso della sequenza Unix non si può riprodurre?</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Dopo il commit $n + 1$ i blocchi liberati vengono riusati dalla modifica $n + 2$. Il superblock $n + 2$ e quello $n + 1$ si guastano entrambi, e si monta $n$. Che cosa trova chi legge il file? Quale campo dell'intestazione permette di accorgersene?</li>
+<li>Progettare un journal per i metadati di MagentaFS: record piccoli, aggiunti in coda in un settore, al posto del superblock intero. Descrivere il formato del record, il recupero all'avvio e che cosa fare quando il settore è pieno. Stimare di quanto si riduce l'usura.</li>
+<li><i>Laboratorio.</i> Modificare <code>cap19_taglio.c</code> perché, dopo ogni taglio e riavvio, il file venga riscritto e la corrente tolta una seconda volta. Verificare che il risultato resti vecchio o nuovo. Poi rompere di proposito il file system, scrivendo il superblock prima dell'ultimo blocco di dati, e osservare quali tagli lo rivelano.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>I capitoli di OSTEP su file system, journaling e log, i più chiari per iniziare [@ostep].</li>
+<li>Rosenblum e Ousterhout: come cambia tutto se si scrive solo in coda [@rosenblum92].</li>
+<li>Il documento di progetto di littlefs, che ripercorre le alternative per i microcontrollori [@littlefs].</li>
+</ul>

@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>23. Compilatori e macchine virtuali</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li><a href="cap10.html"><span class="num">10</span>Corse critiche e sezioni critiche</a></li><li><a href="cap11.html"><span class="num">11</span>Semafori, mutex, monitor, eventi</a></li><li><a href="cap12.html"><span class="num">12</span>Inversione di priorità e deadlock</a></li><li><a href="cap13.html"><span class="num">13</span>Comunicazione tra processi</a></li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li><a href="cap14.html"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</a></li><li><a href="cap15.html"><span class="num">15</span>MMU e MPU</a></li><li><a href="cap16.html"><span class="num">16</span>Capability e modello di sicurezza</a></li><li><a href="cap17.html"><span class="num">17</span>Guasti: contenimento e recupero</a></li></ol><h2>Parte V. I/O e persistenza</h2><ol><li><a href="cap18.html"><span class="num">18</span>Driver, DMA e buffering</a></li><li><a href="cap19.html"><span class="num">19</span>File system</a></li><li><a href="cap20.html"><span class="num">20</span>Rete: dal driver ai socket</a></li><li><a href="cap21.html"><span class="num">21</span>Accesso remoto sicuro</a></li></ol><h2>Parte VI. Spazio utente</h2><ol><li><a href="cap22.html"><span class="num">22</span>Shell, terminali e programmi</a></li><li><a href="cap23.html" aria-current=page><span class="num">23</span>Compilatori e macchine virtuali</a><ol class=sez><li><a href="#problema">23.1 Il problema: eseguire ciò che non si conosce</a></li><li><a href="#fasi">23.2 Le fasi di un compilatore</a></li><li><a href="#espressioni">23.3 Le espressioni</a></li><li><a href="#stack">23.4 Una macchina a stack</a></li><li><a href="#interprete">23.5 Interpretare</a></li><li><a href="#sicurezza">23.6 Istruzioni non fidate</a></li><li><a href="#magenta">23.7 MagentaRTOS: <code>mcc</code></a></li><li><a href="#unix">23.8 Unix e Linux</a></li><li><a href="#errori">23.9 Errori tipici</a></li><li><a href="#riepilogo">23.10 Riepilogo</a></li><li><a href="#esercizi">23.11 Esercizi</a></li><li><a href="#letture">23.12 Letture consigliate</a></li></ol></li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte VI. Spazio utente</p><h1><span>23</span> Compilatori e macchine virtuali</h1><p>Un compilatore trasforma testo in istruzioni; una macchina virtuale le esegue senza fidarsene. Insieme permettono a un dispositivo con pochi KB liberi di eseguire programmi scritti sul momento, anche sbagliati, anche ostili.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi80" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph80" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk80" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><line class="ap3" x1="180" y1="60" x2="110" y2="105"/><line class="ap3" x1="180" y1="60" x2="250" y2="105"/><line class="ap3" x1="250" y1="125" x2="200" y2="170"/><line class="ap3" x1="250" y1="125" x2="300" y2="170"/><rect class="kr" x="160" y="40" width="40" height="34" rx="17"/><rect class="us" x="90" y="105" width="40" height="34" rx="17"/><rect class="kr" x="230" y="105" width="40" height="34" rx="17"/><rect class="us" x="180" y="170" width="40" height="34" rx="17"/><rect class="us" x="280" y="170" width="40" height="34" rx="17"/><line class="ap1" x1="330" y1="120" x2="375" y2="120"/><rect class="us" x="395" y="35" width="90" height="28" rx="0"/><rect class="us" x="395" y="71" width="90" height="28" rx="0"/><rect class="us" x="395" y="107" width="90" height="28" rx="0"/><rect class="kr" x="395" y="143" width="90" height="28" rx="0"/><rect class="kr" x="395" y="179" width="90" height="28" rx="0"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>riconoscere le fasi di un compilatore e dire quali si possono fondere;</li>
+<li>scrivere un parser di espressioni che rispetti precedenza e associatività;</li>
+<li>generare codice per una macchina a stack, e dimostrare che è corretto;</li>
+<li>costruire un interprete sicuro anche davanti a istruzioni qualsiasi;</li>
+<li>valutare quando conviene interpretare e quando compilare in codice macchina.</li>
+</ul>
+<p><b>Prerequisiti:</b> <a href="cap15.html">capitolo 15</a>, <a href="cap17.html">capitolo 17</a> e <a href="cap22.html">capitolo 22</a>.</p>
+</div>
+
+<h2 id="problema"><span class="num">23.1</span> Il problema: eseguire ciò che non si conosce</h2>
+
+<p>Un utente scrive con <code>nano</code> un programma in C e digita <code>run</code>. Il dispositivo non ha <code>gcc</code>, né un caricatore. Il task che se ne occupa ha 12 KB per i dati e 4 KB di stack. Il programma contiene <code>while (1);</code> e, più avanti, <code>a[1000] = 7</code> su un vettore di 10 elementi.</p>
+
+<p>Bisogna tradurlo, eseguirlo, fermarlo quando l'utente preme <code>Ctrl+C</code>, e dire a quale riga ha sbagliato. Il resto del sistema non deve accorgersene.</p>
+
+<h2 id="fasi"><span class="num">23.2</span> Le fasi di un compilatore</h2>
+
+<figure id="fig-fasi"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 230" role="img" aria-label="Le fasi classiche. In basso, che cosa ne resta in un compilatore a una passata."><defs><marker id="pi78" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph78" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk78" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="t" x="10" y="45" text-anchor="start">testo</text><rect class="us" x="65" y="14" width="138" height="56" rx="0"/><text class="tb" x="134.0" y="38.0" text-anchor="middle">lessicale</text><text class="tp" x="134.0" y="55.0" text-anchor="middle">simboli</text><path class="l" d="M48 42L62 42" marker-end="url(#pi78)"/><rect class="us" x="225" y="14" width="138" height="56" rx="0"/><text class="tb" x="294.0" y="38.0" text-anchor="middle">sintattica</text><text class="tp" x="294.0" y="55.0" text-anchor="middle">albero</text><path class="l" d="M205 42L222 42" marker-end="url(#pi78)"/><rect class="us" x="385" y="14" width="138" height="56" rx="0"/><text class="tb" x="454.0" y="38.0" text-anchor="middle">semantica</text><text class="tp" x="454.0" y="55.0" text-anchor="middle">nomi e tipi</text><path class="l" d="M365 42L382 42" marker-end="url(#pi78)"/><rect class="us" x="545" y="14" width="138" height="56" rx="0"/><text class="tb" x="614.0" y="38.0" text-anchor="middle">ottimizzazione</text><text class="tp" x="614.0" y="55.0" text-anchor="middle">albero o grafo</text><path class="l" d="M525 42L542 42" marker-end="url(#pi78)"/><rect class="us" x="705" y="14" width="138" height="56" rx="0"/><text class="tb" x="774.0" y="38.0" text-anchor="middle">generazione</text><text class="tp" x="774.0" y="55.0" text-anchor="middle">istruzioni</text><path class="l" d="M685 42L702 42" marker-end="url(#pi78)"/><rect class="kr" x="65" y="130" width="458" height="56" rx="0"/><text class="tb" x="294.0" y="154.0" text-anchor="middle">una sola passata</text><text class="tp" x="294.0" y="171.0" text-anchor="middle">legge un simbolo, controlla, emette</text><rect class="vu" x="545" y="130" width="138" height="56" rx="0"/><text class="tb" x="614.0" y="162.5" text-anchor="middle">solo costanti</text><rect class="hw" x="705" y="130" width="138" height="56" rx="0"/><text class="tb" x="774.0" y="162.5" text-anchor="middle">bytecode</text><path class="l" d="M525 158L541 158" marker-end="url(#pi78)"/><path class="l" d="M685 158L701 158" marker-end="url(#pi78)"/><text class="tb" x="10" y="215" text-anchor="start">mcc</text><text class="tp" x="65" y="215" text-anchor="start">nessun albero: ciò che è stato letto è già tradotto</text></svg></div><figcaption><b>Figura 23.1</b> Le fasi classiche. In basso, che cosa ne resta in un compilatore a una passata.</figcaption></figure>
+
+<p>L'<b>analisi lessicale</b> divide il testo in simboli, i <i>token</i>: parole chiave, nomi, numeri, operatori. L'<b>analisi sintattica</b> ne ricava la struttura, di solito un albero. L'<b>analisi semantica</b> controlla ciò che la grammatica non può dire: che i nomi siano dichiarati, che i tipi siano compatibili. L'<b>ottimizzazione</b> riscrive il programma in una forma equivalente e migliore. La <b>generazione</b> produce le istruzioni.</p>
+
+<p>Le fasi sono separate perché ciascuna è più semplice da sola, e perché un albero permette di guardare avanti. Un compilatore <b>a una passata</b> rinuncia all'albero ed emette istruzioni mentre legge. Usa poca memoria, ma ogni decisione si prende con ciò che si è già visto.</p>
+
+<h2 id="espressioni"><span class="num">23.3</span> Le espressioni</h2>
+
+<p>In <code>2 + 3 * 4</code> il testo è una fila, il significato è un albero: il prodotto si calcola prima. Due regole lo determinano: la <b>precedenza</b> tra operatori diversi, e l'<b>associatività</b> tra uguali. <code>9 - 4 - 1</code> vale 4, non 6, perché la sottrazione associa a sinistra.</p>
+
+<p>Una tecnica compatta risale a Pratt <span class="cita">[<a href="bibliografia.html#pratt73">Pratt 1973</a>]</span> ed è nota come <i>precedence climbing</i>. Una sola funzione ricorsiva riceve la precedenza minima che può accettare.</p>
+
+<div class="riq alg" id="alg-precedenza"><p class="testa"><b>Algoritmo 23.1</b> Espressioni con precedenza minima</p>
+<pre><code>ESPRESSIONE(min):
+  1  ELEMENTO()                                  // numero, nome, parentesi, operatore unario
+  2  finché il simbolo corrente è un operatore binario ⊕ con precedenza p ≥ min:
+  3      avanza
+  4      ESPRESSIONE(p + 1)                      // la parte destra
+  5      emetti(⊕)</code></pre>
+</div>
+
+<p>In <code>2 + 3 * 4</code>, letto il <code>+</code> di precedenza 11, la chiamata interna accetta solo da 12 in su e si prende <code>3 * 4</code>. In <code>9 - 4 - 1</code> la chiamata interna rifiuta il secondo <code>-</code>, perché <math display="inline"><mrow><mn>11</mn><mo>&lt;</mo><mn>12</mn></mrow></math>: si torna al ciclo, che ora emette la prima sottrazione. Il <code>+ 1</code> della riga 4 <b>è</b> l'associatività a sinistra. Un operatore che associa a destra, come l'assegnamento, richiama con <math display="inline"><mrow><mi>p</mi></mrow></math>.</p>
+
+<h2 id="stack"><span class="num">23.4</span> Una macchina a stack</h2>
+
+<p>Il codice ha bisogno di posti per i risultati intermedi. Una macchina a registri richiede di sceglierli. Una <dfn>macchina a stack</dfn> evita la scelta: ogni istruzione prende gli operandi dalla cima e vi lascia il risultato.</p>
+
+<p>La generazione diventa meccanica. Indicando con <math display="inline"><mrow><mi>G</mi><mo>(</mo><mi>e</mi><mo>)</mo></mrow></math> il codice di un'espressione:</p>
+<ul>
+<li><math display="inline"><mrow><mi>G</mi><mo>(</mo><mi>n</mi><mo>)</mo></mrow></math> = <code>PUSH</code> <math display="inline"><mrow><mi>n</mi></mrow></math>, per una costante; per una variabile, l'istruzione che ne carica il valore;</li>
+<li><math display="inline"><mrow><mi>G</mi><mo>(</mo><msub><mi>e</mi><mn>1</mn></msub><mo>⊕</mo><msub><mi>e</mi><mn>2</mn></msub><mo>)</mo></mrow></math> = <math display="inline"><mrow><mi>G</mi><mo>(</mo><msub><mi>e</mi><mn>1</mn></msub><mo>)</mo></mrow></math>, poi <math display="inline"><mrow><mi>G</mi><mo>(</mo><msub><mi>e</mi><mn>2</mn></msub><mo>)</mo></mrow></math>, poi l'istruzione dell'operatore.</li>
+</ul>
+
+<div class="riq teo" id="teo-codice"><p class="testa"><b>Proposizione 23.1</b> Correttezza del codice generato</p>
+<p>Se la valutazione di <math display="inline"><mrow><mi>e</mi></mrow></math> non modifica variabili e non produce errori, eseguire <math display="inline"><mrow><mi>G</mi><mo>(</mo><mi>e</mi><mo>)</mo></mrow></math> con lo stack <math display="inline"><mrow><mi>S</mi></mrow></math> termina con lo stack <math display="inline"><mrow><mi>S</mi></mrow></math> seguito dal valore di <math display="inline"><mrow><mi>e</mi></mrow></math>.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Per induzione sulla struttura di <math display="inline"><mrow><mi>e</mi></mrow></math>. Una costante o una variabile aggiungono il proprio valore, e nient'altro. Sia <math display="inline"><mrow><mi>e</mi><mo>=</mo><msub><mi>e</mi><mn>1</mn></msub><mo>⊕</mo><msub><mi>e</mi><mn>2</mn></msub></mrow></math>, con valori <math display="inline"><mrow><msub><mi>v</mi><mn>1</mn></msub></mrow></math> e <math display="inline"><mrow><msub><mi>v</mi><mn>2</mn></msub></mrow></math>. Per ipotesi, dopo <math display="inline"><mrow><mi>G</mi><mo>(</mo><msub><mi>e</mi><mn>1</mn></msub><mo>)</mo></mrow></math> lo stack è <math display="inline"><mrow><mi>S</mi><mo>,</mo><msub><mi>v</mi><mn>1</mn></msub></mrow></math>. Applicando l'ipotesi a <math display="inline"><mrow><msub><mi>e</mi><mn>2</mn></msub></mrow></math> con quello stack iniziale si ha <math display="inline"><mrow><mi>S</mi><mo>,</mo><msub><mi>v</mi><mn>1</mn></msub><mo>,</mo><msub><mi>v</mi><mn>2</mn></msub></mrow></math>. L'istruzione dell'operatore prende i due valori in cima e lascia <math display="inline"><mrow><msub><mi>v</mi><mn>1</mn></msub><mo>⊕</mo><msub><mi>v</mi><mn>2</mn></msub></mrow></math>. ∎</p>
+
+<p>Si noti dove serve l'ipotesi «con <b>qualsiasi</b> stack iniziale»: senza di essa non si potrebbe applicare a <math display="inline"><mrow><msub><mi>e</mi><mn>2</mn></msub></mrow></math>. È il motivo per cui il codice di una parte non dipende da ciò che la circonda, e quindi si può emettere subito. L'algoritmo precedente emette esattamente in quest'ordine: per questo può fare a meno dell'albero.</p>
+
+<figure id="sim-macchina"><div class="sim" id="sim-sim23"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim23.js" defer></script><figcaption><b>Figura 23.2</b> Compilare un'espressione un simbolo alla volta, poi eseguire il codice. Confrontare <code>9 - 4 - 1</code> e <code>2 + 3 * 4</code>.</figcaption></figure>
+
+<h3 id="salti"><span class="num">23.4.1</span> Salti in avanti</h3>
+
+<p>Per <code>if (c) A</code> si emette un salto oltre <code>A</code>, la cui fine non si conosce ancora. Si emette l'istruzione con destinazione vuota, se ne ricorda la posizione, e la si completa dopo: è il <dfn>backpatching</dfn>. Più <code>break</code> nello stesso ciclo attendono la stessa destinazione. Invece di un elenco a parte, ognuno conserva nel campo ancora vuoto la posizione del precedente: la lista vive nelle istruzioni stesse e non costa memoria.</p>
+
+<h2 id="interprete"><span class="num">23.5</span> Interpretare</h2>
+
+<p>Il <dfn>bytecode</dfn> è un insieme di istruzioni pensato per un programma, non per un circuito. L'interprete ripete tre passi: legge l'istruzione, ne sceglie il trattamento, lo esegue. Il primo e il secondo sono puro costo.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-velocita"><caption><b>Tabella 23.1</b> <code>fib(30)</code> ricorsivo sul PC (<code>cap23_bytecode.c</code>, minimo di 7 prove)</caption>
+<thead><tr><th>Esecuzione</th><th>Tempo</th><th>Rapporto</th></tr></thead>
+<tbody>
+<tr><td><code>gcc -O2</code></td><td>1,3 ms</td><td>1</td></tr>
+<tr><td><code>gcc -O0</code></td><td>4,2 ms</td><td>3</td></tr>
+<tr><td>bytecode di <code>mcc</code></td><td>63 ms</td><td>circa 50</td></tr>
+</tbody></table></div>
+
+<p>Rapporti del genere sono comuni per gli interpreti semplici <span class="cita">[<a href="bibliografia.html#romer96">Romer 1996</a>]</span>. Contano molto in un calcolo, poco in un programma che attende sensori e tasti.</p>
+
+<p>In cambio si ottengono tre cose. Il codice è <b>compatto</b> e portabile. È <b>interrompibile</b> in ogni punto. E soprattutto ogni istruzione passa dall'interprete, che può controllarla.</p>
+
+<h2 id="sicurezza"><span class="num">23.6</span> Istruzioni non fidate</h2>
+
+<p>Un compilatore corretto non produce codice pericoloso. Ma «corretto» è un'ipotesi, e il bytecode potrebbe anche arrivare da altrove. Ci sono due strade.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-controlli"><caption><b>Tabella 23.2</b> Controllare prima o durante</caption>
+<thead><tr><th></th><th>Verifica prima dell'esecuzione</th><th>Controlli durante l'esecuzione</th></tr></thead>
+<tbody>
+<tr><td>Costo</td><td>una volta sola</td><td>a ogni istruzione</td></tr>
+<tr><td>Complessità</td><td>un analizzatore delicato</td><td>pochi confronti</td></tr>
+<tr><td>Programmi ammessi</td><td>solo quelli che si sanno dimostrare sicuri</td><td>tutti; quelli errati si fermano</td></tr>
+<tr><td>Esempi</td><td>eBPF, i tipi in WebAssembly</td><td><code>mcc</code>, gli indici in Java</td></tr>
+</tbody></table></div>
+
+<p>Per i cicli infiniti la verifica preventiva ha un limite di principio: nessun algoritmo decide in ogni caso se un programma termina. O si rifiutano programmi validi, o si controlla durante l'esecuzione.</p>
+
+<h2 id="magenta"><span class="num">23.7</span> MagentaRTOS: <code>mcc</code></h2>
+
+<p><code>mcc</code> riconosce un sottoinsieme del C: interi e caratteri, vettori a una dimensione, funzioni ricorsive, tutti i cicli, gli operatori aritmetici, logici, sui bit e di assegnamento. Mancano <code>struct</code>, <code>union</code>, <code>enum</code>, <code>typedef</code>, <code>unsigned</code>, <code>long</code>, <code>short</code>, <code>switch</code>, <code>sizeof</code>, l'operatore virgola dentro le espressioni, numeri in virgola mobile e aritmetica dei puntatori. Sorgente fino a 4095 byte, codice fino a 768 istruzioni da 32 bit.</p>
+
+<figure class="codice"><figcaption>Il ciclo delle espressioni: «prec + 1U» è l'associatività a sinistra <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/user/mcc.c#L1071-L1095">mcc.c, righe 1071–1095</a></figcaption><pre tabindex="0"><code>    <b>uint32_t</b> prec = bin_prec(c-&gt;tok, &amp;op);
+    <b>if</b> (prec == <span class="n">0U</span> || prec &lt; min_prec || failed(m)) {
+        <b>break</b>;
+    }
+    need_int(m, load(m, v));
+    next(m);
+    <b>if</b> (prec == PREC_COND) {
+        <b>uint16_t</b> to_else = emit(m, OP_JZ, <span class="n">0U</span>);
+        need_int(m, load(m, parse_expr(m, PREC_ASSIGN)));
+        expect(m, ':');
+        <b>uint16_t</b> to_end = emit(m, OP_JMP, <span class="n">0U</span>);
+        patch(m, to_else);
+        need_int(m, load(m, parse_expr(m, PREC_COND)));
+        patch(m, to_end);
+    } <b>else</b> <b>if</b> (prec &lt;= PREC_LAND) {
+        <b>uint16_t</b> skip = emit(m, op, <span class="n">0U</span>);
+        need_int(m, load(m, parse_expr(m, prec + <span class="n">1U</span>)));
+        (<b>void</b>)emit(m, OP_BOOL, <span class="n">0U</span>);
+        patch(m, skip);
+    } <b>else</b> {
+        need_int(m, load(m, parse_expr(m, prec + <span class="n">1U</span>)));
+        emit_bin(m, op);
+    }
+    v = EV(V_RVALUE, T_INT, <span class="n">0U</span>);
+}</code></pre></figure>
+
+<p>Le prime due diramazioni trattano <code>?:</code>, <code>&amp;&amp;</code> e <code>||</code>, che non valutano sempre tutti gli operandi: servono salti, non una sola istruzione. L'ultima è l'algoritmo visto sopra. Ecco che cosa produce per <code>int y = 5; return 2 * 3 + y * 4;</code>:</p>
+
+<pre><code>   1  ENTER  1        spazio per una variabile locale
+   2  PUSH   5
+   3  STL    1        y ← 5, e il valore resta sullo stack
+   4  POP
+   5  PUSH   6        2 * 3, già calcolato
+   6  LDL    1        y
+   7  PUSH   4
+   8  MUL
+   9  ADD
+  10  RET    0
+  11  PUSH   0        fine di main senza return: non raggiunta
+  12  RET    0</code></pre>
+
+<p>Il <code>6</code> alla posizione 5 è l'unica ottimizzazione presente: se gli operandi appena emessi sono costanti, uno o due, si sostituiscono con il risultato. Ha un'insidia. Se un salto arriva proprio in mezzo alle due, unirle ne cambierebbe il significato. Il compilatore ricorda perciò la posizione dell'ultima destinazione e non fonde mai attraverso di essa.</p>
+
+<h3 id="dodici"><span class="num">23.7.1</span> In dodici KB</h3>
+
+<figure id="fig-memoria"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 250" role="img" aria-label="I tre domini di Task_UserApp. Tabelle del compilatore e stack del programma occupano gli stessi byte, in momenti diversi."><defs><marker id="pi79" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph79" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk79" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="120" y="24" text-anchor="middle">sorgente, 4 KB</text><text class="tb" x="400" y="24" text-anchor="middle">codice, 4 KB</text><text class="tb" x="690" y="24" text-anchor="middle">esecuzione, 4 KB</text><rect class="us" x="20" y="40" width="200" height="170" rx="0"/><text class="tb" x="120.0" y="121.0" text-anchor="middle">testo del programma</text><text class="tp" x="120.0" y="138.0" text-anchor="middle">i nomi restano qui</text><rect class="kr" x="300" y="40" width="200" height="110" rx="0"/><text class="tb" x="400.0" y="91.0" text-anchor="middle">768 istruzioni</text><text class="tp" x="400.0" y="108.0" text-anchor="middle">3072 byte</text><rect class="kr" x="300" y="150" width="200" height="30" rx="0"/><text class="t" x="400.0" y="169.5" text-anchor="middle">costanti e stringhe</text><rect class="vu" x="300" y="180" width="200" height="30" rx="0"/><text class="t" x="400.0" y="199.5" text-anchor="middle">libero</text><rect class="kr" x="580" y="40" width="220" height="60" rx="0"/><text class="tb" x="690.0" y="74.5" text-anchor="middle">globali, righe, output</text><rect class="us" x="580" y="100" width="110" height="85" rx="0"/><text class="tb" x="635.0" y="138.5" text-anchor="middle">tabelle</text><text class="tp" x="635.0" y="155.5" text-anchor="middle">compilazione</text><rect class="hw" x="690" y="100" width="110" height="85" rx="0"/><text class="tb" x="745.0" y="138.5" text-anchor="middle">stack</text><text class="tp" x="745.0" y="155.5" text-anchor="middle">esecuzione</text><rect class="vu" x="580" y="185" width="220" height="25" rx="0"/><text class="t" x="690.0" y="202.0" text-anchor="middle">libero</text><text class="tp" x="690" y="234" text-anchor="middle">gli stessi 2048 byte, prima e dopo</text></svg></div><figcaption><b>Figura 23.3</b> I tre domini di <code>Task_UserApp</code>. Tabelle del compilatore e stack del programma occupano gli stessi byte, in momenti diversi.</figcaption></figure>
+
+<p>I nomi non vengono copiati: una variabile è una posizione nel sorgente e una lunghezza. Terminata la compilazione le tabelle non servono più, e lo stack del programma prende il loro posto. Il testo del programma non può andare perso: è nel file.</p>
+
+<p>L'annidamento si traduce in ricorsione, e la ricorsione consuma stack. Un sorgente ostile può contenere mille parentesi. Un contatore si ferma a 12 livelli: il massimo consumo è così noto in anticipo e verificato, circa 2,9 KB su 4.</p>
+
+<h3 id="riferimenti"><span class="num">23.7.2</span> Un vettore non è un indirizzo</h3>
+
+<p>In C il nome di un vettore diventa un puntatore, e la lunghezza si perde. In <code>mcc</code> diventa un <b>riferimento</b> da 32 bit che contiene tipo, posizione iniziale e lunghezza. Lo si può passare a una funzione, e il controllo degli indici funziona anche lì.</p>
+
+<figure class="codice"><figcaption>Ogni accesso è verificato due volte: contro il vettore e contro la memoria della macchina <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/user/mcc.c#L1674-L1709">mcc.c, righe 1674–1709</a></figcaption><pre tabindex="0"><code><b>static</b> MCC_NOINLINE <b>int32_t</b> ref_access(<b>os_userapp_mem_t</b> *m, <b>uint32_t</b> ref, <b>uint32_t</b> i,
+                                       <b>int32_t</b> *val, <b>bool</b> write) {
+    <b>if</b> ((ref &amp; <span class="n">0xC0000000UL</span>) != REF_TAG) {
+        <b>return</b> MCC_ERR_BAD_REF;
+    }
+    <b>uint32_t</b> kind = REF_KIND(ref);
+    <b>uint32_t</b> base = REF_BASE(ref);
+    <b>if</b> (kind == REF_STR) {
+        <b>if</b> (write) {
+            <b>return</b> MCC_ERR_BAD_REF; <i>/* String literals are read-only */</i>
+        }
+        <b>if</b> (i &gt; REF_LEN(ref) || base + i &gt;= MCC_STR_MAX) {
+            <b>return</b> MCC_ERR_BOUNDS;
+        }
+        *val = (<b>int32_t</b>)(<b>uint8_t</b>)m-&gt;vm.f.strpool[base + i];
+        <b>return</b> MCC_OK;
+    }
+    <b>if</b> (kind &gt; REF_STR) {
+        <b>return</b> MCC_ERR_BAD_REF;
+    }
+    <b>if</b> (i &gt;= REF_LEN(ref) || base + i &gt;= VM_DATA_WORDS) {
+        <b>return</b> MCC_ERR_BOUNDS;
+    }
+    <b>uint32_t</b> a = base + i;
+    <b>int32_t</b> *slot = (a &lt; MCC_GLOBALS_MAX) ? &amp;m-&gt;run.f.globals[a]
+                                          : &amp;m-&gt;run.f.u.stack[a - MCC_GLOBALS_MAX];
+    <b>if</b> (write) {
+        <b>if</b> (kind == REF_CHAR) {
+            *val = (<b>int32_t</b>)((<b>uint32_t</b>)*val &amp; <span class="n">0xFFU</span>);
+        }
+        *slot = *val;
+    } <b>else</b> {
+        *val = *slot;
+    }
+    <b>return</b> MCC_OK;
+}</code></pre></figure>
+
+<p>Il secondo confronto sembra superfluo, perché un riferimento prodotto dal compilatore sta sempre dentro la memoria. Ma un riferimento è un intero come gli altri, e un bytecode alterato può costruirne uno qualsiasi. In quel caso leggerà o rovinerà i dati <b>del programma stesso</b>: non può uscirne.</p>
+
+<h3 id="arresto"><span class="num">23.7.3</span> Fermare un ciclo infinito</h3>
+
+<div class="riq teo" id="teo-arresto"><p class="testa"><b>Proposizione 23.2</b> Distanza tra due controlli</p>
+<p>Se la macchina controlla la richiesta di arresto una volta ogni 64 salti all'indietro, chiamate o ritorni, tra due controlli esegue al più <math display="inline"><mrow><mn>64</mn><mo>·</mo><mn>768</mn><mo>=</mo><mn>49152</mn></mrow></math> istruzioni.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Tra due eventi contati consecutivi la posizione nel codice può solo crescere: l'istruzione successiva è la seguente oppure un salto in avanti. Il codice ha al più 768 istruzioni, quindi ciascuna viene eseguita al più una volta. In 64 intervalli si hanno al più <math display="inline"><mrow><mn>64</mn><mo>·</mo><mn>768</mn></mrow></math> istruzioni. ∎</p>
+
+<p>Non serve sapere nulla del programma. Le funzioni incorporate che possono durare a lungo controllano da sé: <code>delay</code> divide l'attesa in tratti da 20 ms, e <code>print</code> verso un terminale SSH che non legge aspetta al più qualche secondo, controllando nel frattempo. Nello stesso punto la macchina cede il turno ai task di pari priorità. Al resto pensa lo scheduler: <code>Task_UserApp</code> ha priorità 2, e chiunque sopra di lui lo interrompe quando vuole.</p>
+
+<h3 id="definito"><span class="num">23.7.4</span> Nessun comportamento indefinito</h3>
+
+<p>In C il traboccamento di un intero con segno, uno spostamento di 40 bit o <code>INT_MIN / -1</code> non hanno un significato: il compilatore può supporre che non accadano. Qui ogni operazione è definita. Somma, sottrazione e prodotto si calcolano modulo <math display="inline"><mrow><msup><mn>2</mn><mrow><mn>32</mn></mrow></msup></mrow></math>; gli altri casi fermano il programma con un messaggio e il numero di riga.</p>
+
+<p>Per dire la riga il compilatore registra, a ogni cambio, dove comincia il codice che le corrisponde. La tabella ha 192 posti: per un errore oltre quel limite il messaggio non indica alcuna riga, piuttosto che una sbagliata.</p>
+
+<p>La stessa funzione <code>alu</code> serve al compilatore, per le costanti, e alla macchina, per l'esecuzione. Non possono quindi dare risultati diversi, un difetto classico dei compilatori.</p>
+
+<h3 id="strati"><span class="num">23.7.5</span> Tre barriere</h3>
+
+<ol>
+<li>Il <b>compilatore</b> rifiuta i programmi errati.</li>
+<li>La <b>macchina virtuale</b> controlla ogni istruzione, come se il compilatore non esistesse.</li>
+<li>La <b>MPU</b> limita il task ai suoi domini, come se la macchina virtuale avesse un difetto. Le capability gli negano ciò che non gli serve.</li>
+</ol>
+
+<p>La seconda barriera è stata provata senza la prima: 60.000 immagini di bytecode alterate a caso, eseguite con controlli automatici sugli accessi, terminano tutte con un esito o un errore pulito. Altri 60.000 sorgenti alterati fanno lo stesso con il compilatore. La terza è provata sul PC con guasti simulati; sulla scheda nessun programma è finora riuscito a provocarne uno.</p>
+
+<p>Sulla scheda <code>fib(20)</code>, circa 22.000 chiamate, richiede 72 ms.</p>
+
+<h2 id="unix"><span class="num">23.8</span> Unix e Linux</h2>
+
+<p><code>gcc</code> è un coordinatore: esegue in sequenza preprocessore, compilatore, assemblatore e linker. Ogni file viene compilato da solo in un <b>file oggetto</b>, con riferimenti ancora aperti verso gli altri. Il <b>linker</b> li unisce e completa gli indirizzi: è il backpatching, tra file diversi.</p>
+
+<p>Tra interpretare e compilare in anticipo esiste una via intermedia. Un compilatore <b>JIT</b> traduce in codice macchina durante l'esecuzione, di solito solo le parti più usate. Richiede pagine prima scrivibili e poi eseguibili. La regola W^X del <a href="cap15.html">capitolo 15</a> vieta solo che lo siano insieme, ma il passaggio da uno stato all'altro va fatto con cura, perché un errore lì consegna la macchina. MagentaRTOS non lo prevede.</p>
+
+<p>Lo stesso kernel Linux contiene una macchina virtuale. <b>eBPF</b> esegue nel kernel piccoli programmi caricati da fuori, per filtrare pacchetti o misurare il sistema. Un <b>verificatore</b> ne esamina ogni percorso prima di accettarli, seguendo il tipo di ogni registro <span class="cita">[<a href="bibliografia.html#linuxbpf">Linux, eBPF</a>]</span>; poi un JIT li traduce. È la prima colonna della <a href="#tab-controlli">tabella 23.2</a>, e il verificatore è oggi uno dei componenti più delicati del kernel.</p>
+
+<p><b>WebAssembly</b> applica idee simili ai browser: macchina a stack, codice verificabile in una sola passata, memoria separata con accessi controllati <span class="cita">[<a href="bibliografia.html#haas17">Haas 2017</a>]</span>. Interpreti ridotti esistono anche per i microcontrollori.</p>
+
+<p>Resta una domanda scomoda: chi controlla il compilatore? Thompson mostrò che un compilatore può inserire una porta nascosta nei programmi che traduce, e anche in sé stesso quando si ricompila, senza che ne resti traccia in alcun sorgente <span class="cita">[<a href="bibliografia.html#thompson84">Thompson 1984</a>]</span>.</p>
+
+<h2 id="errori"><span class="num">23.9</span> Errori tipici</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 23.3</b> Errori frequenti in compilatori e interpreti</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Ricorrere con <math display="inline"><mrow><mi>p</mi></mrow></math> invece di <math display="inline"><mrow><mi>p</mi><mo>+</mo><mn>1</mn></mrow></math></td><td><code>9 - 4 - 1</code> vale 6</td><td>distinguere l'associatività</td></tr>
+<tr><td>Fondere istruzioni attraverso una destinazione</td><td>errori solo in certi percorsi</td><td>ricordare l'ultima destinazione</td></tr>
+<tr><td>Ricorsione senza limite sul sorgente</td><td>stack esaurito da parentesi annidate</td><td>contatore di livelli</td></tr>
+<tr><td>Fidarsi del bytecode perché lo produce il proprio compilatore</td><td>un difetto diventa un accesso arbitrario</td><td>controllare nell'interprete</td></tr>
+<tr><td>Calcolare le costanti con regole diverse dall'esecuzione</td><td>risultati che cambiano se si usa una variabile</td><td>una sola funzione aritmetica</td></tr>
+<tr><td>Fermarsi solo tra un'istruzione del sorgente e l'altra</td><td><code>while (1);</code> non si interrompe</td><td>controllare a ogni salto all'indietro</td></tr>
+</tbody></table></div>
+
+<h2 id="riepilogo"><span class="num">23.10</span> Riepilogo</h2>
+<ul>
+<li>Un compilatore a una passata scambia ottimizzazioni con memoria.</li>
+<li>Precedenza e associatività stanno in un solo parametro di una funzione ricorsiva.</li>
+<li>Il codice per una macchina a stack si compone: quello di una parte non dipende dal contesto.</li>
+<li>Un interprete costa un ordine di grandezza o due, e in cambio controlla ogni istruzione.</li>
+<li>Le barriere si progettano come se le altre non esistessero.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">23.11</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">23.11.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Scrivere il codice a stack per <code>(1 + 2) * (3 - 4)</code> e lo stack dopo ogni istruzione, senza calcolare le costanti in anticipo.</li>
+<li>Seguire l'algoritmo delle espressioni su <code>8 / 4 * 2</code>, indicando per ogni chiamata il valore di <i>min</i>. Quanto varrebbe con <math display="inline"><mrow><mi>p</mi></mrow></math> al posto di <math display="inline"><mrow><mi>p</mi><mo>+</mo><mn>1</mn></mrow></math>?</li>
+<li>Un'istruzione occupa 32 bit: 8 per il codice, 24 per l'operando. Quali costanti entrano direttamente? Come si trattano le altre?</li>
+</ol>
+<h3 id="es-medio"><span class="num">23.11.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Scrivere il codice di <code>a &amp;&amp; b</code> in modo che <code>b</code> non venga valutato se <code>a</code> è 0 e il risultato sia 0 o 1. Perché l'ipotesi del <a href="#teo-codice">proposizione 23.1</a> andrebbe modificata per includerlo?</li>
+<li>Quanti posti dello stack servono al massimo per un'espressione con <math display="inline"><mrow><mi>n</mi></mrow></math> operandi e solo operatori binari? Dare un esempio che raggiunge il massimo e uno, con gli stessi operandi, che ne usa due.</li>
+<li>Il teorema sull'arresto conta anche chiamate e ritorni. Costruire un programma che non terminerebbe mai, senza salti all'indietro, e dire quale altro limite lo fermerebbe comunque.</li>
+</ol>
+<h3 id="es-alto"><span class="num">23.11.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Descrivere un verificatore che, prima dell'esecuzione, garantisca che lo stack non scenda mai sotto zero né superi il limite, per una funzione senza chiamate. Quale condizione impone ai punti in cui si incontrano due percorsi?</li>
+<li>Aggiungere <code>switch</code> a <code>mcc</code>, in una passata e senza strutture proporzionali al numero di casi. Indicare quali istruzioni emettere, come trattare <code>break</code> e <code>default</code>, e che cosa accade con un <code>continue</code> dentro lo <code>switch</code>.</li>
+<li><i>Laboratorio.</i> Con <code>cap23_bytecode.c</code> elencare il codice di <code>for (i = 0; i &lt; 3; i++)</code>. Dopo la memorizzazione, l'incremento lascia istruzioni il cui risultato non serve: trovarle, spiegare da dove vengono, e proporre una modifica che le eviti senza guastare <code>y = i++</code>.</li>
+</ol>
+
+<h2 id="letture"><span class="num">23.12</span> Letture consigliate</h2>
+<ul>
+<li>Pratt, nove pagine da cui derivano molti parser scritti a mano <span class="cita">[<a href="bibliografia.html#pratt73">Pratt 1973</a>]</span>.</li>
+<li>Haas e colleghi sul progetto di WebAssembly, con la definizione formale <span class="cita">[<a href="bibliografia.html#haas17">Haas 2017</a>]</span>.</li>
+<li>Thompson sulla fiducia nei compilatori: tre pagine da leggere almeno una volta <span class="cita">[<a href="bibliografia.html#thompson84">Thompson 1984</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="prec" href="cap22.html">Capitolo precedente: Shell, terminali e programmi</a></nav>
+</main>
+</body>
+</html>

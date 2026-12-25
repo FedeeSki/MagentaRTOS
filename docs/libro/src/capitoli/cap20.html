@@ -1,0 +1,253 @@
+<div class="sommario"><p>La rete perde, duplica e riordina i pacchetti, e non avvisa. Un programma vuole invece un flusso di byte integro e ordinato. In mezzo c'è la pila dei protocolli: strati, buffer, numeri di sequenza, finestre e timer, più un'interfaccia che fa sembrare tutto un file.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>seguire un pacchetto dal chip radio alla <code>recv</code>, e dire dove può essere scartato;</li>
+<li>spiegare come TCP ricava affidabilità da un servizio inaffidabile;</li>
+<li>calcolare la velocità massima consentita da una finestra;</li>
+<li>usare i socket senza cadere negli errori più comuni;</li>
+<li>descrivere come una pila di rete esterna si adatta alle primitive di un kernel.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:11]], [[cap:13]] e [[cap:18]].</p>
+</div>
+
+<h2 id="problema">Il problema: 41 millisecondi</h2>
+
+<p>Un programma invia una richiesta di 20 byte a un altro programma sullo stesso computer e attende la risposta. Il tempo mediano è di 6 µs. Si modifica una riga: gli stessi 20 byte vengono inviati con due <code>send</code> da 10. Il tempo diventa 41.000 µs (<code>docs/libro/src/misure/cap20_nagle.c</code>).</p>
+
+<p>Nessun byte in più, nessun errore, quasi settemila volte più lento. La causa non è nel programma né nel kernel, ma nell'incontro tra due regole ragionevoli del protocollo. Per capirla occorre sapere che cosa c'è sotto la <code>send</code>.</p>
+
+<h2 id="strati">Strati</h2>
+
+<div class="def" id="def-protocollo" data-titolo="Protocollo e incapsulamento">
+<p>Un <dfn>protocollo</dfn> stabilisce formato e significato dei messaggi tra due parti. In una pila ogni strato usa il servizio di quello inferiore, aggiungendo ai dati una propria intestazione: è l'<dfn>incapsulamento</dfn>.</p>
+</div>
+
+<figure id="fig-incapsula" data-fig="incapsula">Un segmento TCP dentro un pacchetto IP dentro un frame Ethernet, con le dimensioni in byte.</figure>
+
+<table id="tab-strati">
+<caption>Che cosa promette ogni strato</caption>
+<thead><tr><th>Strato</th><th>Unità</th><th>Consegna a</th><th>Garanzie</th></tr></thead>
+<tbody>
+<tr><td>Collegamento (Ethernet, Wi-Fi)</td><td>frame</td><td>una scheda vicina, per indirizzo MAC</td><td>scarta i frame alterati</td></tr>
+<tr><td>Rete (IP)</td><td>pacchetto</td><td>una macchina, per indirizzo IP</td><td>nessuna: fa il possibile</td></tr>
+<tr><td>Trasporto (UDP)</td><td>datagramma</td><td>un programma, per numero di porta</td><td>integrità di ciò che arriva</td></tr>
+<tr><td>Trasporto (TCP)</td><td>flusso di byte</td><td>un programma, per connessione</td><td>ordine, completezza, controllo di flusso</td></tr>
+</tbody></table>
+
+<p>IP è volutamente povero. Perdere un pacchetto è permesso, e i router non devono ricordare nulla delle conversazioni. L'affidabilità sta ai due estremi, che comunque dovrebbero verificarla: è l'argomento <i>end-to-end</i> [@saltzer84]. Una rete che garantisse ogni tratto non proteggerebbe da un errore nella memoria del destinatario.</p>
+
+<p>Tre servizi legano gli strati. <b>ARP</b> trova l'indirizzo MAC di un vicino dato il suo IP. <b>DHCP</b> assegna alla macchina un indirizzo quando si collega. La <b>tabella di instradamento</b> dice se il destinatario è vicino o se il pacchetto va affidato a un router; in un piccolo dispositivo ha in pratica due righe.</p>
+
+<h2 id="buffer">Pacchetti in memoria</h2>
+
+<p>Ogni strato aggiunge un'intestazione davanti ai dati. Copiare tutto a ogni passaggio costerebbe quattro copie. Le pile usano quindi strutture che descrivono un pacchetto come pezzi collegati, con spazio libero in testa: aggiungere un'intestazione significa spostare indietro un puntatore. In Linux è la <code>sk_buff</code>; in lwIP, la pila usata da MagentaRTOS, il <code>pbuf</code>.</p>
+
+<p>In ricezione vale il contrario: ogni strato avanza il puntatore oltre la propria intestazione. Il buffer passa di mano senza essere copiato, e con esso la responsabilità di liberarlo. Un <code>pbuf</code> ha un contatore di riferimenti, e quasi tutti gli errori con queste strutture riguardano chi lo decrementa.</p>
+
+<p>La <b>somma di controllo</b> di IP, UDP e TCP è la somma in complemento a uno di parole da 16 bit [@rfc1071]. Costa poco e trova gli errori semplici, ma l'addizione non dipende dall'ordine: due parole scambiate danno lo stesso risultato. Non protegge da chi modifica i dati di proposito; a questo pensa il [[cap:21]].</p>
+
+<h2 id="tcp">TCP: affidabilità ai due estremi</h2>
+
+<p>TCP numera i <b>byte</b> del flusso. Ogni segmento porta il numero del suo primo byte; il ricevente risponde con un <dfn>riscontro cumulativo</dfn> (<i>ACK</i>), il numero del prossimo byte che attende. Chi invia conserva una copia di ciò che non è ancora riscontrato e, se il riscontro non arriva, la ritrasmette [@rfc9293].</p>
+
+<h3 id="apertura">Aprire e chiudere</h3>
+
+<p>Prima dei dati i due estremi si scambiano i numeri iniziali: <code>SYN</code>, <code>SYN-ACK</code>, <code>ACK</code>. Servono tre messaggi, perché ciascuno deve sapere che l'altro ha ricevuto il <b>proprio</b> numero. Con due, un vecchio <code>SYN</code> rimasto in viaggio aprirebbe una connessione che nessuno vuole. I numeri iniziali devono essere imprevedibili, così che un estraneo non possa inserirsi indovinandoli.</p>
+
+<p>La chiusura è separata per le due direzioni, con un <code>FIN</code> ciascuna. Chi chiude per primo resta nello stato <code>TIME_WAIT</code> per due volte la vita massima di un segmento: deve poter ripetere l'ultimo riscontro, e impedire che segmenti in ritardo finiscano in una nuova connessione con le stesse porte. Per questo un server riavviato può trovare la porta occupata, e usa l'opzione <code>SO_REUSEADDR</code>.</p>
+
+<h3 id="finestra">La finestra scorrevole</h3>
+
+<p>Attendere un riscontro dopo ogni segmento lascerebbe il collegamento quasi sempre inattivo. Si permette perciò che più segmenti siano in viaggio insieme, fino a un limite.</p>
+
+<div class="def" id="def-finestra" data-titolo="Finestra">
+<p>La <dfn>finestra di ricezione</dfn> è il numero di byte che il ricevente dichiara di poter accogliere oltre l'ultimo riscontrato. In ogni istante i byte inviati e non riscontrati non possono superarla.</p>
+</div>
+
+<figure id="fig-finestra" data-fig="finestra">La finestra divide il flusso in quattro parti. Un riscontro ne sposta il bordo sinistro, spazio libero nel ricevente ne sposta il destro.</figure>
+
+<div class="teo" id="teo-velocita" data-titolo="Limite di velocità">
+<p>Se la finestra vale al più $W$ byte e tra l'invio di un byte e l'arrivo del suo riscontro passa almeno un tempo $T$, la velocità media su un lungo periodo non supera $W / T$.</p>
+</div>
+
+<p><i>Dimostrazione.</i> I byte inviati in un intervallo $[t, t + T)$ non possono essere riscontrati prima di $t + T$. Al termine dell'intervallo sono quindi tutti in viaggio, e per definizione di finestra sono al più $W$. Suddividendo il tempo in intervalli di durata $T$ se ne inviano al più $W$ in ciascuno. ∎</p>
+
+<p>Il limite non dipende dalla velocità del mezzo. Il programma <code>cap20_finestra.c</code> compila il vero lwIP con la configurazione di MagentaRTOS e lo collega a una rete simulata, senza limiti di banda.</p>
+
+<table id="tab-velocita">
+<caption>Velocità di trasferimento di 1 MB, in KB al secondo</caption>
+<thead><tr><th>Tempo di andata e ritorno</th><th>Perdite</th><th>Finestra 5840 B</th><th>$W / T$</th><th>Finestra 23.360 B</th></tr></thead>
+<tbody>
+<tr><td>2 ms</td><td>0</td><td>2891</td><td>2920</td><td>10.871</td></tr>
+<tr><td>10 ms</td><td>0</td><td>579</td><td>584</td><td>2193</td></tr>
+<tr><td>50 ms</td><td>0</td><td>116</td><td>117</td><td>439</td></tr>
+<tr><td>200 ms</td><td>0</td><td>29</td><td>29</td><td>110</td></tr>
+<tr><td>10 ms</td><td>1%</td><td>393</td><td>—</td><td>1102</td></tr>
+<tr><td>10 ms</td><td>5%</td><td>43</td><td>—</td><td>54</td></tr>
+</tbody></table>
+
+<p>Senza perdite la finestra decide tutto. Raggiungere una macchina lontana, a 200 ms, significa 29 KB al secondo anche con la migliore delle connessioni.</p>
+
+<h3 id="ritrasmissione">Quando ritrasmettere</h3>
+
+<p>Il riscontro mancante può essere solo in ritardo. Un timer troppo breve ritrasmette inutilmente e peggiora il traffico; uno troppo lungo spreca tempo. TCP stima il tempo di andata e ritorno $R$ e la sua variabilità [@rfc6298]:</p>
+$$\text{RTTVAR} = \frac{3}{4} \text{RTTVAR} + \frac{1}{4} |\text{SRTT} - R| \qquad \text{SRTT} = \frac{7}{8} \text{SRTT} + \frac{1}{8} R$$
+$$\text{RTO} = \text{SRTT} + 4 \, \text{RTTVAR}$$
+<p>I coefficienti sono potenze di due, quindi bastano scorrimenti di bit. A ogni ritrasmissione consecutiva l'attesa raddoppia.</p>
+
+<p>Aspettare il timer è costoso. Se manca un segmento ma i successivi arrivano, il ricevente ripete lo stesso riscontro a ogni arrivo: dopo <b>tre</b> duplicati chi invia considera perso il segmento e lo ritrasmette subito. Servono quindi tre segmenti successivi a quello perso. Con una finestra di quattro sono tutti quelli possibili: basta che ne manchi un secondo, o che i dati finiscano, per dover attendere il timer, che in lwIP ha una granularità di 500 ms. Al 5% di perdite la velocità crolla con entrambe le finestre.</p>
+
+<h3 id="congestione">Non travolgere la rete</h3>
+
+<p>La finestra di ricezione protegge il destinatario. La rete in mezzo ha i propri limiti e non li dichiara: quando un router ha le code piene scarta. Chi invia mantiene perciò una seconda finestra, di <dfn>congestione</dfn>, e usa la minore delle due. La aumenta finché tutto va bene, la riduce quando perde un segmento [@jacobson88]. Nella sua forma classica cresce di un segmento per ogni giro e si dimezza a ogni perdita: gli incrementi additivi e i decrementi moltiplicativi portano più connessioni verso una divisione equa del mezzo.</p>
+
+<p>Il rimedio nacque da un fallimento. Nel 1986 la rete dell'epoca ebbe una serie di collassi: i nodi rispondevano alle perdite ritrasmettendo, e il traffico utile su una tratta scese da 32.000 a 40 bit al secondo. È la stessa forma del livelock del [[cap:18]]: sotto sovraccarico, lavorare di più produce meno.</p>
+
+<figure id="sim-finestra" data-sim="sim20">Inviare segmenti, perderne qualcuno e osservare i riscontri. Provare a perdere il primo di quattro, poi l'ultimo.</figure>
+
+<h3 id="nagle">Il mistero dei 41 millisecondi</h3>
+
+<p>Due regole riducono i pacchetti piccoli. L'<b>algoritmo di Nagle</b> [@rfc896]: se c'è un segmento non riscontrato, i dati che non riempiono un segmento aspettano. Il <b>riscontro ritardato</b>: il ricevente attende un poco prima di confermare, sperando di unire la conferma a una risposta.</p>
+
+<p>Con due <code>send</code> da 10 byte la prima parte subito. La seconda, piccola, attende il riscontro della prima. Il server ha ricevuto mezza richiesta, non può rispondere, e ritarda il riscontro: in Linux di circa 40 ms. Nessuno dei due sbaglia, e si aspettano a vicenda finché scade un timer. I rimedi: comporre il messaggio in un buffer e inviarlo con una sola chiamata, oppure disattivare Nagle con <code>TCP_NODELAY</code>. Con l'opzione la misura torna a 6 µs.</p>
+
+<h2 id="socket">I socket</h2>
+
+<p>Il <dfn>socket</dfn> è un estremo di comunicazione, nominato da un descrittore come un file. Un server compie quattro passi: <code>socket</code>, <code>bind</code> a una porta, <code>listen</code>, e <code>accept</code>, che restituisce un socket <b>nuovo</b> per ogni connessione. Il client chiama <code>socket</code> e <code>connect</code>.</p>
+
+<p>TCP offre un flusso, non messaggi. Una <code>recv</code> può restituire metà di ciò che è stato inviato, o due invii insieme. Il confine dei messaggi lo stabilisce il programma, per esempio premettendo la lunghezza.</p>
+
+<div class="alg" id="alg-leggi" data-titolo="Leggere esattamente n byte">
+<pre><code>LEGGI-TUTTO(s, buffer, n, scadenza):
+  1  letti ← 0
+  2  finché letti &lt; n:
+  3      attendi che s sia leggibile, al più fino a scadenza; se scaduta: errore
+  4      r ← recv(s, buffer + letti, n − letti)
+  5      se r = 0: l'altro ha chiuso; restituisci CHIUSO se letti = 0, altrimenti errore
+  6      se r &lt; 0: errore
+  7      letti ← letti + r</code></pre>
+</div>
+
+<p>Anche <code>send</code> può accettare solo una parte dei dati. Il suo ritorno non significa che siano arrivati, ma solo che sono nel buffer del kernel.</p>
+
+<p>Un server con molte connessioni non può bloccarsi su una. Può usare un thread per ciascuna, oppure attendere su molti descrittori insieme con <code>select</code>, <code>poll</code> o <code>epoll</code>, e gestire quelli pronti.</p>
+
+<h2 id="magenta">MagentaRTOS: portare una pila nel kernel</h2>
+
+<p>MagentaRTOS non ha una propria pila TCP/IP. Usa lwIP, nata per sistemi con poca memoria [@dunkels03], nella versione 2.2.1 inclusa nel Pico SDK. Il lavoro del kernel è adattarla. Tutto ciò che segue esiste solo nella configurazione di rete (<code>TEST=L3</code>).</p>
+
+<figure id="fig-percorso" data-fig="percorso">Il percorso in ricezione. In basso, i punti in cui un pacchetto può essere scartato.</figure>
+
+<p>Il task del driver copia i dati dal chip in un <code>pbuf</code> preso da un pool, poi ne invia il <b>puntatore</b> a <code>tcpip_thread</code> attraverso una coda. La coda ha 16 posti, ma i messaggi che descrivono pacchetti in arrivo vengono da un pool di 8: il nono in attesa viene scartato. Questo esegue i protocolli e mette i dati nella coda del socket; <code>Task_NetSsh</code> li copia nel proprio buffer con <code>recv</code>. Le priorità decrescono, 14, 12, 6: chi è più vicino all'hardware passa prima, perché il chip ha meno memoria. È la scelta opposta a quella suggerita dal livelock, e ne porta il rischio discusso nel [[cap:18]]: un traffico sostenuto toglierebbe tempo agli stadi successivi. Il budget del driver lo limita a metà della CPU.</p>
+
+<p>Se uno dei due pool è vuoto il pacchetto viene scartato, in silenzio. Per IP è un comportamento lecito: se era TCP, verrà ritrasmesso.</p>
+
+<h3 id="adattatore">L'adattatore</h3>
+
+<p>lwIP chiede al sistema poche primitive: semafori, mutex, code di puntatori, thread, una sezione critica, l'ora. Il file <code>sys_arch.c</code> le realizza con gli oggetti del [[cap:11]] e del [[cap:13]]. Il codice è breve, e i pericoli stanno nelle convenzioni.</p>
+
+{{codice file="Magenta/net/lwip/arch/sys_arch.c" da="^u32_t sys_arch_mbox_fetch\(" a="^}" titolo="Zero significa «per sempre», non «subito»"}}
+
+<p>Per lwIP un'attesa di 0 non ha limite; per MagentaRTOS 0 vuol dire non attendere affatto. Passare il valore senza tradurlo farebbe fallire subito ogni <code>recv</code> o <code>accept</code> senza scadenza, e un ciclo che la ripete girerebbe a vuoto affamando i task sotto di lui. Nessun compilatore segnala un errore del genere.</p>
+
+<p>Un'altra decisione riguarda i lock. La pila ha un lock globale, che ogni chiamata ai socket acquisisce; la radio ne ha uno proprio. Un invio li prende nell'ordine pila, radio; una ricezione potrebbe prenderli al contrario, e sarebbe un deadlock ([[cap:12]]). Il progetto li fa coincidere: è lo <b>stesso</b> mutex ricorsivo, con ereditarietà di priorità. Si perde parallelismo, che con un solo core è quasi senza valore, e si elimina il problema.</p>
+
+<h3 id="memoria">La memoria</h3>
+
+<table id="tab-memoria">
+<caption>Le risorse principali della pila</caption>
+<thead><tr><th>Risorsa</th><th>Quantità</th><th>Motivo</th></tr></thead>
+<tbody>
+<tr><td>Buffer di ricezione</td><td>24 da un pacchetto intero, 36.768 byte</td><td>il pool vero e proprio</td></tr>
+<tr><td>Heap di lwIP</td><td>16 KB</td><td>dati in uscita e strutture variabili</td></tr>
+<tr><td>Finestra TCP</td><td>$4 \cdot 1460 = 5840$ byte</td><td>una sola sessione interattiva</td></tr>
+<tr><td>Connessioni TCP</td><td>8, più 4 in ascolto</td><td>limite fisso</td></tr>
+</tbody></table>
+
+<p>Tutto è statico, compreso l'heap: è un vettore gestito da lwIP, non <code>malloc</code>. La finestra non può superare ciò che i buffer sanno contenere: dichiarare spazio che non esiste trasforma il controllo di flusso in perdite.</p>
+
+<h3 id="collegamento">Restare collegati</h3>
+
+<p>Il Wi-Fi cade, e il sistema deve riprendersi da solo. La decisione è affidata a <code>OS_Net_EvalWifiFsm</code>: riceve il proprio stato, quello del collegamento e l'ora, aggiorna il primo e restituisce un'azione. Non tocca la radio né legge l'orologio: a parità di argomenti fa sempre la stessa cosa, quindi si prova sul PC senza hardware. La si può considerare una funzione <b>pura</b>, con lo stato tra gli argomenti.</p>
+
+<table id="tab-wifi">
+<caption>Le regole della riconnessione</caption>
+<thead><tr><th>Situazione</th><th>Azione</th></tr></thead>
+<tbody>
+<tr><td>Collegamento attivo</td><td>pubblica l'indirizzo, azzera i tentativi</td></tr>
+<tr><td>Assente o rifiutato</td><td>cancella subito l'indirizzo; ritenta dopo 10, 20, poi 40 s</td></tr>
+<tr><td>Fermo a metà da 30 s</td><td>abbandona, attendi 500 ms, ricomincia</td></tr>
+</tbody></table>
+
+<p>L'attesa che raddoppia evita di occupare la radio con tentativi inutili. Se però cade un punto di accesso con molti dispositivi, tutti ritentano negli stessi istanti: di solito si aggiunge una componente casuale, che qui manca.</p>
+
+<p>Una connessione TCP inattiva non scambia nulla, quindi un estremo non si accorge se l'altro è scomparso. Il server SSH attiva i <i>keepalive</i>: dopo 30 s di silenzio invia una prova, poi altre a distanza di 10 s, e dopo tre senza risposta chiude. In circa un minuto la risorsa torna libera, contro le due ore predefinite.</p>
+
+<h3 id="limiti">Che cosa manca</h3>
+
+<ul>
+<li>I task <b>non privilegiati non hanno socket</b>: possono solo leggere lo stato della rete, e solo con la capability <code>OS_CAP_NET_INFO</code>. L'intera pila è privilegiata, e un suo difetto compromette il kernel.</li>
+<li>Non esistono IPv6, filtro dei pacchetti né priorità del traffico.</li>
+<li>I numeri di sequenza iniziali predefiniti di lwIP si possono <b>indovinare</b>: partono da una costante, a cui ogni connessione aggiunge un contatore di tempo. Un estraneo potrebbe interrompere una connessione SSH, senza poterla leggere. MagentaRTOS li sostituisce con il metodo della RFC 9293: un orologio più una funzione degli indirizzi e delle porte, calcolata con una chiave casuale scelta all'avvio.</li>
+<li>Gli scarti per mancanza di buffer non sono contati, perché le statistiche di lwIP sono disattivate. Contraddice la raccomandazione del [[cap:18]].</li>
+</ul>
+
+<h2 id="unix">Unix e Linux</h2>
+
+<p>In Linux la pila è nel kernel, e i programmi vi accedono con chiamate di sistema. In ricezione NAPI consegna gli <code>sk_buff</code> ai protocolli nel contesto dei softirq, fino alla coda del socket; se un processo attende, viene risvegliato. I segmenti possono così essere elaborati, e riscontrati, senza che il programma sia in esecuzione.</p>
+
+<p>Un socket è un descrittore: si usano <code>read</code>, <code>write</code> e <code>close</code>, si eredita con <code>fork</code>, e un server può passarlo a un altro processo. Non ha però un nome nel file system, salvo il caso dei socket locali. È uno dei punti in cui l'idea «tutto è un file» si ferma.</p>
+
+<p>Le grandi velocità hanno spostato i colli di bottiglia. La scheda calcola le somme di controllo, divide i segmenti e distribuisce i flussi su più code, una per core. I buffer crescono da soli con il prodotto $W = r \, T$ tra velocità voluta e ritardo: per 1 Gbit al secondo e 50 ms servono circa 6 MB in viaggio, mille volte la finestra di MagentaRTOS.</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nella programmazione di rete</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Una <code>recv</code> per messaggio</td><td>funziona in locale, fallisce in rete</td><td>leggere fino alla lunghezza attesa</td></tr>
+<tr><td>Molte <code>send</code> piccole</td><td>ritardi di decine di millisecondi</td><td>un solo buffer, o <code>TCP_NODELAY</code></td></tr>
+<tr><td>Fidarsi del ritorno di <code>send</code></td><td>dati creduti consegnati</td><td>conferma nel protocollo applicativo</td></tr>
+<tr><td>Lunghezza ricevuta usata senza controllo</td><td>scrittura fuori dal buffer</td><td>verificare prima di allocare o copiare</td></tr>
+<tr><td>Nessuna scadenza</td><td>un client muto blocca il server</td><td>limite a ogni attesa</td></tr>
+<tr><td>Interi nell'ordine della macchina</td><td>numeri rovesciati</td><td><code>htons</code>, <code>htonl</code> e inverse</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>IP fa il possibile; ordine e completezza si ottengono ai due estremi con numeri, riscontri e timer.</li>
+<li>La velocità non supera $W / T$, qualunque sia il mezzo.</li>
+<li>Finestre piccole rendono più costose le perdite, perché spesso bisogna aspettare il timer.</li>
+<li>Un socket TCP trasporta byte, non messaggi.</li>
+<li>Adattare una pila esterna significa soprattutto tradurre convenzioni: attese, lock, proprietà dei buffer.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Un frame Ethernet trasporta 100 byte di dati TCP. Quale frazione dei byte è utile, contando 14 byte di intestazione Ethernet, 4 di controllo, 20 di IP e 20 di TCP? E con 1460 byte?</li>
+<li>Quale finestra serve per 500 KB al secondo con 80 ms di andata e ritorno?</li>
+<li>Con SRTT = 100 ms e RTTVAR = 10 ms arriva una misura di 140 ms. Calcolare i nuovi valori e RTO.</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Mostrare con due parole da 16 bit che la somma di controllo non rileva uno scambio. Quali altri errori sfuggono?</li>
+<li>In una finestra di 4 segmenti si perde il secondo. Quanti riscontri duplicati riceve chi invia, se non ha altro da spedire? Che cosa deve accadere perché recuperi?</li>
+<li>Un protocollo usa numeri di sequenza modulo $M$, una finestra di $W$ segmenti, un ricevente che conserva quelli fuori ordine, e un canale che può perdere ma non riordinare. Dimostrare che $2 W \le M$ basta a evitare ambiguità. Perché in Internet serve un'ipotesi in più?</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Progettare un'interfaccia di rete per i task utente di MagentaRTOS: quali chiamate di sistema, quali capability, chi copia i dati e dove, che cosa accade ai socket di un task che va in guasto.</li>
+<li>Dopo un'interruzione di corrente ripartono insieme 200 dispositivi con la stessa macchina a stati del Wi-Fi. Descrivere che cosa accade e modificare la regola di attesa. Quale proprietà della funzione pura bisogna conservare, e come?</li>
+<li><i>Laboratorio.</i> Con <code>cap20_finestra.c</code> misurare la velocità con finestre da 2, 4, 8, 16 e 32 segmenti, 10 ms di andata e ritorno, 0% e 1% di perdite. Da quale finestra in poi, con perdite, non conviene più aumentarla?</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>Jacobson, l'articolo che ha salvato Internet, ancora molto leggibile [@jacobson88].</li>
+<li>Saltzer, Reed e Clark su dove collocare una funzione in un sistema a strati [@saltzer84].</li>
+<li>Dunkels, per vedere che cosa si può togliere a TCP senza romperlo [@dunkels03].</li>
+</ul>

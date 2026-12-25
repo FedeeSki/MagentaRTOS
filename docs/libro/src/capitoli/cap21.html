@@ -1,0 +1,282 @@
+<div class="sommario"><p>Aprire una shell attraverso la rete significa offrire a chiunque un punto d'ingresso nel sistema. La crittografia moderna fornisce gli strumenti per ammettere uno solo e tenere fuori gli altri. Gran parte dei guasti, però, non nasce dalla matematica: nasce da come la si usa.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>dire contro quale avversario un protocollo protegge, e contro quale no;</li>
+<li>spiegare perché cifrare non basta, e che cosa aggiunge l'autenticazione;</li>
+<li>seguire l'apertura di una connessione SSH messaggio per messaggio;</li>
+<li>riconoscere i difetti che un'implementazione corretta «sulla carta» può avere;</li>
+<li>progettare un servizio di rete che, nel dubbio, resta chiuso.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:16]] e [[cap:20]].</p>
+</div>
+
+<h2 id="problema">Il problema: un comando cambiato in volo</h2>
+
+<p>Un operatore invia al dispositivo il comando <code>cat /log/temperatura</code>, cifrato con AES, che nessuno sa violare. Un estraneo sulla stessa rete intercetta i venti byte. Non conosce la chiave e non può leggerli, ma sospetta quale sia il comando. Modifica tre byte del testo cifrato e li inoltra. Il dispositivo decifra, senza alcun errore: <code>rm  /log/temperatura</code>.</p>
+
+<p>La cifratura ha funzionato perfettamente. Proteggeva la proprietà sbagliata.</p>
+
+<h2 id="obiettivi-sicurezza">Che cosa si vuole, contro chi</h2>
+
+<table id="tab-obiettivi">
+<caption>Quattro proprietà distinte</caption>
+<thead><tr><th>Proprietà</th><th>Domanda</th><th>Strumento</th></tr></thead>
+<tbody>
+<tr><td>Riservatezza</td><td>chi altro può leggere?</td><td>cifratura</td></tr>
+<tr><td>Integrità</td><td>è stato modificato?</td><td>codice di autenticazione (MAC)</td></tr>
+<tr><td>Autenticità</td><td>con chi sto parlando?</td><td>firma digitale</td></tr>
+<tr><td>Segretezza in avanti</td><td>una chiave rubata domani apre il traffico di oggi?</td><td>chiavi temporanee</td></tr>
+</tbody></table>
+
+<div class="def" id="def-avversario" data-titolo="Avversario di rete">
+<p>Un <dfn>avversario di rete</dfn> può leggere, bloccare, modificare, ripetere e creare qualsiasi messaggio. Non può violare le primitive crittografiche senza conoscerne le chiavi [@dolev83].</p>
+</div>
+
+<p>In altre parole: la rete <b>è</b> l'avversario. Il modello lascia fuori molte cose, e conviene dirlo. Non comprende chi ha in mano la scheda, chi controlla il computer dell'operatore, né chi vuole soltanto impedire il servizio: per quello basta disturbare la radio.</p>
+
+<h2 id="strumenti">Gli strumenti</h2>
+
+<h3 id="cifratura">Cifrare un flusso</h3>
+
+<p>AES trasforma blocchi di 16 byte con una chiave segreta. Per un flusso si usa spesso la modalità <b>CTR</b>: si cifra un contatore $c, c + 1, c + 2, \ldots$ e il risultato si combina con il testo tramite XOR:</p>
+$$C_i = P_i \oplus E_K(c + i)$$
+
+<p>Decifrare è la stessa operazione. Chi ascolta non ricava nulla del contenuto, tranne la lunghezza, a <b>una</b> condizione. E contro chi modifica serve altro.</p>
+
+<p><b>Il contatore non si ripete mai</b> con la stessa chiave. Se due messaggi $P$ e $P'$ usano lo stesso valore, allora $C \oplus C' = P \oplus P'$: la chiave scompare dal conto, e chi conosce un messaggio legge l'altro.</p>
+
+<p><b>Le modifiche passano inosservate.</b> Se si cambia $C_i$ in $C_i \oplus d$, il testo decifrato diventa $P_i \oplus d$. L'estraneo del nostro esempio ha scelto come $d$ la differenza tra <code>cat</code> e <code>rm </code>, ed è tutto ciò che gli serviva.</p>
+
+<h3 id="mac">Autenticare</h3>
+
+<div class="def" id="def-mac" data-titolo="Codice di autenticazione">
+<p>Un <dfn>codice di autenticazione di messaggio</dfn> (MAC) è una funzione $T = \text{MAC}_K(M)$ tale che, senza $K$, è impraticabile produrre un $T$ valido per un messaggio nuovo, anche conoscendo molte coppie valide.</p>
+</div>
+
+<p>La CRC del [[cap:19]] non è un MAC: chiunque sa ricalcolarla. Rileva i guasti, non le intenzioni. HMAC si costruisce con una funzione di hash e una chiave.</p>
+
+<p>Il MAC da solo non impedisce di <b>ripetere</b> un messaggio valido. Per questo vi si include un numero di sequenza, che i due estremi contano senza trasmetterlo: un messaggio ripetuto, saltato o spostato non corrisponde al conteggio.</p>
+
+<p>Anche l'ordine delle operazioni conta. Calcolare il MAC sul testo <b>cifrato</b> permette di scartare un messaggio alterato prima di decifrarlo, ed è la composizione con le garanzie migliori [@bellare08]. SSH nella sua forma originale lo calcola invece sul testo in chiaro. Il ricevente deve allora decifrare i primi byte, e fidarsi della lunghezza che contengono, prima di qualsiasi controllo.</p>
+
+<h3 id="accordo">Accordarsi su una chiave</h3>
+
+<p>I due estremi non hanno mai comunicato prima, e chi ascolta sente tutto. Possono ugualmente ottenere un segreto comune [@diffie76]. In un gruppo con generatore $g$, il client sceglie $a$ e invia $A = g^a$; il server sceglie $b$ e invia $B = g^b$.</p>
+
+$$B^a = (g^b)^a = g^{a b} = (g^a)^b = A^b$$
+
+<p>Chi ascolta conosce $g^a$ e $g^b$, e per ottenere $g^{a b}$ non si conosce un metodo praticabile, in gruppi ben scelti. X25519 usa i punti di una curva ellittica, con 32 byte per messaggio.</p>
+
+<p>Se $a$ e $b$ si generano per ogni connessione e si cancellano subito dopo l'uso, chi domani ruba tutte le chiavi permanenti non può ricostruirli. È la segretezza in avanti.</p>
+
+<p>Manca però qualcosa. Il client sa di avere un segreto in comune con <b>qualcuno</b>.</p>
+
+<figure id="sim-accordo" data-sim="sim21">Eseguire lo scambio con numeri piccoli. Inserire l'estraneo nel mezzo, poi attivare la verifica della firma.</figure>
+
+<h3 id="firma">Sapere con chi si parla</h3>
+
+<p>Un estraneo nel mezzo può fare uno scambio con ciascuno dei due e tradurre i messaggi in entrambe le direzioni. Il rimedio è una firma: il server possiede una chiave permanente e firma <b>l'intera conversazione</b> fino a quel punto, compresi $A$ e $B$. L'estraneo non può far coincidere i valori visti dai due estremi, né firmare al posto del server.</p>
+
+<p>Resta da sapere quale sia la chiave pubblica giusta. SSH di solito la accetta alla prima connessione, la registra in <code>known_hosts</code> e rifiuta ogni cambiamento successivo. È un compromesso: la prima volta si è esposti, a meno di confrontare l'impronta per un'altra via. Per un dispositivo sul proprio tavolo la via esiste: il cavo USB.</p>
+
+<h3 id="quantistico">Prepararsi ai computer quantistici</h3>
+
+<p>Un computer quantistico abbastanza grande risolverebbe il problema su cui si basa X25519. Oggi non esiste. Un avversario può però registrare il traffico adesso e decifrarlo allora. La riservatezza va quindi protetta in anticipo; le firme no, perché falsificarne una tra vent'anni non cambia una connessione già conclusa.</p>
+
+<p><b>ML-KEM</b> [@fips203] si basa su un problema diverso, sui reticoli, per il quale non si conosce un attacco quantistico efficiente. È però molto più giovane. La soluzione prudente è <b>ibrida</b>: si eseguono entrambi gli scambi e si uniscono i risultati [@rfc10042].</p>
+$$K = \text{SHA-256}(K_{\text{PQ}} \,\, | \,\, K_{\text{CL}})$$
+<p>dove la barra indica la concatenazione. Finché uno dei due segreti resta ignoto all'avversario, $K$ gli appare casuale. Il prezzo è la dimensione: 1216 byte invece di 32 dal client, 1120 invece di 32 dal server.</p>
+
+<h3 id="casualita">I numeri casuali</h3>
+
+<p>Tutto poggia su valori imprevedibili. Un sistema embedded è svantaggiato: appena acceso non ha utenti, dischi né storia, e due esemplari identici possono generare le stesse chiavi. È successo: un'analisi delle chiavi pubbliche in Internet trovò moltissimi dispositivi con chiavi condivise o ricavabili, generate all'avvio senza abbastanza casualità [@heninger12]. Serve una sorgente fisica, con cui inizializzare un generatore crittografico.</p>
+
+<h2 id="ssh">SSH, messaggio per messaggio</h2>
+
+<p>SSH è composto da tre protocolli sovrapposti [@rfc4251]: il <b>trasporto</b> crea il canale cifrato e autentica il server [@rfc4253]; l'<b>autenticazione</b> identifica l'utente [@rfc4252]; la <b>connessione</b> divide il canale in flussi, per esempio una shell.</p>
+
+<figure id="fig-ssh" data-fig="messaggi">L'apertura di una connessione. Dal messaggio NEWKEYS in poi tutto è cifrato.</figure>
+
+<div class="alg" id="alg-kex" data-titolo="Scambio di chiavi, lato server">
+<pre><code>  1  scambia le versioni e gli elenchi di algoritmi; scegli il primo del client che anche il server ha
+  2  ricevi A; verifica formato e lunghezza
+  3  genera b casuale; B ← g^b; K ← A^b; cancella b
+  4  H ← SHA-256(versioni, elenchi, chiave pubblica del server, A, B, K)
+  5  invia chiave pubblica, B, firma di H
+  6  deriva da K e H sei valori: due chiavi di cifratura, due di MAC, due contatori iniziali
+  7  invia NEWKEYS; da qui cifra. Al NEWKEYS del client, da lì decifra
+  8  cancella K e tutti i valori intermedi</code></pre>
+</div>
+
+<p>Il passo 4 lega ogni cosa. Se un estraneo toglie dagli elenchi gli algoritmi migliori per spingere a uno più debole, i due estremi calcolano $H$ diversi e la firma non torna.</p>
+
+<p>Per l'utente la prova migliore è ancora una firma. Il client firma un testo che comprende l'identificatore della sessione, cioè $H$. La firma vale solo per quella connessione: un server disonesto non può riusarla altrove. Una password, al contrario, viene consegnata al server così com'è.</p>
+
+<h2 id="implementazione">Dove le implementazioni falliscono</h2>
+
+<h3 id="tempo">Il tempo parla</h3>
+
+<p>Per verificare un MAC si confrontano 32 byte. Il ciclo naturale si ferma al primo diverso, e la sua durata dice quanti erano giusti.</p>
+
+<table id="tab-tempo">
+<caption>Durata del confronto in cicli (<code>cap21_tempo.c</code>, PC x86-64, mediana di 200.000 prove)</caption>
+<thead><tr><th>Byte iniziali corretti</th><th>Si ferma al primo diverso</th><th>Esamina sempre tutto</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>51</td><td>81</td></tr>
+<tr><td>8</td><td>56</td><td>81</td></tr>
+<tr><td>16</td><td>59</td><td>81</td></tr>
+<tr><td>24</td><td>65</td><td>81</td></tr>
+<tr><td>31</td><td>67</td><td>81</td></tr>
+</tbody></table>
+
+<div class="teo" id="teo-tempo" data-titolo="Costo di un attacco a prefissi">
+<p>Un segreto fisso ha $n$ byte. Se ogni tentativo rivela quanti byte iniziali sono corretti, bastano $256 \, n$ tentativi per ricostruirlo. Senza questa informazione ne servono fino a $256^n$.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Noti i primi $k$ byte, si provano i 256 valori del successivo. Solo quello giusto fa risultare corretti almeno $k + 1$ byte, quindi viene riconosciuto. Si ripete per ogni posizione: $256 \, n$ in tutto. Se invece si sa solo «giusto» o «sbagliato», ogni tentativo fallito esclude un solo valore tra $256^n$. ∎</p>
+
+<p>Per 32 byte: 8192 tentativi contro $2^{256}$. Attraverso una rete le differenze di pochi cicli si perdono nel rumore, ma con molte misure si possono estrarre, e attacchi di questo tipo sono noti da tempo [@kocher96]. In SSH, inoltre, un MAC sbagliato chiude la connessione, e il tentativo dopo ha chiavi nuove: non c'è un segreto fisso. Il confronto a tempo costante costa così poco che non vale la pena di fidarsi di questo ragionamento.</p>
+
+<h3 id="parser">Leggere dati ostili</h3>
+
+<p>Prima dell'autenticazione <b>chiunque</b> può inviare byte, e un parser privilegiato li interpreta. Ogni lunghezza ricevuta è un numero scelto dall'avversario. Tre regole:</p>
+<ul>
+<li>confrontarla con ciò che resta nel buffer, prima di usarla e senza che la somma possa superare il massimo dell'intero;</li>
+<li>una sola funzione che legge un campo, usata ovunque;</li>
+<li>davanti a un errore chiudere, non tentare di proseguire.</li>
+</ul>
+
+<h2 id="magenta">MagentaRTOS: un server SSH a memoria fissa</h2>
+
+<p>Il server è scritto per il progetto; AES, SHA-256 e curve ellittiche vengono da Mbed TLS, ML-KEM è una realizzazione propria. Accetta <b>una</b> connessione per volta. Tutto lo stato di una sessione è in un'unica struttura statica di 26.816 byte: buffer, chiavi, valori intermedi. Si aggiungono 32 KB riservati a Mbed TLS, 8 KB di stack e una seconda struttura uguale per il client dell'autotest: in tutto circa 100 KB, un quinto della SRAM.</p>
+
+<figure id="fig-confine" data-fig="confine">Dove arrivano i dati ostili. La shell remota è un task utente, uguale a quella USB.</figure>
+
+<table id="tab-algoritmi">
+<caption>Gli unici algoritmi accettati</caption>
+<thead><tr><th>Funzione</th><th>Algoritmo</th></tr></thead>
+<tbody>
+<tr><td>Scambio di chiavi</td><td>ML-KEM-768 con X25519; in alternativa solo X25519 [@rfc8731]</td></tr>
+<tr><td>Chiave del server e dell'utente</td><td>ECDSA su P-256</td></tr>
+<tr><td>Cifratura</td><td>AES-128 in modalità CTR</td></tr>
+<tr><td>Integrità</td><td>HMAC-SHA-256 sul testo in chiaro e sul numero di sequenza</td></tr>
+</tbody></table>
+
+<p>L'accesso con password esiste, ma è disattivato nella configurazione proposta. I numeri casuali vengono da un generatore crittografico, inizializzato con le sorgenti fisiche del chip attraverso la libreria dell'SDK; quanta casualità forniscano davvero su questa scheda non è stato misurato.</p>
+
+<p>Poche scelte significano poco codice da verificare. La lunghezza decifrata si usa prima del controllo del MAC, come il formato originale impone, quindi viene limitata subito: tra 12 e 4096, multipla di 16 con i propri 4 byte. Questa combinazione di CTR e MAC sul testo in chiaro non è tra quelle colpite dall'attacco Terrapin [@baumer24], che altera i numeri di sequenza durante l'apertura.</p>
+
+{{codice file="Magenta/net/ssh/ssh_crypto.c" da="^bool ssh_ct_memeq" a="^}" titolo="Nessuna uscita anticipata, e volatile contro il compilatore"}}
+
+<p>Anche cancellare richiede attenzione. Un <code>memset</code> su una variabile che non verrà più letta è, per il compilatore, lavoro inutile, e può sparire. Si usa una funzione che lo impedisce, su <b>ogni</b> percorso d'uscita, errori compresi.</p>
+
+<h3 id="limiti-server">Un limite a tutto</h3>
+
+<table id="tab-limiti">
+<caption>Le risorse che un estraneo può consumare</caption>
+<thead><tr><th>Risorsa</th><th>Limite</th></tr></thead>
+<tbody>
+<tr><td>Tempo per completare l'accesso</td><td>30 s</td></tr>
+<tr><td>Tentativi falliti per connessione</td><td>5; le domande «questa chiave andrebbe bene?» hanno un limite separato di 16</td></tr>
+<tr><td>Attesa dopo un fallimento</td><td>500 ms per ogni fallimento consecutivo, al massimo 5 s; il conteggio continua tra le connessioni</td></tr>
+<tr><td>Inattività</td><td>300 s</td></tr>
+<tr><td>Dati per sessione, in ciascun verso</td><td>64 MB</td></tr>
+<tr><td>Dimensione di un pacchetto</td><td>4096 byte</td></tr>
+</tbody></table>
+
+<p>L'ultima riga di un simile elenco dovrebbe essere la <b>disponibilità</b>, e qui il progetto è debole. Con una sola connessione ammessa, chi si collega e tace occupa il server per 30 secondi, poi ricomincia. È il prezzo della memoria statica. Il resto del sistema non ne risente, perché il server attende senza consumare CPU.</p>
+
+<h3 id="chiuso">Nel dubbio, chiuso</h3>
+
+<p>Un errore nella crittografia non si nota: due estremi con lo stesso difetto si capiscono benissimo. All'avvio il sistema si controlla in tre passi.</p>
+
+<ol>
+<li><b>Valori noti.</b> SHA-256, HMAC, AES, X25519 e ML-KEM producono un risultato, confrontato con uno pubblicato o ottenuto da un'altra realizzazione. Il passo 2 da solo non basterebbe: i due estremi usano lo stesso codice, e un difetto comune passerebbe inosservato. È il limite che resta per ECDSA, che verifica soltanto una firma appena prodotta.</li>
+<li><b>Connessione a sé stesso.</b> Un client interno si collega attraverso la pila di rete vera, autentica il server, esegue un comando e ne legge l'esito. Usa una chiave temporanea.</li>
+<li><b>Controprova.</b> La chiave temporanea viene revocata e il client riprova: ora <b>deve</b> essere respinto.</li>
+</ol>
+
+<p>Solo se tutti e tre riescono il server si mette in ascolto sulla rete. Il terzo passo è il più istruttivo: un server che accetta chiunque supererebbe i primi due.</p>
+
+<h3 id="shell">Dal canale alla shell</h3>
+
+<p>Il server non esegue comandi. Copia i caratteri nel buffer della console numero 1, e un task <b>utente</b> li legge come se venissero da una tastiera. Un difetto nell'interprete dei comandi non tocca quindi la memoria del kernel. Può però usare i <b>poteri</b> di quel task, che sono amministrativi: riavviare, cancellare file, eseguire programmi.</p>
+
+<p>Il collegamento tra i due ha una trappola. Se una connessione cade e ne inizia subito un'altra, la shell può essere ancora occupata con la precedente, e il suo output finirebbe al nuovo utente. Ogni sessione ha perciò un numero di <b>generazione</b>: ciò che la shell produce per un numero diverso da quello attuale viene scartato. È lo stesso rimedio degli handle riciclati ([[cap:16]]).</p>
+
+<h3 id="prove">Le prove</h3>
+
+<p>Sul PC lo stesso codice del server parla con un client OpenSSH vero, che non condivide i suoi eventuali errori. Un programma di <i>fuzzing</i> esegue poi 896 sessioni anomale. Alcune alterano i byte già cifrati, e verificano che lunghezza e MAC li facciano scartare. Queste da sole non basterebbero, perché non supererebbero mai quel controllo: per raggiungere il codice successivo il programma possiede le chiavi e altera il messaggio <b>prima</b> di cifrarlo. Altre provano accessi che devono essere respinti. Dei contatori verificano che ogni parte del protocollo sia stata davvero raggiunta.</p>
+
+<h3 id="manca">Che cosa manca</h3>
+
+<ul>
+<li>Il parser che legge i dati ostili è <b>privilegiato</b>. Un suo difetto dà accesso al kernel intero: è il rischio maggiore di questa parte del sistema.</li>
+<li>Solo lo scambio di chiavi è ibrido. L'autenticazione resta classica, scelta motivata sopra.</li>
+<li>Non si possono rinnovare le chiavi durante una sessione: il limite di 64 MB la chiude molto prima che serva.</li>
+<li>La chiave del server e la password del Wi-Fi sono nel firmware. La MPU le nasconde ai task utente, non a chi ha in mano la scheda e legge la flash.</li>
+<li>Il codice non ha avuto una verifica crittografica indipendente. Va usato su una rete domestica o di laboratorio, non esposto a Internet.</li>
+</ul>
+
+<h2 id="unix">Unix e Linux</h2>
+
+<p>OpenSSH affronta il parser privilegiato con la <b>separazione dei privilegi</b> [@provos03]. Un processo senza alcun diritto, chiuso in una directory vuota, parla con la rete; un processo privilegiato, piccolo, risponde a poche richieste precise, come «questa firma è valida?». Un difetto nel primo non dà accesso al secondo. È il disegno verso cui MagentaRTOS dovrebbe andare.</p>
+
+<p>Per ogni connessione <code>sshd</code> crea un processo, quindi una che tace non blocca le altre. Dopo l'accesso assume l'identità dell'utente con <code>setuid</code> e avvia la sua shell dentro uno pseudo-terminale, argomento del [[cap:22]].</p>
+
+<p>I numeri casuali vengono dal kernel. All'avvio <code>getrandom</code> si blocca finché non è stata raccolta abbastanza casualità: preferisce attendere piuttosto che dare valori prevedibili. Lo studio citato sopra mostra il danno dell'alternativa.</p>
+
+<p>TLS, usato dal Web, ha gli stessi ingredienti e un'altra risposta alla domanda «di chi è questa chiave?»: un certificato firmato da un'autorità. Serve quando i due estremi non si sono mai incontrati, e aggiunge un terzo di cui fidarsi.</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nell'uso della crittografia</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Cifrare senza autenticare</td><td>messaggi modificabili a piacere</td><td>MAC, o cifratura autenticata</td></tr>
+<tr><td>Ripetere il contatore, per esempio dopo un riavvio</td><td>i testi si ricavano l'uno dall'altro</td><td>chiave nuova per ogni sessione</td></tr>
+<tr><td><code>rand()</code> per una chiave</td><td>chiave prevedibile</td><td>sorgente fisica e generatore crittografico</td></tr>
+<tr><td><code>memcmp</code> su un segreto</td><td>la durata rivela il prefisso</td><td>confronto a tempo costante</td></tr>
+<tr><td>Accettare un cambio di chiave del server</td><td>un estraneo nel mezzo passa inosservato</td><td>verificare l'impronta per un'altra via</td></tr>
+<tr><td>Provare solo gli accessi che devono riuscire</td><td>un server che ammette tutti sembra corretto</td><td>provare anche i rifiuti</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Riservatezza, integrità e autenticità sono proprietà diverse e richiedono strumenti diversi.</li>
+<li>Uno scambio di chiavi senza autenticazione protegge solo da chi ascolta.</li>
+<li>La firma copre l'intera conversazione, così nessuna sua parte può essere cambiata.</li>
+<li>Tempi, lunghezze non controllate e casualità scarsa violano sistemi dalla matematica perfetta.</li>
+<li>Un servizio di rete limita ogni risorsa e, se un controllo fallisce, non si apre.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Con $p = 23$, $g = 5$, $a = 6$, $b = 15$ calcolare $A$, $B$ e il segreto comune. Con numeri così piccoli, come lo troverebbe chi ascolta?</li>
+<li>Per ogni situazione dire quale proprietà della [[tab-obiettivi]] viene violata: un comando ripetuto due volte; un file letto da un estraneo; un falso server; il traffico di ieri decifrato con una chiave rubata oggi.</li>
+<li>Un tentativo di accesso fallito costa 5 secondi di attesa. Quanti tentativi l'anno si possono fare? Quanto resiste in media una password casuale di 6 lettere minuscole? E di 10?</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Un dispositivo cifra in CTR con una chiave fissa e un contatore che riparte da zero a ogni accensione. Descrivere un attacco. Perché aggiungere un MAC non lo impedisce?</li>
+<li>Un collega propone di firmare solo $B$, il valore del server, invece di $H$. Trovare un attacco possibile.</li>
+<li>Il codice <code>if (pos + n &gt; cap) return false;</code> controlla una lunghezza $n$ ricevuta dalla rete, con variabili da 32 bit. Trovare un valore di $n$ che supera il controllo senza essere valido, e correggere l'espressione.</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Progettare la separazione dei privilegi per MagentaRTOS: quali task, quali capability, quali messaggi tra loro, quali chiavi in quale dominio. Quale danno può ancora fare un parser compromesso?</li>
+<li>La controprova dell'avvio verifica che una chiave revocata sia respinta. Elencare tre difetti nell'autenticazione che questa prova non rileva, e per ciascuno un controllo che lo farebbe.</li>
+<li><i>Laboratorio.</i> Con <code>openssl enc -aes-128-ctr</code> cifrare <code>cat /log/temperatura</code> e modificare il testo cifrato in modo che si decifri in <code>rm  /log/temperatura</code>, senza usare la chiave. Poi calcolare un HMAC del testo cifrato con <code>openssl dgst</code> e mostrare che la modifica viene scoperta.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>Diffie e Hellman, l'articolo che ha aperto la crittografia a chiave pubblica [@diffie76].</li>
+<li>Heninger e colleghi, che cosa accade quando a un dispositivo manca la casualità [@heninger12].</li>
+<li>Provos, Friedl e Honeyman sulla separazione dei privilegi in OpenSSH [@provos03].</li>
+<li>La descrizione dell'attacco Terrapin: un protocollo studiato per vent'anni, e un numero di sequenza [@baumer24].</li>
+</ul>

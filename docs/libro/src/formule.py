@@ -2,7 +2,7 @@
 import re
 from html import escape
 
-SIMB = {"le": "≤", "ge": "≥", "ne": "≠", "cdot": "·", "times": "×", "in": "∈", "notin": "∉", "to": "→", "infty": "∞",
+SIMB = {"lt": "&lt;", "gt": "&gt;", "le": "≤", "ge": "≥", "ne": "≠", "cdot": "·", "times": "×", "in": "∈", "notin": "∉", "to": "→", "infty": "∞",
         "approx": "≈", "forall": "∀", "exists": "∃", "land": "∧", "lor": "∨", "neg": "¬", "subseteq": "⊆", "cup": "∪",
         "cap": "∩", "setminus": "∖", "ldots": "…", "pm": "±", "equiv": "≡", "Rightarrow": "⇒", "iff": "⇔", "emptyset": "∅",
         "oplus": "⊕", "lceil": "⌈", "rceil": "⌉", "lfloor": "⌊", "rfloor": "⌋", "{": "{", "}": "}", "%": "%", "mid": "|", "ll": "≪", "gg": "≫"}
