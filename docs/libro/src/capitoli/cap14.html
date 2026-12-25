@@ -111,10 +111,10 @@ LIBERA(b, k):
 <caption>Occupazione di memoria del firmware completo</caption>
 <thead><tr><th>Sezione</th><th>Contenuto</th><th>Dove</th><th>Byte</th></tr></thead>
 <tbody>
-<tr><td><code>.text</code></td><td>codice</td><td>flash</td><td>272&#8239;428</td></tr>
-<tr><td><code>.rodata</code></td><td>costanti, compreso il firmware del Wi-Fi</td><td>flash</td><td>265&#8239;532</td></tr>
+<tr><td><code>.text</code></td><td>codice</td><td>flash</td><td>274&#8239;668</td></tr>
+<tr><td><code>.rodata</code></td><td>costanti, compreso il firmware del Wi-Fi</td><td>flash</td><td>265&#8239;636</td></tr>
 <tr><td><code>.data</code></td><td>variabili con valore iniziale</td><td>SRAM, copia iniziale in flash</td><td>7&#8239;112</td></tr>
-<tr><td><code>.bss</code></td><td>variabili azzerate all'avvio</td><td>SRAM</td><td>230&#8239;072</td></tr>
+<tr><td><code>.bss</code></td><td>variabili azzerate all'avvio</td><td>SRAM</td><td>230&#8239;100</td></tr>
 <tr><td><code>.magenta_user_domains</code></td><td>dati dei task non privilegiati</td><td>SRAM</td><td>28&#8239;672</td></tr>
 </tbody></table>
 
@@ -282,7 +282,7 @@ $$ T = h t + (1 - h)(L + 1) t $$
 <h3 id="es-medio">Livello intermedio</h3>
 <ol class="esercizi" start="4">
 <li>Con $t = 100$ ns e quattro livelli, calcolare il tempo medio di accesso per $h = 0{,}99$ e $h = 0{,}9$ secondo il modello del capitolo.</li>
-<li>Calcolare i guasti di LRU con tre e quattro frame sulla successione 1 2 3 4 1 2 5 1 2 3 4 5 e verificare l'[[teo-lru]].</li>
+<li>Calcolare i guasti di LRU con tre e quattro frame sulla successione 1 2 3 4 1 2 5 1 2 3 4 5 e verificare la [[teo-lru]].</li>
 <li>Con zone libere di 300 e 200 byte, in quest'ordine, trovare una successione di richieste che riesce con <i>best fit</i> e fallisce con <i>first fit</i>, e una per cui accade il contrario.</li>
 </ol>
 <h3 id="es-alto">Livello avanzato</h3>

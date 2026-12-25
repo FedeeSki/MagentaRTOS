@@ -52,6 +52,7 @@ static uint32_t prova(bool mutex, uint32_t lavoro_m) {
     us += 1000; resta_l -= 1000;
     OS_TaskCreate(H, "H", nulla, s[2], sizeof s[2], 20);
     scegli();
+    OS_Internal_IpcFind("r");                       /* H ottiene l'accesso all'oggetto creato da L */
     inizio = (uint32_t)us;
     if (mutex) OS_Internal_MutexLock(r, OS_WAIT_FOREVER, &esito);
     else OS_Internal_SemWait(r, OS_WAIT_FOREVER, &esito);

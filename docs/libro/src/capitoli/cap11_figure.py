@@ -16,8 +16,8 @@ def perduto():
     f = Fig(860, 300)
     f.testo(200, 18, "Consumatore", "tb", "middle")
     f.testo(640, 18, "Produttore", "tb", "middle")
-    f.linea(200, 28, 200, 290, "lg")
-    f.linea(640, 28, 640, 290, "lg")
+    f.linea(200, 28, 200, 220, "lg")
+    f.linea(640, 28, 640, 260, "lg")
     for x, y, t, c in ((80, 36, "legge quanti = 0", "us"), (520, 92, "quanti = 1", "us"), (520, 140, "nessuno è sospeso:", "hw"), (80, 220, "si sospende", "kr")):
         f.rett(x, y, 240, 40, c, t if y != 140 else None)
     f.testo(640, 157, "nessuno è sospeso:", "tb", "middle")

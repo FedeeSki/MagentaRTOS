@@ -31,6 +31,8 @@ def arena():
     f.linea(x0, y0, x0 + 4 * passo, y0, "l")
     for i in range(4):
         f.testo(x0 + i * passo + passo / 2, y0 + 20, f"passo {i}", "tp", "middle")
+    f.testo(x0 + 2 * passo + 4, y0 - 26, "media, 16", "tp")
+    f.testo(x0 + 3 * passo + 4, y0 - 26, "uscita, 4", "tp")
     y = y0 - 928 * k
     f.linea(x0, y, x0 + 4 * passo, y, "lk")
     f.testo(x0 + 4 * passo + 12, y + 5, "928 byte", "tp", "start")

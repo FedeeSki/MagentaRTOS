@@ -43,7 +43,7 @@ def traduzione():
     f.rett(660, 140, 160, 66, "hw", "frame fisico", "4 KB")
     f.freccia(604, 173, 656, 173, "lk")
     f.freccia(730, 70, 730, 136)
-    f.testo(20, 236, "registro di base →", "tp")
-    f.freccia(75, 222, 75, 210, "lk")
+    f.testo(95, 256, "registro di base", "tp", "middle")
+    f.freccia(95, 240, 95, 210, "lk")
     f.testo(740, 112, "byte nel frame", "tp")
     return f

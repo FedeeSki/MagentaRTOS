@@ -20,13 +20,13 @@ def sezioni():
     f.testo(150, 18, "Flash (immagine)", "tb", "middle")
     f.testo(690, 18, "SRAM (dopo l'avvio)", "tb", "middle")
     y = 34
-    for n, d, h in ((".text", "272.428 byte", 90), (".rodata", "265.532 byte", 90), (".data, valori iniziali", "7.112 byte", 50)):
+    for n, d, h in ((".text", "274.668 byte", 90), (".rodata", "265.636 byte", 90), (".data, valori iniziali", "7.112 byte", 50)):
         f.rett(30, y, 240, h, "us", n, d)
         y += h
     f.rett(30, y, 240, 60, "vu", "libera", tcls="tp")
     f.rett(570, 34, 240, 44, "kr", "stack del kernel", "cresce verso il basso")
     f.rett(570, 78, 240, 60, "vu", "libera e domini utente", tcls="tp")
-    f.rett(570, 138, 240, 126, "us", ".bss", "230.072 byte")
+    f.rett(570, 138, 240, 126, "us", ".bss", "230.100 byte")
     f.rett(570, 264, 240, 50, "us", ".data", "7.112 byte")
     f.via("M274 239H420V289H564", "l")
     f.testo(420, 230, "copia", "tb", "middle")

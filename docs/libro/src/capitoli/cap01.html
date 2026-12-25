@@ -253,12 +253,12 @@ $$T_{\text{mono}} = c_s + w \qquad T_{\text{micro}} = 2 c_x + w$$
 <caption>Dimensione dei componenti, in righe di C e assembly compresi commenti e intestazioni</caption>
 <thead><tr><th>Componente</th><th>Righe</th><th>Esecuzione</th></tr></thead>
 <tbody>
-<tr><td>Nucleo (<code>rtos/</code>)</td><td>8.227</td><td>kernel</td></tr>
-<tr><td>File system (<code>fs/</code>)</td><td>2.287</td><td>kernel</td></tr>
-<tr><td>Rete e SSH (<code>net/</code>), librerie esterne escluse</td><td>5.573</td><td>task privilegiati</td></tr>
+<tr><td>Nucleo (<code>rtos/</code>)</td><td>8.334</td><td>kernel</td></tr>
+<tr><td>File system (<code>fs/</code>)</td><td>2.306</td><td>kernel</td></tr>
+<tr><td>Rete e SSH (<code>net/</code>), librerie esterne escluse</td><td>5.774</td><td>task privilegiati</td></tr>
 <tr><td>Avvio e servizio SSH (<code>test_net_ssh.c</code>)</td><td>671</td><td>avvio e task privilegiato</td></tr>
 <tr><td>Shell (<code>shell/</code>)</td><td>1.946</td><td>task non privilegiati</td></tr>
-<tr><td>Editor, compilatore e macchina virtuale (<code>user/</code>)</td><td>4.080</td><td>task non privilegiati</td></tr>
+<tr><td>Editor, compilatore e macchina virtuale (<code>user/</code>)</td><td>4.093</td><td>task non privilegiati</td></tr>
 </tbody></table>
 
 <p>La base di fiducia comprende le prime quattro righe della tabella, più le librerie di terze parti per rete e crittografia. Contarla con onestà è più utile che sceglierne il nome.</p>

@@ -35,7 +35,7 @@ def strati():
 
 
 def multi():
-    f = Fig(860, 330)
+    f = Fig(860, 336)
     def seq(y, pezzi):
         x = 110
         for w, k in pezzi:

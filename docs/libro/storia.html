@@ -37,7 +37,7 @@
 <div class="scorri" tabindex="0"><table id="tab-adr"><caption><b>Tabella 2</b> Decisioni di architettura</caption>
 <thead><tr><th>ADR</th><th>Scelta</th><th>Il prezzo</th><th>Capitoli</th></tr></thead>
 <tbody>
-<tr><td>0001</td><td>microkernel: fuori dal kernel tutto ciò che può starci</td><td>passaggi per <code>SVC</code>, sezioni di memoria da partizionare</td><td><a href="cap02.html">capitolo 2</a>, <a href="cap06.html">capitolo 6</a></td></tr>
+<tr><td>0001</td><td>microkernel: fuori dal kernel tutto ciò che può starci</td><td>passaggi per <code>SVC</code>, sezioni di memoria da partizionare</td><td><a href="cap01.html">capitolo 1</a>, <a href="cap06.html">capitolo 6</a></td></tr>
 <tr><td>0002</td><td>32 priorità con bitmap e <code>CLZ</code></td><td>meno livelli</td><td><a href="cap07.html">capitolo 7</a></td></tr>
 <tr><td>0003</td><td>oggetti IPC in pool statici, nominati da handle</td><td>numero massimo fissato in compilazione</td><td><a href="cap11.html">capitolo 11</a>, <a href="cap13.html">capitolo 13</a></td></tr>
 <tr><td>0004</td><td>lwIP, driver CYW43 e server SSH proprio</td><td>servizi di rete privilegiati</td><td><a href="cap20.html">capitolo 20</a>, <a href="cap21.html">capitolo 21</a></td></tr>
@@ -48,7 +48,7 @@
 </tbody></table></div>
 
 <h2 id="lezioni">Due decisioni cambiate</h2>
-<p>La prima riguarda il confine del kernel. L'ADR 0001 prevedeva un microkernel rigoroso, con anche i driver e la rete in spazio utente. Studiando il codice dell'SDK si è visto che quei componenti accedono ovunque a registri protetti: l'ADR 0005 li ha lasciati privilegiati. Il risultato è un sistema <b>ibrido</b>, e il <a href="cap02.html">capitolo 2</a> lo dichiara.</p>
+<p>La prima riguarda il confine del kernel. L'ADR 0001 prevedeva un microkernel rigoroso, con anche i driver e la rete in spazio utente. Studiando il codice dell'SDK si è visto che quei componenti accedono ovunque a registri protetti: l'ADR 0005 li ha lasciati privilegiati. Il risultato è un sistema <b>ibrido</b>, e il <a href="cap01.html">capitolo 1</a> lo dichiara.</p>
 <p>La seconda riguarda gli handle. Contenevano tipo, generazione e indice, e si potevano indovinare in poche decine di tentativi. L'ADR 0008 ha aggiunto la lista di accesso: un nome non è un permesso (<a href="cap16.html">capitolo 16</a>).</p>
 <p>In entrambi i casi il documento vecchio non è stato riscritto: è stato aggiunto quello nuovo, che dice che cosa supera.</p>
 

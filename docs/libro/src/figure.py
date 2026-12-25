@@ -51,5 +51,5 @@ class Fig:
             f'<marker id="{i}{self.n}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" '
             f'orient="auto-start-reverse"><path class="{c}" d="M0 0L8 4L0 8z"/></marker>'
             for i, c in (("pi", "fi"), ("ph", "fh"), ("pk", "fk")))
-        return (f'<svg viewBox="0 0 {self.w} {self.h}" role="img" aria-label="{escape(etichetta, True)}">'
+        return (f'<svg viewBox="-1 -1 {self.w + 2} {self.h + 2}" role="img" aria-label="{escape(etichetta, True)}">'
                 f'<defs>{frecce}</defs>{"".join(self.p)}</svg>')

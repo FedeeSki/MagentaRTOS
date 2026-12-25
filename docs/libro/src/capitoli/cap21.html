@@ -121,7 +121,7 @@ $$K = \text{SHA-256}(K_{\text{PQ}} \,\, | \,\, K_{\text{CL}})$$
 <p>Per verificare un MAC si confrontano 32 byte. Il ciclo naturale si ferma al primo diverso, e la sua durata dice quanti erano giusti.</p>
 
 <table id="tab-tempo">
-<caption>Durata del confronto in cicli (<code>cap21_tempo.c</code>, PC x86-64, mediana di 200.000 prove)</caption>
+<caption>Durata del confronto in cicli (<code>cap21_tempo.c</code>, PC x86-64, mediana di 200.000 prove; i valori assoluti cambiano tra un'esecuzione e l'altra, l'andamento no)</caption>
 <thead><tr><th>Byte iniziali corretti</th><th>Si ferma al primo diverso</th><th>Esamina sempre tutto</th></tr></thead>
 <tbody>
 <tr><td>0</td><td>51</td><td>81</td></tr>

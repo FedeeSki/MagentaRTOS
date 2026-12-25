@@ -26,6 +26,7 @@
 #define MEM_ALIGNMENT 8                     /* PC a 64 bit */
 #undef MEM_SIZE
 #define MEM_SIZE (1024 * 1024)              /* nessuna scarsita' artificiale */
+#undef LWIP_HOOK_FILENAME                   /* numeri di sequenza di lwIP: prove ripetibili */
 #ifdef FINESTRA
 #undef TCP_WND
 #define TCP_WND (FINESTRA * TCP_MSS)

@@ -19,7 +19,7 @@ def attesa():
     x0, u = 60, 240
     for k in range(4):
         x = x0 + k * u
-        f.linea(x, 34, x, 190, "lt")
+        f.linea(x, 34, x, 166 if k == 1 else 190, "lt")
         f.testo(x, 24, f"tick {k}", "tp", "middle")
     a, b = x0 + 0.1 * u, x0 + 0.9 * u
     f.rett(a, 56, 2 * u - 0.1 * u, 40, "kr", "OS_Delay(2) = 1,9 tick")

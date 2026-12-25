@@ -21,7 +21,7 @@
 <caption>Decisioni di architettura</caption>
 <thead><tr><th>ADR</th><th>Scelta</th><th>Il prezzo</th><th>Capitoli</th></tr></thead>
 <tbody>
-<tr><td>0001</td><td>microkernel: fuori dal kernel tutto ciò che può starci</td><td>passaggi per <code>SVC</code>, sezioni di memoria da partizionare</td><td>[[cap:2]], [[cap:6]]</td></tr>
+<tr><td>0001</td><td>microkernel: fuori dal kernel tutto ciò che può starci</td><td>passaggi per <code>SVC</code>, sezioni di memoria da partizionare</td><td>[[cap:1]], [[cap:6]]</td></tr>
 <tr><td>0002</td><td>32 priorità con bitmap e <code>CLZ</code></td><td>meno livelli</td><td>[[cap:7]]</td></tr>
 <tr><td>0003</td><td>oggetti IPC in pool statici, nominati da handle</td><td>numero massimo fissato in compilazione</td><td>[[cap:11]], [[cap:13]]</td></tr>
 <tr><td>0004</td><td>lwIP, driver CYW43 e server SSH proprio</td><td>servizi di rete privilegiati</td><td>[[cap:20]], [[cap:21]]</td></tr>
@@ -32,6 +32,6 @@
 </tbody></table>
 
 <h2 id="lezioni">Due decisioni cambiate</h2>
-<p>La prima riguarda il confine del kernel. L'ADR 0001 prevedeva un microkernel rigoroso, con anche i driver e la rete in spazio utente. Studiando il codice dell'SDK si è visto che quei componenti accedono ovunque a registri protetti: l'ADR 0005 li ha lasciati privilegiati. Il risultato è un sistema <b>ibrido</b>, e il [[cap:2]] lo dichiara.</p>
+<p>La prima riguarda il confine del kernel. L'ADR 0001 prevedeva un microkernel rigoroso, con anche i driver e la rete in spazio utente. Studiando il codice dell'SDK si è visto che quei componenti accedono ovunque a registri protetti: l'ADR 0005 li ha lasciati privilegiati. Il risultato è un sistema <b>ibrido</b>, e il [[cap:1]] lo dichiara.</p>
 <p>La seconda riguarda gli handle. Contenevano tipo, generazione e indice, e si potevano indovinare in poche decine di tentativi. L'ADR 0008 ha aggiunto la lista di accesso: un nome non è un permesso ([[cap:16]]).</p>
 <p>In entrambi i casi il documento vecchio non è stato riscritto: è stato aggiunto quello nuovo, che dice che cosa supera.</p>
