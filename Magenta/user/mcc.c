@@ -1252,10 +1252,30 @@ static bool take_name(os_userapp_mem_t *m, uint16_t *off, uint16_t *len) {
     return true;
 }
 
+/* Records where the code of a new source line starts, so runtime errors can map their pc back to it.
+ * The last slot is kept for line 0: past a full table the line is unknown, never a wrong one. */
+static void map_stmt(os_userapp_mem_t *m) {
+    mcc_vm_fields_t *vm = &m->vm.f;
+    mcc_stmt_map_t *map = m->run.f.stmt_map;
+    uint16_t n = vm->stmt_count;
+    uint16_t line = m->run.f.u.c.tok_line;
+
+    if (n > 0U && map[n - 1U].pc == vm->code_len) {
+        n--; /* The previous entry got no code */
+    }
+    if (n < MCC_STMT_MAP_MAX && (n == 0U || map[n - 1U].line != line)) {
+        map[n].pc   = vm->code_len;
+        map[n].line = (n == MCC_STMT_MAP_MAX - 1U) ? 0U : line;
+        n++;
+    }
+    vm->stmt_count = n;
+}
+
 static MCC_NOINLINE void parse_local_decl(os_userapp_mem_t *m, uint8_t scope_base) {
     uint8_t base = parse_type(m);
     do {
         uint16_t off = 0U, len = 0U;
+        map_stmt(m);
         bool ptr = accept(m, '*');
         if (!take_name(m, &off, &len)) {
             return;
@@ -1302,6 +1322,7 @@ static MCC_NOINLINE void parse_loop(os_userapp_mem_t *m, uint8_t kind) {
         top = here(m);
         parse_stmt(m);
         cont = here(m);
+        map_stmt(m);
         expect(m, TK_WHILE);
         expect(m, '(');
         exit_jz = parse_condition(m);
@@ -1390,15 +1411,6 @@ static void parse_block(os_userapp_mem_t *m) { /* '{' already consumed */
     expect(m, '}');
     c->local_count = save_locals; /* Block scope: storage is reused by the next block */
     c->sym_count   = base;
-}
-
-static void map_stmt(os_userapp_mem_t *m) {
-    mcc_vm_fields_t *vm = &m->vm.f;
-    if (vm->stmt_count < MCC_STMT_MAP_MAX) {
-        m->run.f.stmt_map[vm->stmt_count].pc   = vm->code_len;
-        m->run.f.stmt_map[vm->stmt_count].line = m->run.f.u.c.tok_line;
-        vm->stmt_count++;
-    }
 }
 
 static MCC_NOINLINE void parse_stmt(os_userapp_mem_t *m) {
@@ -1523,6 +1535,7 @@ static MCC_NOINLINE void parse_function(os_userapp_mem_t *m, uint8_t ret, uint16
         fail(m, MCC_ERR_REDEFINED);
         return;
     }
+    map_stmt(m); /* Stack exhaustion in ENTER belongs to this function */
     expect(m, '{');
     c->cur_func = (uint8_t)fi;
     f->addr     = here(m);

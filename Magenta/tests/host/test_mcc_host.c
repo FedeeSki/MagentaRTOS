@@ -337,6 +337,27 @@ static void test_limits_and_diagnostics(void) {
     printf("[PASS] test_limits_and_diagnostics\n");
 }
 
+/* Runtime errors must name the faulty line, or none at all */
+static void test_runtime_error_lines(void) {
+    RERR("int main(){\nint x = 0;\nint y = 10 / x;\nreturn y;}", MCC_ERR_DIV_ZERO, 3);
+    RERR("int f(){\nreturn 1;\n}\nint main(){\nint x = 0;\nint y = 10 / x;\nreturn y;}", MCC_ERR_DIV_ZERO, 6);
+    RERR("int main(){\nint a = 1,\nb = a / 0;\nreturn b;}", MCC_ERR_DIV_ZERO, 3);
+    RERR("int main(){\nint x = 1;\ndo {\nx--;\n} while (10 / x);\nreturn 0;}", MCC_ERR_DIV_ZERO, 5);
+    RERR("int f(int n){\nreturn f(n);\n}\nint main(){\nreturn f(1);}", MCC_ERR_STACK, 1);
+
+    static char s[MCC_SRC_MAX + 1U];
+    for (int extra = 150; extra <= 250; extra += 100) {
+        size_t l = (size_t)snprintf(s, sizeof(s), "int main(){\nint x = 0;\n");
+        for (int i = 0; i < extra; i++) l += (size_t)snprintf(s + l, sizeof(s) - l, "x=1;\n");
+        (void)snprintf(s + l, sizeof(s) - l, "return 1 / (x - x);}");
+        mock_reset();
+        assert(compile(s) == MCC_OK && MCC_Run(&g_m, &g_io) == MCC_ERR_DIV_ZERO);
+        /* 150 lines fit in the table; 250 do not */
+        assert(g_m.vm.f.err_line == ((extra == 150) ? 153U : 0U));
+    }
+    printf("[PASS] test_runtime_error_lines\n");
+}
+
 static void test_stop_and_pacing(void) {
     mock_reset();
     g_k.stop_after = 10U;
@@ -420,6 +441,7 @@ int main(void) {
     test_statements();
     test_builtins();
     test_limits_and_diagnostics();
+    test_runtime_error_lines();
     test_stop_and_pacing();
     test_fuzz();
     printf("ALL test_mcc_host TESTS PASSED!\n");

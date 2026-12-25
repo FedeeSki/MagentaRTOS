@@ -26,7 +26,7 @@
 #define MCC_STR_MAX         512U
 #define MCC_GLOBALS_MAX     192U
 #define MCC_STACK_MAX       512U
-#define MCC_STMT_MAP_MAX    128U
+#define MCC_STMT_MAP_MAX    192U
 #define MCC_IO_BUF          256U
 /* Levels (parentheses, unary operators, right operands, blocks) below a top-level statement
  * and its outermost expression: 12 nested parentheses compile, 13 report MCC_ERR_TOO_DEEP */
