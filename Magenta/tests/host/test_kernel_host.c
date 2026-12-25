@@ -636,6 +636,9 @@ static void test_syscall_validator_and_dispatch(void) {
     sframe[1] = (uint32_t)(uintptr_t)u_ev;
     OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
     assert(u_ev->gen == gen2 && u_ev->mode == OS_SSH_MODE_SHELL);
+    for (size_t i = 0U; i < OS_SSH_EXEC_CMD_MAX; i++) {
+        assert(u_ev->exec_cmd[i] == '\0'); /* Nothing left of the previous "uptime" */
+    }
     const uint8_t rx_in[3] = { 'p', 's', '\r' };
     assert(OS_Console_SshRxPush(rx_in, 3U) == 3U);
     OS_Syscall_Handler(SYSCALL_CONSOLE_GETC, sframe, 0xFFFFFFFDUL);
@@ -661,6 +664,24 @@ static void test_syscall_validator_and_dispatch(void) {
     sframe[1] = (uint32_t)(uintptr_t)u_ev;
     OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
     assert(u_ev->gen == gen3 && strcmp(u_ev->exec_cmd, cmd63) == 0);
+
+    /* A shorter command leaves no tail of the longer one, a closed session leaves no command at all */
+    assert(OS_Console_SshStartSession(OS_SSH_MODE_EXEC, "ps") > 0U);
+    for (uint32_t pass = 0U; pass < 2U; pass++) {
+        sframe[0] = OS_CONSOLE_SESSION_OP_POLL;
+        sframe[1] = (uint32_t)(uintptr_t)u_ev;
+        OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+        assert((os_status_t)sframe[0] == OS_OK && strcmp(u_ev->exec_cmd, (pass == 0U) ? "ps" : "") == 0);
+        for (size_t i = strlen(u_ev->exec_cmd); i < OS_SSH_EXEC_CMD_MAX; i++) {
+            assert(u_ev->exec_cmd[i] == '\0');
+        }
+        OS_Console_SshEndSession();
+    }
+    gen3 = OS_Console_SshStartSession(OS_SSH_MODE_EXEC, cmd63);
+    sframe[0] = OS_CONSOLE_SESSION_OP_POLL;
+    sframe[1] = (uint32_t)(uintptr_t)u_ev;
+    OS_Syscall_Handler(SYSCALL_CONSOLE_SESSION, sframe, 0xFFFFFFFDUL);
+    assert(u_ev->gen == gen3);
 
     /* SSH TX ring saturation returns OS_ERR_RESOURCE_BUSY (flags=0) to enable long backpressure
      * ONLY on channel 1, and tracks ssh_tx_dropped separately on FINAL write! */

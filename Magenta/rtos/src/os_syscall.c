@@ -469,11 +469,10 @@ uint32_t OS_Console_SshStartSession(uint8_t mode, const char *exec_cmd) {
     g_ssh_done_status    = 0;
     g_ssh_done_gen       = 0U;
 
+    /* Clear it all: the whole buffer is copied to the shell, previous command included */
+    memset(g_ssh_exec_cmd, 0, sizeof(g_ssh_exec_cmd));
     if (mode == OS_SSH_MODE_EXEC) {
         memcpy(g_ssh_exec_cmd, exec_cmd, cmd_len);
-        g_ssh_exec_cmd[cmd_len] = '\0';
-    } else {
-        g_ssh_exec_cmd[0] = '\0';
     }
 
     uint32_t gen = g_ssh_session_gen;
@@ -588,8 +587,8 @@ static os_status_t ssh_session_poll_impl(os_ssh_session_ev_t *out_ev) {
     out_ev->gen    = g_ssh_session_gen;
     out_ev->active = g_ssh_session_active ? 1U : 0U;
     out_ev->mode   = g_ssh_session_mode;
-    memcpy(out_ev->exec_cmd, g_ssh_exec_cmd, OS_SSH_EXEC_CMD_MAX);
     if (g_ssh_session_active) {
+        memcpy(out_ev->exec_cmd, g_ssh_exec_cmd, OS_SSH_EXEC_CMD_MAX);
         g_ssh_acked_gen = g_ssh_session_gen;
     }
     OS_EXIT_CRITICAL();
