@@ -1,0 +1,17 @@
+<p><b>1.</b> Riescono il piedino 14, la creazione del semaforo (se c'è posto e la quota lo consente) e la ricerca per nome. Riavvio e registro dei guasti sono rifiutati: mancano <code>REBOOT</code> e <code>FAULT_VIEW</code>.</p>
+
+<p><b>2.</b> ACL: <code>f</code>: A (lettura, scrittura), B (lettura). Stampante: B (uso), C (uso). Capability: A: {<code>f</code> in lettura e scrittura}; B: {<code>f</code> in lettura, stampante}; C: {stampante}.</p>
+
+<p><b>3.</b> Un task non privilegiato può creare solo se i posti liberi sono più di 4: a pool vuoto di altri oggetti ne restano 12. Con quota 4 servono almeno tre task.</p>
+
+<p><b>4.</b> Il programma riceve tutti i poteri del proprietario del file, di solito <code>root</code>, finché non li abbandona esplicitamente: un difetto in qualsiasi punto li consegna all'attaccante. In Linux basta la capability <code>CAP_NET_BIND_SERVICE</code>; oppure un processo separato apre il socket, lo passa al servizio e termina.</p>
+
+<p><b>5.</b> A non passa a B la capability sull'oggetto, ma una capability su un <b>intermediario</b> che inoltra le richieste finché A lo vuole. Per revocare A disattiva l'intermediario. In alternativa il kernel tiene l'albero delle derivazioni, come in seL4, e revoca tutti i discendenti.</p>
+
+<p><b>6.</b> Gli oggetti in posti mai riusati hanno generazione 1. Restano tipo e indice: $16 + 16 + 8 + 8 = 48$ tentativi. Nei posti riusati la generazione è cresciuta, e se ne provano alcune successive.</p>
+
+<p><b>7.</b> Il cliente passa il nome di un file che solo il servizio può scrivere, per esempio la configurazione, e la fa riempire di righe a suo piacere. Con le ACL il servizio deve controllare il diritto del <b>cliente</b> sul file, nella stessa operazione di apertura per non lasciare spazio a un cambio tra controllo e uso. Con le capability il cliente passa un descrittore già aperto in scrittura: se non poteva aprirlo, non può passarlo.</p>
+
+<p><b>8.</b> Ogni TCB ha un piccolo array, per esempio di 8 voci, con tipo e indice dell'oggetto, generazione e diritti. L'handle del task è l'indice nell'array. A ogni operazione il kernel controlla che l'indice sia nei limiti, che la voce sia occupata, che la generazione coincida con quella dell'oggetto e che i diritti comprendano l'operazione: tempo costante. Creare inserisce una voce. Gli oggetti condivisi si distribuiscono all'avvio, con una funzione che aggiunge la voce a ciascun task, oppure con una system call di concessione riservata a chi ha il diritto di delegare. La ricerca per nome aggiunge una voce solo se l'oggetto ammette quel task. Con 8 voci di 8 byte il costo è 64 byte per task. Cambia il significato degli handle: non si possono più passare nei messaggi.</p>
+
+<p><b>9.</b> <code>OS_Internal_EventSet</code> sull'handle costruito riesce. Se il proprietario è privilegiato, i suoi oggetti nascono riservati al kernel: tutte le operazioni dell'intruso restituiscono <code>OS_ERR_PERM</code>. Ma allora nessun task non privilegiato può più usarli, nemmeno uno con cui il proprietario volesse condividerli: la protezione è tutto o niente, non per singolo task.</p>

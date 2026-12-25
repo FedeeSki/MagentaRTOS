@@ -1,0 +1,17 @@
+<p><b>1.</b> 24 byte: $24 + 8 = 32$, un blocco, spreco 8. 25 byte: $33$, arrotondato a 64, spreco 39. 100 byte: $108$, arrotondato a 128, spreco 28.</p>
+
+<p><b>2.</b> La prima richiesta occupa un blocco di 8 KB all'offset 0, dopo tre divisioni. La seconda richiede 4 KB: il blocco libero di 8 KB all'offset 8192 si divide, e si assegna la metà all'offset 8192. Spreco interno: $3 + 1 = 4$ KB. Restituendo il primo blocco non ci sono fusioni, perché il suo gemello di 8 KB è diviso. Restituendo il secondo, si fonde con il gemello a $8192 \oplus 4096 = 12288$, poi con il blocco a 0, poi con quello di 16 KB e con quello di 32 KB: l'arena torna intera.</p>
+
+<p><b>3.</b> Indice nella directory: i 10 bit alti, cioè 1. Indice nella tabella: i 10 successivi, cioè 3. Spiazzamento: 4. Servono la directory e due tabelle, ciascuna di 4 KB: 12 KB. Una tabella piatta avrebbe $2^{20}$ voci, 4 MB.</p>
+
+<p><b>4.</b> $h = 0{,}99$: $99 + 0{,}01 \times 500 = 104$ ns. $h = 0{,}9$: $90 + 0{,}1 \times 500 = 140$ ns.</p>
+
+<p><b>5.</b> Dieci guasti con tre frame, otto con quattro. Più memoria non ha peggiorato, come deve.</p>
+
+<p><b>6.</b> Richieste 180 e 250: <i>best fit</i> serve 180 dalla zona di 200 e 250 da quella di 300; <i>first fit</i> prende 180 dalla zona di 300, ne restano 120 e 200, e la seconda fallisce. Richieste 150, 200 e 150: <i>first fit</i> prende 150 dalla zona di 300, 200 da quella di 200, 150 dal resto. <i>Best fit</i> prende i primi 150 dalla zona di 200, i 200 da quella di 300, e restano 50 e 100: la terza fallisce.</p>
+
+<p><b>7.</b> Ogni blocco libero contiene nei primi byte l'indice del successivo; una variabile tiene l'indice del primo. Assegnare è estrarre in testa, restituire è inserire in testa, entrambe in tempo costante. Il blocco deve essere grande almeno quanto un indice e allineato. Per la doppia restituzione basta una bitmap di $N$ bit, «assegnato»: si controlla il bit prima di restituire. Costa $N$ bit e un accesso in più, e resta a tempo costante. Senza bitmap occorrerebbe percorrere la lista libera, in tempo proporzionale a $N$. Va anche verificato che l'indirizzo restituito sia dentro il pool e multiplo della dimensione del blocco. Se il pool è usato da più task serve una sezione critica.</p>
+
+<p><b>8.</b> Con pagine $1, \ldots, n+1$ richieste in ciclo, dopo i primi $n$ guasti la memoria contiene le $n$ usate più di recente. La prossima richiesta è l'unica assente, perché è la meno recente delle $n+1$. LRU espelle quella usata da più tempo, che è esattamente la successiva a essere richiesta: per induzione ogni richiesta fallisce. OPT espelle quella che servirà più tardi, cioè l'ultima usata, e a regime provoca circa un guasto ogni $n$ richieste.</p>
+
+<p><b>9.</b> Il kernel prepara le pagine dentro <code>madvise</code>, quindi il primo accesso costa come i successivi, circa 14 ns sulla macchina del capitolo. Il costo non è scomparso: è dentro la seconda <code>madvise</code>, dove avviene prima della misura e in un punto scelto dal programma. Si paga anche per le pagine che non verranno mai usate. La riga dopo <code>fork</code> non cambia: la copia su scrittura avviene comunque. Usare invece <code>MAP_POPULATE</code> in <code>mmap</code> falserebbe il confronto: le pagine nascerebbero prima della richiesta di pagine grandi, tutte di 4 KB.</p>

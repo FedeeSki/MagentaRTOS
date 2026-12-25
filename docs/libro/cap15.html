@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>15. MMU e MPU</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li><a href="cap10.html"><span class="num">10</span>Corse critiche e sezioni critiche</a></li><li><a href="cap11.html"><span class="num">11</span>Semafori, mutex, monitor, eventi</a></li><li><a href="cap12.html"><span class="num">12</span>Inversione di priorità e deadlock</a></li><li><a href="cap13.html"><span class="num">13</span>Comunicazione tra processi</a></li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li><a href="cap14.html"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</a></li><li><a href="cap15.html" aria-current=page><span class="num">15</span>MMU e MPU</a><ol class=sez><li><a href="#problema">15.1 Il problema: un errore non deve diventare di tutti</a></li><li><a href="#permessi">15.2 Permessi</a></li><li><a href="#mmu">15.3 La protezione con la MMU</a></li><li><a href="#mpu">15.4 La protezione con la MPU</a></li><li><a href="#magenta">15.5 Le regioni di MagentaRTOS</a></li><li><a href="#puntatori">15.6 I puntatori passati al kernel</a></li><li><a href="#limiti">15.7 Che cosa resta fuori</a></li><li><a href="#unix">15.8 Unix e Linux</a></li><li><a href="#errori">15.9 Errori tipici</a></li><li><a href="#riepilogo">15.10 Riepilogo</a></li><li><a href="#esercizi">15.11 Esercizi</a></li><li><a href="#letture">15.12 Letture consigliate</a></li></ol></li><li><a href="cap16.html"><span class="num">16</span>Capability e modello di sicurezza</a></li><li><a href="cap17.html"><span class="num">17</span>Guasti: contenimento e recupero</a></li></ol><h2>Parte V. I/O e persistenza</h2><ol><li class="futuro"><span class="num">18</span>Driver, DMA e buffering</li><li class="futuro"><span class="num">19</span>File system</li><li class="futuro"><span class="num">20</span>Rete: dal driver ai socket</li><li class="futuro"><span class="num">21</span>Accesso remoto sicuro</li></ol><h2>Parte VI. Spazio utente</h2><ol><li class="futuro"><span class="num">22</span>Shell, terminali e programmi</li><li class="futuro"><span class="num">23</span>Compilatori e macchine virtuali</li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte IV. Memoria e protezione</p><h1><span>15</span> MMU e MPU</h1><p>Un puntatore sbagliato può distruggere il lavoro di altri, e del kernel. L'hardware può impedirlo controllando ogni accesso. La MMU lo fa traducendo gli indirizzi, la MPU dichiarando quali regioni sono permesse.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi54" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph54" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk54" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><line class="ap3" x1="10" y1="210" x2="510" y2="210"/><line class="ap1" x1="30" y1="210" x2="30" y2="60"/><line class="ap1" x1="30" y1="60" x2="160" y2="60"/><line class="ap1" x1="160" y1="60" x2="160" y2="210"/><line class="ap2" x1="200" y1="210" x2="200" y2="110"/><line class="ap2" x1="200" y1="110" x2="290" y2="110"/><line class="ap2" x1="290" y1="110" x2="290" y2="210"/><line class="ap1" x1="330" y1="210" x2="330" y2="40"/><line class="ap1" x1="330" y1="40" x2="490" y2="40"/><line class="ap1" x1="490" y1="40" x2="490" y2="210"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>spiegare quali permessi controlla l'hardware e con quale granularità;</li>
+<li>confrontare MMU e MPU, e le due architetture di MPU di Arm;</li>
+<li>descrivere come MagentaRTOS compone le regioni di ogni task e le cambia al cambio di contesto;</li>
+<li>spiegare perché il kernel deve controllare da sé i puntatori che riceve;</li>
+<li>dire che cosa la protezione della memoria <b>non</b> copre.</li>
+</ul>
+<p><b>Prerequisiti:</b> <a href="cap04.html">capitolo 4</a>, <a href="cap06.html">capitolo 6</a> e <a href="cap14.html">capitolo 14</a>.</p>
+</div>
+
+<h2 id="problema"><span class="num">15.1</span> Il problema: un errore non deve diventare di tutti</h2>
+
+<p>In un sistema senza protezione qualsiasi istruzione può scrivere qualsiasi indirizzo. Un indice fuori dai limiti in un programma secondario può cambiare la tabella dello scheduler, e il sistema si guasta più tardi, altrove, senza tracce. La protezione della memoria serve a due cose: <b>contenere</b> gli errori, fermandoli dove nascono, e <b>separare</b> parti che non si fidano l'una dell'altra.</p>
+
+<p>Il controllo deve essere fatto dall'hardware, perché va eseguito a ogni accesso, e la sua configurazione deve essere riservata al kernel, altrimenti chi è controllato potrebbe toglierlo (<a href="cap04.html">capitolo 4</a>).</p>
+
+<h2 id="permessi"><span class="num">15.2</span> Permessi</h2>
+
+<p>Per ogni zona di memoria si stabilisce chi può fare che cosa: <b>leggere</b>, <b>scrivere</b>, <b>eseguire</b>, con distinzione tra codice privilegiato e non privilegiato. Un accesso non permesso non avviene: genera un'eccezione, e decide il kernel.</p>
+
+<div class="riq def" id="def-wx"><p class="testa"><b>Definizione 15.1</b> W^X</p>
+<p>Una zona di memoria può essere scrivibile oppure eseguibile, mai entrambe.</p>
+</div>
+
+<p>La regola toglie all'attaccante la via più diretta: scrivere istruzioni in un buffer e saltarci dentro. Non basta a fermare il riuso di codice già presente.</p>
+
+<h2 id="mmu"><span class="num">15.3</span> La protezione con la MMU</h2>
+
+<p>Con la MMU i permessi stanno nelle voci della tabella delle pagine del <a href="cap14.html">capitolo 14</a>: presente, scrivibile, accessibile da utente, eseguibile. Ogni processo ha la propria tabella, quindi la memoria degli altri non è vietata: semplicemente non ha un indirizzo. La granularità è la pagina.</p>
+
+<ul>
+<li>L'accesso a una pagina assente o vietata che il kernel non sa giustificare diventa il segnale <code>SIGSEGV</code>.</li>
+<li>Una <dfn>pagina di guardia</dfn> non mappata sotto la pila trasforma lo sforamento in un guasto invece che in una corruzione.</li>
+<li>La disposizione casuale dello spazio di indirizzamento (<i>ASLR</i>) rende gli indirizzi imprevedibili a chi attacca.</li>
+<li>Funzioni come SMEP e SMAP impediscono anche al kernel di eseguire o leggere per errore la memoria utente.</li>
+</ul>
+
+<p>L'hardware può però tradire il modello. <b>Meltdown</b> permetteva, sui processori vulnerabili, di ricavare il contenuto della memoria del kernel da un programma utente osservando gli effetti di istruzioni eseguite in anticipo e poi annullate <span class="cita">[<a href="bibliografia.html#meltdown18">Lipp 2018</a>]</span>. Il rimedio software, separare quasi del tutto le tabelle del kernel da quelle dell'utente, ha un costo a ogni ingresso nel kernel.</p>
+
+<h2 id="mpu"><span class="num">15.4</span> La protezione con la MPU</h2>
+
+<p>La <dfn>MPU</dfn> (<i>Memory Protection Unit</i>) non traduce nulla. Tiene nei propri registri poche <b>regioni</b>, ciascuna con un inizio, una fine e dei permessi, e confronta con esse ogni indirizzo. Non ci sono tabelle in memoria né TLB, e il tempo di accesso non cambia.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-mmu-mpu"><caption><b>Tabella 15.1</b> MMU e MPU a confronto</caption>
+<thead><tr><th></th><th>MMU</th><th>MPU</th></tr></thead>
+<tbody>
+<tr><td>Indirizzi</td><td>virtuali, tradotti</td><td>fisici</td></tr>
+<tr><td>Dove sta la descrizione</td><td>tabelle in memoria, con TLB</td><td>registri del processore</td></tr>
+<tr><td>Numero di zone</td><td>praticamente illimitato</td><td>poche, per esempio 8</td></tr>
+<tr><td>Granularità</td><td>pagina, 4 KB</td><td>regione, da 32 byte</td></tr>
+<tr><td>Tempo di un accesso</td><td>dipende dal TLB</td><td>costante</td></tr>
+<tr><td>Paginazione a richiesta, <code>fork</code></td><td>sì</td><td>no</td></tr>
+</tbody></table></div>
+
+<p>Arm ha definito due modelli di MPU per i microcontrollori. In <b>PMSAv7</b> (Cortex-M3, M4, M7) la dimensione di una regione è una potenza di due e l'inizio ne è un multiplo; le regioni possono sovrapporsi, e prevale quella di numero più alto. In <b>PMSAv8</b> (Cortex-M23, M33) inizio e fine sono arbitrari, a multipli di 32 byte, ma due regioni attive <b>non possono sovrapporsi</b>: un accesso a un indirizzo coperto da entrambe provoca un guasto <span class="cita">[<a href="bibliografia.html#armv8m">Arm DDI 0553</a>]</span>.</p>
+
+<p>Per il codice non privilegiato ciò che nessuna regione copre è vietato. Per il codice privilegiato si può abilitare una <dfn>mappa di fondo</dfn> (bit <code>PRIVDEFENA</code>): dove non arriva nessuna regione vale la mappa standard dell'architettura, che permette quasi tutto. Dove una regione c'è, i suoi permessi valgono anche per il kernel.</p>
+
+<h2 id="magenta"><span class="num">15.5</span> Le regioni di MagentaRTOS</h2>
+
+<p>Il Cortex-M33 del RP2350 offre 8 regioni. MagentaRTOS le usa così.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-regioni"><caption><b>Tabella 15.2</b> Uso delle regioni della MPU</caption>
+<thead><tr><th>Regione</th><th>Contenuto</th><th>Non privilegiato</th><th>Cambia al cambio di contesto</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>flash con codice e costanti</td><td>legge ed esegue</td><td>no</td></tr>
+<tr><td>1</td><td>pila del task in esecuzione</td><td>legge e scrive, non esegue</td><td>sì</td></tr>
+<tr><td>2–5</td><td>domini del task: dati propri, condivisi, sola lettura, registri di periferica</td><td>secondo il tipo, non esegue</td><td>sì</td></tr>
+<tr><td>6–7</td><td>non usate</td><td>—</td><td>—</td></tr>
+</tbody></table></div>
+
+<figure id="fig-regioni"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 300" role="img" aria-label="Che cosa vede un task non privilegiato A. Le zone tratteggiate non sono coperte da alcuna sua regione: un accesso provoca un guasto."><defs><marker id="pi53" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph53" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk53" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="20" y="20" text-anchor="start">flash</text><rect class="kr" x="20" y="34" width="560" height="52" rx="0"/><text class="tb" x="300.0" y="56.0" text-anchor="middle">codice e costanti</text><text class="tp" x="300.0" y="73.0" text-anchor="middle">regione 0: lettura ed esecuzione</text><rect class="vu" x="580" y="34" width="260" height="52" rx="0"/><text class="tb" x="710.0" y="56.0" text-anchor="middle">segreti del kernel</text><text class="tp" x="710.0" y="73.0" text-anchor="middle">non coperti</text><text class="tb" x="20" y="130" text-anchor="start">SRAM</text><rect class="vu" x="20" y="144" width="150" height="56" rx="0"/><text class="tb" x="95.0" y="168.0" text-anchor="middle">dati del kernel</text><text class="tp" x="95.0" y="185.0" text-anchor="middle">non coperti</text><rect class="us" x="170" y="144" width="130" height="56" rx="0"/><text class="tb" x="235.0" y="168.0" text-anchor="middle">pila di A</text><text class="tp" x="235.0" y="185.0" text-anchor="middle">regione 1: RW</text><rect class="vu" x="300" y="144" width="130" height="56" rx="0"/><text class="tb" x="365.0" y="168.0" text-anchor="middle">pila di B</text><text class="tp" x="365.0" y="185.0" text-anchor="middle">non coperta</text><rect class="us" x="430" y="144" width="130" height="56" rx="0"/><text class="tb" x="495.0" y="168.0" text-anchor="middle">dati di A</text><text class="tp" x="495.0" y="185.0" text-anchor="middle">regione 2: RW</text><rect class="hw" x="560" y="144" width="140" height="56" rx="0"/><text class="tb" x="630.0" y="168.0" text-anchor="middle">condiviso A e B</text><text class="tp" x="630.0" y="185.0" text-anchor="middle">regione 3: RW</text><rect class="vu" x="700" y="144" width="140" height="56" rx="0"/><text class="tb" x="770.0" y="168.0" text-anchor="middle">dati di B</text><text class="tp" x="770.0" y="185.0" text-anchor="middle">non coperti</text><text class="tb" x="20" y="244" text-anchor="start">periferiche</text><rect class="us" x="20" y="252" width="200" height="44" rx="0"/><text class="tb" x="120.0" y="270.0" text-anchor="middle">UART1</text><text class="tp" x="120.0" y="287.0" text-anchor="middle">regione 4</text><rect class="vu" x="220" y="252" width="620" height="44" rx="0"/><text class="tb" x="530.0" y="270.0" text-anchor="middle">tutte le altre</text><text class="tp" x="530.0" y="287.0" text-anchor="middle">non coperte</text></svg></div><figcaption><b>Figura 15.1</b> Che cosa vede un task non privilegiato A. Le zone tratteggiate non sono coperte da alcuna sua regione: un accesso provoca un guasto.</figcaption></figure>
+
+<p>La regione 0 finisce prima di una sezione riservata, <code>.magenta_kernel_secrets</code>, dove stanno le credenziali: il codice non privilegiato non può leggerle. Legge invece tutto ciò che la precede, codice del kernel compreso; il resto della flash, file system incluso, si raggiunge solo con le system call. Eseguirlo non dà privilegi, ma significa che nessun segreto deve finire tra le costanti ordinarie.</p>
+
+<p>I dati di un task stanno in una sezione di SRAM dedicata e si dichiarano prima di avviare il kernel:</p>
+
+<div class="riq nota"><p class="testa"><b>Nota</b> Dichiarare un dominio</p>
+<pre><code>OS_USER_DOMAIN_DEFINE(dati_a, 256);          /* multiplo di 32, al più 4096 */
+OS_MPU_AddTaskRegion(&amp;task_a_tcb, (uintptr_t)dati_a, 256,
+                     OS_MPU_ATTR_USER_RW_DATA, false);</code></pre>
+</div>
+
+<p><code>OS_MPU_AddTaskRegion</code> rifiuta ciò che romperebbe la separazione: indirizzi o dimensioni non multipli di 32, dati fuori dalla sezione dei domini, registri fuori da un elenco di periferiche ammesse, sovrapposizioni con pile o con regioni altrui. Due task possono coprire la stessa memoria solo se <b>entrambi</b> la dichiarano condivisa:</p>
+
+<figure class="codice"><figcaption>Il controllo delle sovrapposizioni tra task <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_mpu.c#L136-L160">os_mpu.c, righe 136–160</a></figcaption><pre tabindex="0"><code><i>/* Check cross-task overlap against all other tasks' stacks and domains */</i>
+<b>for</b> (<b>const</b> <b>os_tcb_t</b> *it = OS_Kernel_GetTaskListHead(); it != <b>NULL</b>; it = it-&gt;all_next) {
+    <b>if</b> (it == tcb) <b>continue</b>;
+
+    <b>uintptr_t</b> stk_lo = (<b>uintptr_t</b>)it-&gt;stack_base;
+    <b>uintptr_t</b> stk_hi = stk_lo + (<b>uintptr_t</b>)it-&gt;stack_size_bytes;
+    <b>if</b> (ranges_overlap(base, end, stk_lo, stk_hi)) {
+        OS_EXIT_CRITICAL();
+        <b>return</b> OS_ERR_PERM;
+    }
+
+    <b>for</b> (<b>uint32_t</b> i = <span class="n">0U</span>; i &lt; it-&gt;mpu_region_count; i++) {
+        <b>const</b> <b>os_mpu_region_t</b> *r = &amp;it-&gt;mpu_regions[i];
+        <b>if</b> ((r-&gt;flags &amp; OS_MPU_REG_FLAG_VALID) == <span class="n">0U</span>) <b>continue</b>;
+        <b>if</b> (ranges_overlap(base, end, r-&gt;base, r-&gt;base + (<b>uintptr_t</b>)r-&gt;size)) {
+            <b>bool</b> other_shared = (r-&gt;flags &amp; OS_MPU_REG_FLAG_SHARED) != <span class="n">0U</span>;
+            <b>if</b> (!allow_shared || !other_shared) {
+                OS_EXIT_CRITICAL();
+                <b>return</b> OS_ERR_PERM;
+            }
+        }
+    }
+}
+
+<b>os_mpu_region_t</b> *slot = &amp;tcb-&gt;mpu_regions[tcb-&gt;mpu_region_count++];</code></pre></figure>
+
+<div class="riq teo" id="teo-separazione"><p class="testa"><b>Proposizione 15.1</b> Separazione delle scritture</p>
+<p>Si supponga che le pile siano oggetti distinti, esterni alla sezione dei domini, e che le regioni siano state accettate da <code>OS_MPU_AddTaskRegion</code>. Allora un byte di SRAM scrivibile da due task non privilegiati distinti appartiene a una regione che ciascuno dei due ha dichiarato condivisa.</p>
+</div>
+<p><i>Dimostrazione.</i> Un task non privilegiato scrive solo nella propria pila e nelle proprie regioni di scrittura, perché il resto non è coperto. Le pile sono disgiunte tra loro, e una regione di dati in SRAM non è accettata se tocca la pila di un altro task o se non sta nella sezione dei domini, che per ipotesi non contiene pile. Il byte non appartiene quindi a una pila, ma a una regione di ciascuno dei due. La seconda delle due a essere registrata si sovrappone alla prima, ed è accettata solo se entrambe sono condivise. ∎</p>
+
+<p>La proposizione dice che la condivisione non può avvenire per sbaglio. Non dice che i dati condivisi siano usati correttamente: per quello servono i protocolli della Parte III.</p>
+
+<h3 id="commutazione"><span class="num">15.5.1</span> Il cambio delle regioni</h3>
+
+<p><code>OS_MPU_Switch</code> è chiamata dal cambio di contesto (<a href="cap05.html">capitolo 5</a>). Prima disabilita le regioni da 1 a 5, poi programma quelle del nuovo task:</p>
+
+<figure class="codice"><figcaption>Prima si disabilita tutto <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_mpu.c#L222-L234">os_mpu.c, righe 222–234</a></figcaption><pre tabindex="0"><code><i>/* Zero-first invariant: disable REG 1..5 BEFORE programming any new window to avoid</i>
+<i> * any transient PMSAv8 overlap between outgoing and incoming task regions. */</i>
+<b>for</b> (<b>uint32_t</b> r = REG_STACK; r &lt;= REG_TASK_LAST; r++) {
+    mpu_hw-&gt;rnr  = r;
+    mpu_hw-&gt;rlar = <span class="n">0U</span>;
+}
+
+<b>if</b> (tcb == <b>NULL</b>) {
+    __asm <b>volatile</b> (<span class="n">"dsb\n\tisb\n"</span> ::: <span class="n">"memory"</span>);
+    <b>return</b>;
+}
+
+<i>/* Region 1: Active task stack (RW, XN, Normal) */</i></code></pre></figure>
+
+<p>L'ordine è necessario in PMSAv8. Se un buffer condiviso fosse nella regione 3 del task uscente e nella 2 dell'entrante, programmare la 2 con la 3 ancora attiva creerebbe per un istante una sovrapposizione. Il costo è fisso: al più cinque regioni da spegnere e cinque da scrivere. Il cambio di contesto non ha TLB da svuotare.</p>
+
+<figure id="sim-mpu"><div class="sim" id="sim-sim15"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim15.js" defer></script><figcaption><b>Figura 15.2</b> Scegliere chi accede, un indirizzo e un'operazione, e vedere quale regione decide. Durante una system call il kernel è privilegiato, ma restano attive le regioni di chi l'ha chiamata.</figcaption></figure>
+
+<h2 id="puntatori"><span class="num">15.6</span> I puntatori passati al kernel</h2>
+
+<p>La MPU ferma gli accessi del task, non quelli che il kernel compie per suo conto. Durante una system call il kernel è privilegiato e vede tutto. Se un task chiede di stampare 100 byte a partire dall'indirizzo delle credenziali, l'hardware non protesta: sta leggendo il kernel. È il problema del <i>confused deputy</i>, un incaricato con più potere di chi lo comanda <span class="cita">[<a href="bibliografia.html#hardy88">Hardy 1988</a>]</span>.</p>
+
+<p>Il kernel deve quindi rifare in software il controllo, con i permessi del <b>chiamante</b>:</p>
+
+<figure class="codice"><figcaption>Il chiamante poteva accedere a questo intervallo? <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L216-L253">os_syscall.c, righe 216–253</a></figcaption><pre tabindex="0"><code><b>bool</b> OS_Syscall_ValidateUserBuffer(<b>const</b> <b>os_tcb_t</b> *tcb, <b>uintptr_t</b> ptr, <b>size_t</b> len, <b>bool</b> write) {
+    <b>if</b> (tcb == <b>NULL</b>) {
+        <b>return</b> <b>false</b>;
+    }
+    <b>if</b> (len == <span class="n">0U</span>) {
+        <b>return</b> <b>true</b>;
+    }
+    <b>if</b> (ptr == <span class="n">0U</span>) {
+        <b>return</b> <b>false</b>;
+    }
+
+    <i>/* Privileged tasks (e.g., Console) are trusted; still reject wraparound */</i>
+    <b>if</b> ((tcb-&gt;flags &amp; OS_TASK_FLAG_PRIVILEGED) != <span class="n">0U</span>) {
+        <b>return</b> (ptr + len) &gt;= ptr;
+    }
+
+    <b>uintptr_t</b> stk_base = (<b>uintptr_t</b>)tcb-&gt;stack_base;
+    <b>uintptr_t</b> stk_top  = stk_base + (<b>uintptr_t</b>)tcb-&gt;stack_size_bytes;
+    <b>uintptr_t</b> stk_lo   = write ? (stk_base + (<b>uintptr_t</b>)OS_CTX_SW_FRAME_MAX) : stk_base;
+
+    <b>if</b> (stk_top &gt; stk_lo &amp;&amp; ptr &gt;= stk_lo &amp;&amp; ptr &lt;= stk_top &amp;&amp; len &lt;= (stk_top - ptr)) {
+        <b>return</b> <b>true</b>;
+    }
+
+    <b>if</b> (ptr_in_user_mpu_domain(tcb, ptr, len, write, <b>true</b>)) {
+        <b>return</b> <b>true</b>;
+    }
+
+    <b>if</b> (!write) {
+        <b>uintptr_t</b> fl_lo = OS_Port_FlashStart();
+        <b>uintptr_t</b> fl_hi = OS_Port_FlashEnd();
+        <b>if</b> (fl_hi &gt; fl_lo &amp;&amp; ptr &gt;= fl_lo &amp;&amp; ptr &lt;= fl_hi &amp;&amp; len &lt;= (fl_hi - ptr)) {
+            <b>return</b> <b>true</b>;
+        }
+    }
+
+    <b>return</b> <b>false</b>;
+}</code></pre></figure>
+
+<p>Due dettagli contano. Il confronto è scritto come <code>len &lt;= hi - ptr</code> e non come <code>ptr + len &lt;= hi</code>, che con una lunghezza enorme andrebbe in overflow e risulterebbe vero. In scrittura sono esclusi i 104 byte più bassi della pila, la riserva che garantisce al kernel lo spazio per salvare il contesto anche quando la pila è piena.</p>
+
+<p>Un caso più sottile è la scrittura <b>differita</b>: un task che si blocca in ricezione lascia al kernel l'indirizzo dove scrivere più tardi, quando sarà in esecuzione qualcun altro, con altre regioni attive. Per queste operazioni il controllo è più severo: rifiuta le regioni condivise, che un altro task potrebbe avere in sola lettura, e la parte della pila occupata dal contesto salvato.</p>
+
+<p>Le stringhe, come i nomi degli oggetti, si copiano un byte alla volta nel kernel, controllando ciascuno, e da quel momento si usa solo la copia. Controllare il dato e poi rileggerlo dall'utente lascerebbe il tempo di cambiarlo.</p>
+
+<h2 id="limiti"><span class="num">15.7</span> Che cosa resta fuori</h2>
+
+<ul>
+<li><b>Il codice privilegiato.</b> Kernel, rete, SSH e crittografia sono privilegiati: un errore in uno di essi non è contenuto. La mappa di fondo lascia inoltre eseguire codice dalla SRAM, quindi W^X vale solo per il codice non privilegiato.</li>
+<li><b>I puntatori nulli nel kernel.</b> All'indirizzo 0 del RP2350 c'è la ROM di avvio: un task privilegiato che legge da un puntatore nullo ottiene dati, non un guasto.</li>
+<li><b>Il DMA.</b> Un controllore DMA accede alla memoria senza passare per la MPU del processore. Per questo non è tra le periferiche assegnabili a un task.</li>
+<li><b>L'accesso fisico.</b> Chi può leggere la flash della scheda ottiene anche i segreti, che non sono cifrati. La MPU separa i programmi, non protegge il dispositivo.</li>
+<li><b>I canali indiretti.</b> Tempi di esecuzione e risorse condivise possono rivelare informazioni senza alcun accesso vietato.</li>
+</ul>
+
+<p>I registri sono l'altro luogo dove un dato può sopravvivere al suo proprietario: per i registri in virgola mobile si veda la pulizia descritta nel <a href="cap05.html">capitolo 5</a>.</p>
+
+<h2 id="unix"><span class="num">15.8</span> Unix e Linux</h2>
+
+<p>Un processo cambia i permessi delle proprie pagine con <code>mprotect</code>. Un accesso vietato produce <code>SIGSEGV</code>, che il programma può intercettare. I puntatori passati alle system call sono controllati dal kernel, che risponde con l'errore <code>EFAULT</code> senza inviare segnali: è lo stesso problema visto sopra. Il programma <code>docs/libro/src/misure/cap15_protezione.c</code> mostra quest'ultimo caso e misura tre costi: una system call, una coppia di <code>mprotect</code> e un accesso vietato con il suo segnale.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-costi"><caption><b>Tabella 15.3</b> Costi della protezione, Linux 7.0 su Intel Core Ultra 7 366H, tre esecuzioni</caption>
+<thead><tr><th>Operazione</th><th>Tempo</th></tr></thead>
+<tbody>
+<tr><td>System call minima</td><td>50 ns</td></tr>
+<tr><td>Due <code>mprotect</code>, che tolgono e ridanno il permesso di scrittura</td><td>1180–1220 ns</td></tr>
+<tr><td>Accesso vietato, segnale e ritorno</td><td>680–700 ns</td></tr>
+</tbody></table></div>
+
+<p>Cambiare i permessi costa molto più di entrare nel kernel: vanno aggiornate le strutture e invalidate le voci del TLB, anche sugli altri core che usano lo stesso spazio. Un guasto gestito costa circa quattordici volte una system call. Il costo del cambio di regioni di MagentaRTOS sulla scheda non è stato misurato separatamente dal cambio di contesto.</p>
+
+<h2 id="errori"><span class="num">15.9</span> Errori tipici</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 15.4</b> Errori frequenti nella protezione della memoria</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Usare nel kernel un puntatore dell'utente senza controllarlo</td><td>l'utente legge o scrive ciò che vuole</td><td>validare con i permessi del chiamante</td></tr>
+<tr><td>Controllare <code>ptr + len</code></td><td>l'overflow aggira il limite</td><td>confrontare <code>len</code> con lo spazio rimasto</td></tr>
+<tr><td>Rileggere un dato utente dopo averlo controllato</td><td>cambiato nel frattempo</td><td>copiarlo una volta</td></tr>
+<tr><td>Sovrapporre regioni in PMSAv8</td><td>guasto su memoria che si credeva permessa</td><td>disabilitare prima di riprogrammare</td></tr>
+<tr><td>Dimenticare la barriera dopo aver cambiato la MPU</td><td>istruzioni eseguite con la vecchia configurazione</td><td><code>DSB</code> e <code>ISB</code></td></tr>
+<tr><td>Mettere segreti tra le costanti ordinarie</td><td>leggibili da ogni task</td><td>sezione riservata</td></tr>
+</tbody></table></div>
+
+<h2 id="riepilogo"><span class="num">15.10</span> Riepilogo</h2>
+<ul>
+<li>La protezione è un controllo hardware su ogni accesso, configurato solo dal kernel.</li>
+<li>La MMU separa con spazi di indirizzamento distinti; la MPU con poche regioni su indirizzi fisici.</li>
+<li>MagentaRTOS dà a ogni task non privilegiato il firmware in flash in lettura, la propria pila e al più quattro domini.</li>
+<li>Il kernel deve controllare i puntatori ricevuti: l'hardware non lo fa per lui.</li>
+<li>La protezione non copre codice privilegiato, DMA e accesso fisico.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">15.11</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">15.11.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Quali di queste regioni (inizio, dimensione) sono valide in PMSAv7 e quali in PMSAv8? <code>0x20000020</code>, 96 byte; <code>0x20001000</code>, 4096 byte; <code>0x20000100</code>, 512 byte.</li>
+<li>Un task ha un dominio di 64 byte che inizia a <code>0x20040040</code>. Qual è l'ultimo indirizzo permesso? Che cosa succede scrivendo una parola a <code>0x2004007C</code> e una a <code>0x20040080</code>?</li>
+<li>Che differenza c'è tra un task non privilegiato e uno privilegiato che leggono da un puntatore nullo?</li>
+</ol>
+<h3 id="es-medio"><span class="num">15.11.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Un task deve usare: dati privati, un buffer condiviso con un produttore, una tabella di configurazione che non cambia mai, i registri di UART0 e quelli di SPI0. Le regioni di dominio sono quattro. Proporre una disposizione.</li>
+<li>Una system call scrive <code>len</code> byte in <code>ptr</code>. Con <code>ptr</code> a 4 byte dalla cima della pila e <code>len = 0xFFFFFFFF</code>, confrontare l'esito del controllo <code>ptr + len &lt;= cima</code> con quello del kernel.</li>
+<li>Costruire la situazione in cui programmare le regioni del nuovo task senza aver prima spento le vecchie provoca una sovrapposizione.</li>
+</ol>
+<h3 id="es-alto"><span class="num">15.11.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>In un sistema in cui altri task possono eseguire durante una system call (più core, o un kernel interrompibile), il kernel controlla che un nome, in una regione condivisa, sia terminato entro 16 byte, e poi lo copia con una funzione che si ferma al terminatore. Descrivere l'attacco e correggere.</li>
+<li>Si vuole permettere a un driver non privilegiato di usare il DMA. Che cosa deve fare il kernel perché l'isolamento resti valido?</li>
+<li><i>Laboratorio.</i> Eseguire <code>cap15_protezione.c</code>. Poi proteggere una pagina di guardia sotto una pila allocata con <code>mmap</code>, provocare lo sforamento con una ricorsione e intercettare il guasto. Perché il gestore ha bisogno di <code>sigaltstack</code>?</li>
+</ol>
+
+<h2 id="letture"><span class="num">15.12</span> Letture consigliate</h2>
+<ul>
+<li>Il manuale dell'architettura Armv8-M, capitoli su PMSAv8 <span class="cita">[<a href="bibliografia.html#armv8m">Arm DDI 0553</a>]</span>.</li>
+<li>L'articolo su Meltdown, per capire perché i permessi da soli non sono bastati <span class="cita">[<a href="bibliografia.html#meltdown18">Lipp 2018</a>]</span>.</li>
+<li>Il racconto di Hardy sull'incaricato confuso, tre pagine <span class="cita">[<a href="bibliografia.html#hardy88">Hardy 1988</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="prec" href="cap14.html">Capitolo precedente: Allocazione, paginazione, memoria virtuale</a><a class="succ" href="cap16.html">Capitolo successivo: Capability e modello di sicurezza</a></nav>
+</main>
+</body>
+</html>

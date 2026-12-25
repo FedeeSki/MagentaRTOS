@@ -1,0 +1,301 @@
+<div class="sommario"><p>La memoria è finita e le richieste arrivano in ordine imprevedibile. Chi la assegna, con quale spreco e in quanto tempo. Dagli allocatori alla memoria virtuale, che dà a ogni processo uno spazio tutto suo.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>distinguere allocazione statica, a pila e dinamica, e scegliere tra esse;</li>
+<li>spiegare la frammentazione e confrontare gli allocatori per spreco e tempo;</li>
+<li>tradurre un indirizzo virtuale attraverso una tabella delle pagine a più livelli;</li>
+<li>spiegare paginazione a richiesta e copia su scrittura, con i loro costi;</li>
+<li>applicare gli algoritmi di sostituzione e dire quando più memoria peggiora le cose.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:2]] e [[cap:6]].</p>
+</div>
+
+<h2 id="problema">Il problema: chi decide dove stanno i dati</h2>
+
+<p>Un programma chiede memoria per cose di cui conosce la dimensione prima di partire, per altre che vivono quanto una chiamata di funzione, per altre ancora la cui dimensione e durata si scoprono solo eseguendo. Il sistema operativo ha una quantità fissa di memoria fisica e deve soddisfare tutte le richieste senza sovrapporle, recuperare ciò che non serve più e, se ci sono processi, impedire che uno legga la memoria di un altro. Questo capitolo tratta l'assegnazione; la protezione è il tema del [[cap:15]].</p>
+
+<h2 id="tre-modi">Tre modi di assegnare memoria</h2>
+
+<table id="tab-modi">
+<caption>Allocazione statica, a pila e dinamica</caption>
+<thead><tr><th></th><th>Statica</th><th>A pila</th><th>Dinamica (<i>heap</i>)</th></tr></thead>
+<tbody>
+<tr><td>Quando si decide</td><td>alla compilazione e al collegamento</td><td>all'ingresso nella funzione</td><td>quando il programma chiede</td></tr>
+<tr><td>Durata</td><td>tutta l'esecuzione</td><td>quella della chiamata</td><td>fino al rilascio esplicito</td></tr>
+<tr><td>Costo</td><td>nessuno</td><td>una sottrazione</td><td>una ricerca</td></tr>
+<tr><td>Può fallire in esecuzione</td><td>no</td><td>sì, per <i>stack overflow</i></td><td>sì</td></tr>
+<tr><td>Frammentazione</td><td>nessuna</td><td>nessuna</td><td>possibile</td></tr>
+</tbody></table>
+
+<p>La statica è prevedibile ma rigida: la memoria riservata a una funzione inattiva non serve a nessun altro. La pila è efficiente perché le liberazioni avvengono in ordine inverso alle assegnazioni, e basta spostare un puntatore. Lo <i>heap</i> non pone vincoli sull'ordine, e proprio per questo è difficile.</p>
+
+<h2 id="dinamica">L'allocazione dinamica</h2>
+
+<p>Un allocatore riceve due tipi di richieste: dammi $n$ byte contigui, e restituisco il blocco che inizia qui. Non può spostare i blocchi già consegnati, perché il programma ne conserva gli indirizzi.</p>
+
+<div class="def" id="def-frammentazione" data-titolo="Frammentazione">
+<p>La <dfn>frammentazione interna</dfn> è la memoria consegnata ma non richiesta, per arrotondamenti e intestazioni. La <dfn>frammentazione esterna</dfn> è la memoria libera che non può soddisfare una richiesta perché divisa in pezzi troppo piccoli.</p>
+</div>
+
+<div class="teo" id="teo-frammentazione" data-titolo="La frammentazione esterna non si evita">
+<p>Sia $M$ pari la dimensione dell'arena. Qualunque sia la politica di un allocatore che non sposta i blocchi, esiste una successione di richieste, con memoria viva mai superiore a $M$, al termine della quale una richiesta di 2 unità fallisce pur essendo libera metà dell'arena.</p>
+</div>
+<p><i>Dimostrazione.</i> Si chiedano $M$ blocchi di 1 unità: la memoria viva è $M$ e l'arena è piena, qualunque posto l'allocatore abbia scelto per ciascuno. Ora, guardando gli indirizzi ricevuti, si restituiscano i blocchi che si trovano in posizione dispari. Restano libere $M/2$ unità, nessuna adiacente a un'altra, e una richiesta di 2 unità contigue non può essere soddisfatta. ∎</p>
+
+<p>La proposizione riguarda un avversario che conosce le scelte dell'allocatore. Con blocchi di dimensioni comprese tra 1 e $n$ i limiti peggiori sono noti: per <i>first fit</i> la memoria necessaria cresce come $M \log n$, per <i>best fit</i> come $M n$ [@robson77]. I programmi reali sono molto meno ostili: con le tracce di applicazioni vere le buone politiche sprecano pochi punti percentuali [@johnstone98].</p>
+
+<h3 id="politiche">Dove prendere il blocco</h3>
+
+<p>L'allocatore tiene l'elenco delle zone libere e deve sceglierne una abbastanza grande.</p>
+
+<ul>
+<li><b>First fit:</b> la prima adatta. Semplice; lascia piccoli resti all'inizio dell'elenco.</li>
+<li><b>Next fit:</b> come sopra, ripartendo dall'ultima posizione. Distribuisce i resti ovunque e di solito frammenta di più.</li>
+<li><b>Best fit:</b> la più piccola adatta. Conserva le zone grandi, ma produce resti minuscoli e deve cercare in tutto l'elenco, salvo tenerlo ordinato.</li>
+<li><b>Worst fit:</b> la più grande. Consuma proprio le zone che servirebbero per le richieste grandi.</li>
+</ul>
+
+<p>Se si prende un pezzo di una zona, il resto torna nell'elenco. Alla restituzione il blocco va fuso con i vicini liberi, altrimenti l'arena si sbriciola in modo permanente. Per trovare i vicini in tempo costante ogni blocco porta la propria dimensione in testa e in coda, i <dfn>boundary tag</dfn>.</p>
+
+<h3 id="buddy">Il sistema buddy</h3>
+
+<p>Si assegnano solo blocchi di dimensione $2^k$. Un blocco libero più grande del necessario si divide in due metà gemelle, ripetutamente. Il gemello di un blocco di dimensione $2^k$ che inizia all'offset $a$ si trova all'offset</p>
+
+$$ a \oplus 2^k $$
+
+<p>dove $\oplus$ è lo XOR bit a bit. Alla restituzione, se il gemello è libero e intero, i due si fondono, e così via verso l'alto.</p>
+
+<figure id="fig-buddy" data-fig="buddy">Un'arena di 64 KB dopo una richiesta di 5 KB. Restano liberi un blocco per ciascuna delle dimensioni da 8 a 32 KB.</figure>
+
+<div class="alg" id="alg-buddy" data-titolo="Sistema buddy">
+<pre><code>ASSEGNA(n):
+  1  k ← il minimo esponente con 2^k ≥ n
+  2  j ← il minimo j ≥ k con la lista libera[j] non vuota; se non esiste: fallisci
+  3  b ← estrai da libera[j]
+  4  finché j > k:  j ← j − 1;  inserisci b + 2^j in libera[j]
+  5  restituisci b
+LIBERA(b, k):
+  6  finché k < K e il gemello g = b XOR 2^k è in libera[k]:
+  7      togli g da libera[k];  b ← min(b, g);  k ← k + 1
+  8  inserisci b in libera[k]</code></pre>
+</div>
+
+<p>Entrambe le operazioni compiono al più $K$ passi, dove $2^K$ è la dimensione dell'arena, purché un'informazione per blocco dica subito se il gemello è libero e le liste siano doppiamente collegate. Il prezzo è la frammentazione interna: una richiesta di 33 KB ne occupa 64.</p>
+
+<h3 id="classi">Classi di dimensione, pool e arene</h3>
+
+<p>Con una lista libera per ogni classe di dimensioni la ricerca diventa quasi immediata. <b>TLSF</b> usa due livelli di classi e due bitmap, e trova un blocco adatto in un numero costante di istruzioni, con frammentazione contenuta: è pensato per i sistemi real-time [@tlsf04].</p>
+
+<p>Un <dfn>pool</dfn> contiene blocchi tutti uguali: assegnare è estrarre il primo di una lista, restituire è reinserirlo. Tempo costante, nessuna frammentazione esterna, spreco pari alla differenza tra blocco e richiesta. L'allocatore <b>slab</b> del kernel organizza pool per tipo di oggetto e riusa oggetti già inizializzati [@bonwick94].</p>
+
+<p>Un'<dfn>arena</dfn> assegna avanzando un puntatore e restituisce tutto insieme. È adatta a chi crea molti oggetti che muoiono nello stesso momento: le strutture di un compilatore, i dati di una richiesta.</p>
+
+<table id="tab-allocatori">
+<caption>Gli allocatori a confronto</caption>
+<thead><tr><th>Allocatore</th><th>Assegnare</th><th>Restituire</th><th>Spreco caratteristico</th></tr></thead>
+<tbody>
+<tr><td>First fit o best fit su lista</td><td>proporzionale al numero di zone libere</td><td>costante con i boundary tag, se l'elenco è doppiamente collegato</td><td>esterno</td></tr>
+<tr><td>Buddy</td><td>al più $K$ passi</td><td>al più $K$ passi</td><td>interno, fino a quasi metà</td></tr>
+<tr><td>TLSF</td><td>costante</td><td>costante</td><td>interno ed esterno, contenuti nei carichi tipici</td></tr>
+<tr><td>Pool</td><td>costante</td><td>costante</td><td>interno; pool separati non si prestano memoria</td></tr>
+<tr><td>Arena</td><td>costante</td><td>tutto insieme</td><td>ciò che è morto resta occupato</td></tr>
+</tbody></table>
+
+<h2 id="magenta">La memoria di MagentaRTOS</h2>
+
+<p>Il RP2350 ha 520 KB di SRAM e, sulla scheda Pico 2 W, 4 MB di flash esterna [@rp2350]. Il codice si esegue direttamente dalla flash; in SRAM stanno i dati modificabili. La tabella riporta le sezioni del firmware completo, con rete, SSH, file system e shell (la configurazione di collaudo <code>TEST=L3</code>), misurate con <code>arm-none-eabi-size</code>.</p>
+
+<table id="tab-sezioni">
+<caption>Occupazione di memoria del firmware completo</caption>
+<thead><tr><th>Sezione</th><th>Contenuto</th><th>Dove</th><th>Byte</th></tr></thead>
+<tbody>
+<tr><td><code>.text</code></td><td>codice</td><td>flash</td><td>271&#8239;812</td></tr>
+<tr><td><code>.rodata</code></td><td>costanti, compreso il firmware del Wi-Fi</td><td>flash</td><td>265&#8239;524</td></tr>
+<tr><td><code>.data</code></td><td>variabili con valore iniziale</td><td>SRAM, copia iniziale in flash</td><td>7&#8239;112</td></tr>
+<tr><td><code>.bss</code></td><td>variabili azzerate all'avvio</td><td>SRAM</td><td>229&#8239;880</td></tr>
+<tr><td><code>.magenta_user_domains</code></td><td>dati dei task non privilegiati</td><td>SRAM</td><td>28&#8239;672</td></tr>
+</tbody></table>
+
+<p>In SRAM si usa circa la metà dello spazio, ed è tutto deciso prima di partire. Il kernel non ha uno <i>heap</i>. Semafori, mutex, code e gruppi di eventi stanno in array di dimensione fissa: creare un oggetto significa trovare un posto libero, e quando i posti finiscono la creazione fallisce con un errore, subito e in modo ripetibile. TCB e pile dei task li riserva staticamente chi crea il task.</p>
+
+<p>Il firmware contiene però allocatori, dentro le librerie, ciascuno confinato in un'arena propria:</p>
+
+<table id="tab-arene">
+<caption>Le aree di memoria gestite a tempo di esecuzione</caption>
+<thead><tr><th>Area</th><th>Dimensione</th><th>Allocatore</th></tr></thead>
+<tbody>
+<tr><td>Mbed TLS (crittografia)</td><td>32&#8239;768 byte</td><td><i>first fit</i></td></tr>
+<tr><td>lwIP, <i>heap</i></td><td>16&#8239;384 byte</td><td><i>first fit</i> con fusione dei vicini</td></tr>
+<tr><td>lwIP, pacchetti e descrittori</td><td>pool a dimensione fissa; circa 36 KB i soli pacchetti</td><td>pool</td></tr>
+<tr><td>Code del kernel</td><td>12 posti da 512 byte in questa configurazione</td><td>pool</td></tr>
+</tbody></table>
+
+<p>La separazione ha uno scopo: la crittografia che esaurisce la propria arena non toglie memoria ai pacchetti, né agli oggetti del kernel.</p>
+
+<h3 id="pile">Le pile dei task</h3>
+
+<p>Ogni task ha una pila di dimensione scelta alla creazione. Sceglierla è la parte difficile dell'allocazione statica: troppo piccola porta a un guasto, troppo grande spreca memoria. Il kernel riempie la pila con un valore riconoscibile e può poi contare le parole mai scritte, cioè il massimo livello raggiunto:</p>
+
+{{codice file="Magenta/rtos/src/os_kernel.c" da="^uint32_t OS_Kernel_ComputeStackHwm" a="^}" titolo="Il massimo uso della pila, dal motivo rimasto intatto"}}
+
+<p>La misura dice quanto si è usato nelle esecuzioni fatte, non quanto si userà nel caso peggiore. Contro lo sforamento vero serve un controllo in hardware, i registri <code>PSPLIM</code> del [[cap:4]].</p>
+
+<h2 id="virtuale">La memoria virtuale</h2>
+
+<p>Con più processi, assegnare direttamente la memoria fisica porta tre problemi: ogni programma dovrebbe sapere dove verrà caricato, potrebbe leggere quello degli altri, e la frammentazione costringerebbe a spostare interi processi. La <dfn>memoria virtuale</dfn> introduce un livello di indirezione: il programma usa indirizzi <i>virtuali</i>, e l'hardware li traduce in indirizzi <i>fisici</i> a ogni accesso. L'idea nasce con il calcolatore Atlas [@kilburn62].</p>
+
+<p>La traduzione avviene per <dfn>pagine</dfn>, blocchi di dimensione fissa, tipicamente di 4 KB. Una pagina virtuale può stare in un qualsiasi <dfn>frame</dfn> fisico: la contiguità è solo apparente, e la frammentazione esterna della memoria fisica scompare. La corrispondenza è scritta nella <dfn>tabella delle pagine</dfn>, una per processo.</p>
+
+<h3 id="livelli">Tabelle a più livelli</h3>
+
+<p>Una tabella piatta per uno spazio di 48 bit avrebbe $2^{36}$ voci. Si usa allora un albero: su x86-64 con quattro livelli l'indirizzo si divide in quattro indici di 9 bit e in 12 bit di spiazzamento.</p>
+
+<figure id="fig-traduzione" data-fig="traduzione">Traduzione di un indirizzo a 48 bit con quattro livelli di tabelle.</figure>
+
+<p>Ogni tabella ha 512 voci di 8 byte e occupa una pagina. I rami non usati dello spazio di indirizzamento semplicemente non esistono. I processori recenti offrono anche cinque livelli, per 57 bit.</p>
+
+<h3 id="tlb">Il TLB</h3>
+
+<p>Con quattro livelli ogni accesso ne richiederebbe cinque. Il <dfn>TLB</dfn> (<i>Translation Lookaside Buffer</i>) è una piccola cache delle traduzioni recenti. Detti $h$ la frazione di successi, $t$ il tempo di un accesso in memoria e $L$ il numero di livelli, il tempo medio è circa</p>
+
+$$ T = h t + (1 - h)(L + 1) t $$
+
+<p>Il modello è pessimista, perché le voci delle tabelle finiscono anch'esse nelle cache. Un TLB copre poca memoria: 1000 voci di pagine da 4 KB sono 4 MB. Le <dfn>pagine grandi</dfn>, di 2 MB, moltiplicano la copertura per 512, a costo di frammentazione interna.</p>
+
+<p>Cambiando processo cambiano le traduzioni. O si svuota il TLB, o ogni voce porta un'etichetta di spazio di indirizzamento (<i>ASID</i>, su x86 <i>PCID</i>): è una delle ragioni per cui cambiare processo costa più che cambiare thread ([[cap:6]]).</p>
+
+<h2 id="richiesta">Paginazione a richiesta</h2>
+
+<p>Una pagina non deve essere presente finché non serve. La voce è marcata assente e il primo accesso provoca un <dfn>page fault</dfn>: un'eccezione che il kernel gestisce procurando il frame, correggendo la tabella e facendo ripetere l'istruzione. Il programma non se ne accorge. Il guasto è <i>minore</i> se basta un frame già in memoria, <i>maggiore</i> se occorre leggere dal disco.</p>
+
+<p>Lo stesso meccanismo realizza la <dfn>copia su scrittura</dfn>: dopo <code>fork</code> ([[cap:6]]) padre e figlio condividono i frame, in sola lettura, e solo chi scrive riceve una copia della pagina toccata. Realizza anche la mappatura dei file (<code>mmap</code>) e le librerie condivise.</p>
+
+<p>Il programma <code>docs/libro/src/misure/cap14_memoria.c</code> misura questi costi.</p>
+
+<table id="tab-fault">
+<caption>Il costo del primo accesso, Linux 7.0 su Intel Core Ultra 7 366H, otto esecuzioni</caption>
+<thead><tr><th>Operazione, per ogni 4 KB</th><th>Tempo</th></tr></thead>
+<tbody>
+<tr><td>Primo accesso, pagine di 4 KB</td><td>870–930 ns</td></tr>
+<tr><td>Primo accesso, pagine grandi</td><td>290–295 ns</td></tr>
+<tr><td>Accesso successivo</td><td>13–17 ns</td></tr>
+<tr><td>Prima scrittura del figlio dopo <code>fork</code></td><td>1080–1160 ns</td></tr>
+</tbody></table>
+
+<p>Il primo accesso costa una sessantina di volte gli altri. Con le pagine grandi c'è un guasto ogni 2 MB invece che ogni 4 KB: ognuno è lungo, circa 150 µs per azzerare la pagina, ma il totale è un terzo.</p>
+
+<p>La seconda misura segue una catena di puntatori in ordine casuale, così che il processore non possa anticipare.</p>
+
+<table id="tab-inseguimento">
+<caption>Tempo per accesso al variare dell'insieme di dati</caption>
+<thead><tr><th>Insieme di dati</th><th>Pagine di 4 KB</th><th>Pagine grandi</th></tr></thead>
+<tbody>
+<tr><td>32 KB</td><td>0,9 ns</td><td>0,9 ns</td></tr>
+<tr><td>1 MB</td><td>4,4–4,5 ns</td><td>3,7 ns</td></tr>
+<tr><td>16 MB</td><td>19,9–20,9 ns</td><td>14,4–20,6 ns</td></tr>
+<tr><td>256 MB</td><td>109 ns</td><td>101–102 ns</td></tr>
+</tbody></table>
+
+<p>I salti grandi sono dovuti alle cache: l'insieme non sta più nel primo, nel secondo, nell'ultimo livello. Le pagine grandi sono uguali o più rapide. Il vantaggio viene dal TLB, ma non soltanto: cambia anche la disposizione fisica dei dati, che influisce sulle cache. A 16 MB il risultato varia molto da un'esecuzione all'altra. La conclusione va misurata più volte, e non ogni differenza ha una sola causa.</p>
+
+<h2 id="sostituzione">Sostituire le pagine</h2>
+
+<p>Quando i frame finiscono, per caricare una pagina occorre toglierne un'altra; se è stata modificata va prima scritta su disco. Quale scegliere?</p>
+
+<ul>
+<li><b>FIFO:</b> la presente da più tempo. Ignora l'uso.</li>
+<li><b>OPT:</b> quella che servirà più tardi. È ottima [@belady66] ma richiede il futuro: serve come termine di confronto.</li>
+<li><b>LRU:</b> quella non usata da più tempo. Stima il futuro dal passato, ma aggiornare l'ordine a ogni accesso è troppo costoso in software.</li>
+<li><b>Clock:</b> approssima LRU con il bit di riferimento che l'hardware pone a 1 a ogni accesso.</li>
+</ul>
+
+<div class="alg" id="alg-clock" data-titolo="Clock, o della seconda possibilità">
+<pre><code>SCEGLI-VITTIMA():
+  1  ripeti:
+  2      se rif[lancetta] = 0:
+  3          v ← lancetta;  lancetta ← (lancetta + 1) mod n;  restituisci v
+  4      rif[lancetta] ← 0;  lancetta ← (lancetta + 1) mod n</code></pre>
+</div>
+
+<p>Il ciclo termina al più dopo un giro e un passo: il primo giro azzera tutti i bit.</p>
+
+<figure id="sim-pagine" data-sim="sim14">Quattro algoritmi sulla stessa successione di richieste. Con FIFO provare tre e quattro frame sulla prima successione.</figure>
+
+<p>Con FIFO e la successione 1 2 3 4 1 2 5 1 2 3 4 5 si hanno 9 guasti con tre frame e 10 con quattro: più memoria, più guasti. È l'<dfn>anomalia di Belady</dfn> [@belady69].</p>
+
+<div class="teo" id="teo-lru" data-titolo="LRU non ha l'anomalia">
+<p>Per ogni successione di richieste, LRU con $m+1$ frame non provoca più guasti che con $m$.</p>
+</div>
+<p><i>Dimostrazione.</i> In ogni istante la memoria gestita con LRU e $m$ frame contiene le $m$ pagine distinte usate più di recente, o tutte quelle viste se sono meno di $m$. Questo insieme è contenuto nelle $m+1$ usate più di recente. Ogni richiesta che trova la pagina con $m$ frame la trova quindi anche con $m+1$. ∎</p>
+
+<p>Gli algoritmi con questa proprietà di inclusione si dicono <i>a pila</i>. LRU e OPT lo sono, FIFO no.</p>
+
+<h3 id="working-set">L'insieme di lavoro</h3>
+
+<p>In ogni fase un programma usa un sottoinsieme delle proprie pagine, il suo <dfn>working set</dfn> [@denning68]. Se la memoria contiene gli insiemi di lavoro dei processi attivi, i guasti sono rari. Se non li contiene, ogni pagina caricata ne espelle una che servirà subito: il sistema passa il tempo a trasferire pagine e quasi non calcola. È il <dfn>thrashing</dfn>. Non si cura sostituendo meglio, ma riducendo il numero di processi attivi.</p>
+
+<h2 id="unix">Unix e Linux</h2>
+
+<p>Linux assegna la memoria fisica con un sistema buddy a livello di pagine e, sopra di esso, con l'allocatore di oggetti SLUB; lo stato si legge in <code>/proc/buddyinfo</code> e <code>/proc/slabinfo</code>. In spazio utente <code>malloc</code> gestisce uno <i>heap</i> ottenuto dal kernel con <code>brk</code> e <code>mmap</code>.</p>
+
+<p>Il kernel promette più memoria di quanta ne possieda (<dfn>overcommit</dfn>): <code>mmap</code> riesce e il frame arriva al primo accesso. Se poi la memoria manca davvero, non c'è una chiamata a cui restituire un errore: il kernel recupera pagine, usa lo <i>swap</i> e, in ultima istanza, l'<i>OOM killer</i> termina un processo. Per scegliere che cosa recuperare le versioni recenti possono usare una variante di LRU con più generazioni.</p>
+
+<h2 id="tempo-reale">Memoria virtuale e tempo reale</h2>
+
+<p>Un page fault dura da un microsecondo a diversi millisecondi, e capita in punti che il codice sorgente non mostra. Un programma real-time su Linux blocca in memoria le proprie pagine con <code>mlockall</code>, tocca in anticipo pila e dati, e non alloca durante il lavoro critico.</p>
+
+<p>I microcontrollori come il Cortex-M33 non hanno traduzione degli indirizzi: l'indirizzo che il programma usa è quello fisico. Niente paginazione, niente guasti da caricare, tempi ripetibili; ma anche niente <code>fork</code>, niente spazi separati e frammentazione visibile. Rimane la possibilità di proteggere regioni di memoria: è il compito della MPU, nel [[cap:15]].</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nella gestione della memoria</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Usare un blocco dopo averlo restituito</td><td>corruzione di dati altrui</td><td>azzerare il puntatore; strumenti come AddressSanitizer</td></tr>
+<tr><td>Non restituire mai</td><td>la memoria si esaurisce dopo ore o giorni</td><td>un proprietario chiaro per ogni blocco</td></tr>
+<tr><td>Restituire due volte</td><td>l'allocatore consegna lo stesso blocco a due</td><td>un solo proprietario; controlli nell'allocatore</td></tr>
+<tr><td>Allocare nel percorso critico di un sistema real-time</td><td>tempi variabili, fallimenti tardivi</td><td>pool preparati all'avvio</td></tr>
+<tr><td>Vettori grandi sulla pila</td><td><i>stack overflow</i></td><td>memoria statica o dallo <i>heap</i></td></tr>
+<tr><td>Fidarsi del successo di <code>malloc</code> come garanzia di memoria</td><td>processo terminato al primo uso</td><td>toccare le pagine o limitare l'overcommit</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Statica e pila non frammentano; lo <i>heap</i> paga la libertà con ricerche e spreco.</li>
+<li>Senza spostare i blocchi la frammentazione esterna non si elimina; si può scegliere dove pagarla.</li>
+<li>Buddy, TLSF, pool e arene scambiano memoria sprecata con tempo prevedibile.</li>
+<li>La memoria virtuale traduce ogni accesso; il TLB rende il costo sopportabile.</li>
+<li>Il primo accesso a una pagina costa decine di volte gli altri.</li>
+<li>FIFO può peggiorare con più memoria, LRU no; quando manca il working set nessun algoritmo basta.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Un allocatore arrotonda ogni richiesta a multipli di 32 byte e aggiunge 8 byte di intestazione prima di arrotondare. Quanto spreco interno producono richieste di 24, 25 e 100 byte?</li>
+<li>Un'arena buddy di 64 KB riceve una richiesta di 5 KB e una di 3 KB, poi le restituisce nello stesso ordine. Indicare gli offset assegnati, lo spreco interno e le fusioni.</li>
+<li>Indirizzi di 32 bit, pagine di 4 KB, due livelli di 10 bit ciascuno. Scomporre l'indirizzo <code>0x00403004</code>. Con voci di 4 byte, quanto occupano le tabelle di un processo che usa 8 MB contigui a partire da un multiplo di 4 MB? E una tabella piatta?</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Con $t = 100$ ns e quattro livelli, calcolare il tempo medio di accesso per $h = 0{,}99$ e $h = 0{,}9$ secondo il modello del capitolo.</li>
+<li>Calcolare i guasti di LRU con tre e quattro frame sulla successione 1 2 3 4 1 2 5 1 2 3 4 5 e verificare l'[[teo-lru]].</li>
+<li>Con zone libere di 300 e 200 byte, in quest'ordine, trovare una successione di richieste che riesce con <i>best fit</i> e fallisce con <i>first fit</i>, e una per cui accade il contrario.</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Scrivere un pool di $N$ blocchi uguali con assegnazione e restituzione in tempo costante, senza memoria aggiuntiva per la lista libera. Aggiungere un controllo che riconosca una doppia restituzione, e dirne il costo.</li>
+<li>Dimostrare che con $n$ frame e una successione ciclica di $n+1$ pagine LRU provoca un guasto a ogni richiesta. Che cosa farebbe OPT?</li>
+<li><i>Laboratorio.</i> In <code>cap14_memoria.c</code>, subito dopo la chiamata a <code>madvise</code>, popolare la regione con <code>madvise(p, n, MADV_POPULATE_WRITE)</code>. Prevedere come cambiano le righe sul primo accesso, poi verificare. Dove è finito il costo?</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>I capitoli sulla virtualizzazione della memoria di Operating Systems: Three Easy Pieces [@ostep].</li>
+<li>L'indagine che ridimensiona la frammentazione nei programmi veri [@johnstone98].</li>
+<li>L'articolo su TLSF, per vedere come si ottiene tempo costante [@tlsf04].</li>
+<li>L'articolo di Denning sull'insieme di lavoro [@denning68].</li>
+</ul>

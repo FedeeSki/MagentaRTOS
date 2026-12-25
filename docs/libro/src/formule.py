@@ -5,7 +5,7 @@ from html import escape
 SIMB = {"le": "≤", "ge": "≥", "ne": "≠", "cdot": "·", "times": "×", "in": "∈", "notin": "∉", "to": "→", "infty": "∞",
         "approx": "≈", "forall": "∀", "exists": "∃", "land": "∧", "lor": "∨", "neg": "¬", "subseteq": "⊆", "cup": "∪",
         "cap": "∩", "setminus": "∖", "ldots": "…", "pm": "±", "equiv": "≡", "Rightarrow": "⇒", "iff": "⇔", "emptyset": "∅",
-        "lceil": "⌈", "rceil": "⌉", "lfloor": "⌊", "rfloor": "⌋", "{": "{", "}": "}", "%": "%", "mid": "|", "ll": "≪", "gg": "≫"}
+        "oplus": "⊕", "lceil": "⌈", "rceil": "⌉", "lfloor": "⌊", "rfloor": "⌋", "{": "{", "}": "}", "%": "%", "mid": "|", "ll": "≪", "gg": "≫"}
 GRECHE = dict(zip("alpha beta gamma delta epsilon eta theta lambda mu pi rho sigma tau phi omega Delta Sigma Omega Phi Pi Theta varphi".split(),
                   "αβγδεηθλμπρστφωΔΣΩΦΠΘφ"))
 GRANDI = {"sum": "∑", "prod": "∏", "max": "max", "min": "min", "lim": "lim"}

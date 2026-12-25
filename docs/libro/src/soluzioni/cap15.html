@@ -1,0 +1,17 @@
+<p><b>1.</b> La prima è valida solo in PMSAv8: 96 non è una potenza di due. La seconda è valida in entrambe. La terza solo in PMSAv8: <code>0x20000100</code> è multiplo di 256 ma non di 512.</p>
+
+<p><b>2.</b> L'ultimo byte permesso è <code>0x2004007F</code>. La parola a <code>0x2004007C</code> occupa fino a <code>0x2004007F</code> ed è permessa. Quella a <code>0x20040080</code> è fuori: <code>MemManage</code>, salvo che un'altra regione del task la copra.</p>
+
+<p><b>3.</b> Il task non privilegiato non ha regioni che coprano l'indirizzo 0: ottiene un <code>MemManage</code> e il guasto è contenuto. Il task privilegiato usa la mappa di fondo, legge la ROM di avvio e prosegue con un valore senza senso: l'errore emerge più tardi.</p>
+
+<p><b>4.</b> La tabella immutabile non ha bisogno di una regione: dichiarata <code>const</code> sta in flash, già leggibile con la regione 0 (purché non sia un segreto). Restano quattro cose per quattro regioni: dati privati, buffer condiviso, UART0, SPI0. Le due periferiche non sono contigue, quindi non si possono unire.</p>
+
+<p><b>5.</b> <code>ptr + len</code> va in overflow e vale <code>ptr − 1</code>, che è minore della cima: il controllo ingenuo accetta. Il kernel calcola <code>cima − ptr = 4</code> e rifiuta perché <code>len</code> è maggiore.</p>
+
+<p><b>6.</b> Il buffer condiviso <i>S</i> è nella regione 3 del task uscente e nella regione 2 di quello entrante. Programmando in ordine crescente senza spegnere, appena si scrive la regione 2 il buffer è coperto due volte, finché la 3 non viene riscritta. Un accesso a <i>S</i> in quell'intervallo, per esempio di un'interruzione, provoca un guasto.</p>
+
+<p><b>7.</b> Tra il controllo e la copia un altro task che condivide la regione sostituisce il terminatore con un carattere: la copia prosegue oltre i 16 byte del buffer del kernel. Si corregge leggendo ogni byte una sola volta, copiandolo e controllandolo nello stesso ciclo, con il limite di lunghezza applicato alla copia.</p>
+
+<p><b>8.</b> Il driver non deve scrivere direttamente i registri del DMA. Chiede il trasferimento al kernel, che controlla che sorgente e destinazione stiano in memoria accessibile al driver, con i permessi giusti, e programma il canale. Durante il trasferimento quella memoria non può essere riassegnata, e alla morte del task il kernel deve fermare il canale prima di riusarla. Vanno vietati anche i concatenamenti di descrittori preparati dall'utente. Un'alternativa è un filtro hardware sugli accessi del DMA, dove esiste.</p>
+
+<p><b>9.</b> Quando la pila è esaurita il kernel, per eseguire il gestore, deve scrivere il contesto proprio sulla pila: se è piena il secondo guasto termina il processo. Con <code>sigaltstack</code> e il flag <code>SA_ONSTACK</code> il gestore usa una pila separata. È lo stesso motivo per cui MagentaRTOS passa a una pila di emergenza per i guasti non contenibili ([[cap:17]]).</p>

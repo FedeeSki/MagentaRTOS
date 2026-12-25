@@ -1,0 +1,27 @@
+<p><b>1.</b> Il primo è contenibile: <code>MemManage</code> preciso di un task non privilegiato. Il secondo no: il task di rete è privilegiato. Il terzo no: non si può attribuire con certezza. Il quarto no: il guasto non proviene dal modo Thread con la pila di processo.</p>
+
+<p><b>2.</b> Secondo 0: conteggio 1, riparte dopo 50 ms. Secondo 2: conteggio 2, 100 ms. Secondo 15: dall'ultimo sono passati 13 s, il conteggio torna 1, 50 ms. Secondo 16: 2, 100 ms. Secondo 17: 3, 150 ms. Secondo 18: 4, oltre il limite: quarantena.</p>
+
+<p><b>3.</b> Se la scrittura si interrompe, il numero manca e il record non viene considerato. Scritto per primo, un record incompleto sembrerebbe valido. La barriera impedisce che le scritture diventino visibili in ordine diverso; la somma di controllo copre i casi di memoria alterata durante il riavvio.</p>
+
+<p><b>4.</b></p>
+<pre><code>os_status_t r = OS_MutexLock(m, OS_WAIT_FOREVER);
+if (r == OS_ERR_OWNER_DEAD &amp;&amp; (buf-&gt;seq &amp; 1u)) {
+    ripristina(buf);        /* valori iniziali o ultima copia buona */
+    buf-&gt;seq++;             /* di nuovo pari */
+} else if (r != OS_OK &amp;&amp; r != OS_ERR_OWNER_DEAD) {
+    return r;               /* non si possiede il mutex */
+}
+/* ... uso dei dati ... */
+OS_MutexUnlock(m);</code></pre>
+<p>Chi scrive rende il numero dispari prima di modificare e pari dopo.</p>
+
+<p><b>5.</b> Si conservano gli istanti degli ultimi 3 guasti in un anello. A un nuovo guasto, se ce ne sono già 3 e il più vecchio è di meno di 60 secondi prima, si va in quarantena; altrimenti il nuovo istante sostituisce il più vecchio. Servono 3 istanti da 8 byte, 24 byte, più un indice, contro gli attuali pochi byte.</p>
+
+<p><b>6.</b> Un task in quarantena non eseguirà più: i suoi mutex non verrebbero mai rilasciati, chi aspetta sui suoi oggetti resterebbe bloccato e i posti nei pool sarebbero persi. Tra l'altro l'ereditarietà di priorità continuerebbe a puntare a un proprietario fermo.</p>
+
+<p><b>7.</b> Ogni task registrato aggiorna un proprio istante di vita. Un task di sorveglianza controlla a intervalli che nessuno sia scaduto, e solo allora azzera il watchdog hardware. Se si blocca, o se un task più urgente lo affama, il watchdog non viene azzerato e la macchina si riavvia: il guasto del sorvegliante porta nella direzione sicura. Il sorvegliante può avere priorità alta: un task che occupa la CPU impedisce agli altri di dare segni di vita, e questo viene rilevato. Contano i segni di vita, non il solo fatto che il sorvegliante giri.</p>
+
+<p><b>8.</b> Il contenimento toglie il task da ogni lista e rilascia le risorse in sezione critica, poi lo lascia in uno stato «da pulire», non eseguibile. L'azzeramento avviene fuori dalla sezione critica, in un task di servizio, che solo alla fine lo rimette in attesa del riavvio. Nel frattempo nessuno deve poter leggere quei dati tramite quel task: essendo privati, nessun altro task li vede. Servono uno stato in più e la gestione di un guasto durante la pulizia.</p>
+
+<p><b>9.</b> Mutex creato dal secondo task: chi è in attesa riceve <code>OS_ERR_OWNER_DEAD</code> (−14) come risultato del risveglio; senza attesa il mutex resta libero con il segno e il primo blocco successivo restituisce lo stesso codice. In entrambi i casi chi lo riceve possiede il mutex. Mutex creato dal task fragile: senza attesa viene distrutto insieme agli altri suoi oggetti, e il blocco successivo restituisce <code>OS_ERR_INVALID_HANDLE</code> (−9); con un task in attesa, questo riceve −14, ma il mutex è orfano e sparisce quando viene rilasciato. La differenza dipende dall'ordine: prima si rilasciano i mutex, poi si recuperano gli oggetti creati.</p>

@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>16. Capability e modello di sicurezza</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li><a href="cap10.html"><span class="num">10</span>Corse critiche e sezioni critiche</a></li><li><a href="cap11.html"><span class="num">11</span>Semafori, mutex, monitor, eventi</a></li><li><a href="cap12.html"><span class="num">12</span>Inversione di priorità e deadlock</a></li><li><a href="cap13.html"><span class="num">13</span>Comunicazione tra processi</a></li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li><a href="cap14.html"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</a></li><li><a href="cap15.html"><span class="num">15</span>MMU e MPU</a></li><li><a href="cap16.html" aria-current=page><span class="num">16</span>Capability e modello di sicurezza</a><ol class=sez><li><a href="#problema">16.1 Il problema: non tutti possono tutto</a></li><li><a href="#principi">16.2 Principi</a></li><li><a href="#matrice">16.3 La matrice degli accessi</a></li><li><a href="#unix">16.4 Unix e Linux</a></li><li><a href="#magenta">16.5 I permessi di MagentaRTOS</a></li><li><a href="#minaccia">16.6 Il modello di minaccia</a></li><li><a href="#errori">16.7 Errori tipici</a></li><li><a href="#riepilogo">16.8 Riepilogo</a></li><li><a href="#esercizi">16.9 Esercizi</a></li><li><a href="#letture">16.10 Letture consigliate</a></li></ol></li><li><a href="cap17.html"><span class="num">17</span>Guasti: contenimento e recupero</a></li></ol><h2>Parte V. I/O e persistenza</h2><ol><li class="futuro"><span class="num">18</span>Driver, DMA e buffering</li><li class="futuro"><span class="num">19</span>File system</li><li class="futuro"><span class="num">20</span>Rete: dal driver ai socket</li><li class="futuro"><span class="num">21</span>Accesso remoto sicuro</li></ol><h2>Parte VI. Spazio utente</h2><ol><li class="futuro"><span class="num">22</span>Shell, terminali e programmi</li><li class="futuro"><span class="num">23</span>Compilatori e macchine virtuali</li></ol><h2>Parte VII. Ingegneria</h2><ol><li class="futuro"><span class="num">24</span>Verifica e misura</li><li class="futuro"><span class="num">25</span>AI all'edge su un RTOS</li></ol><h2>Appendici</h2><ol><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte IV. Memoria e protezione</p><h1><span>16</span> Capability e modello di sicurezza</h1><p>L'hardware separa la memoria. Resta da decidere chi può chiedere che cosa al kernel: riavviare, leggere un file, usare un semaforo di altri. Matrici di accesso, liste, capability e il principio del minimo privilegio.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi56" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph56" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk56" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><rect class="kr" x="130" y="50" width="56" height="46" rx="0"/><rect class="vu" x="130" y="115" width="56" height="46" rx="0"/><rect class="vu" x="130" y="180" width="56" height="46" rx="0"/><rect class="vu" x="210" y="50" width="56" height="46" rx="0"/><rect class="vu" x="210" y="115" width="56" height="46" rx="0"/><rect class="kr" x="210" y="180" width="56" height="46" rx="0"/><rect class="vu" x="290" y="50" width="56" height="46" rx="0"/><rect class="kr" x="290" y="115" width="56" height="46" rx="0"/><rect class="vu" x="290" y="180" width="56" height="46" rx="0"/><rect class="kr" x="370" y="50" width="56" height="46" rx="0"/><rect class="vu" x="370" y="115" width="56" height="46" rx="0"/><rect class="vu" x="370" y="180" width="56" height="46" rx="0"/><line class="ap1" x1="20" y1="73" x2="100" y2="73"/><line class="ap2" x1="20" y1="138" x2="100" y2="138"/><line class="ap3" x1="20" y1="203" x2="100" y2="203"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>applicare i principi di progetto della protezione a un'interfaccia di sistema;</li>
+<li>confrontare liste di controllo degli accessi e capability, anche sul problema della revoca;</li>
+<li>distinguere una capability da un identificatore che si può indovinare;</li>
+<li>descrivere i permessi di Unix e di MagentaRTOS, con i loro limiti;</li>
+<li>formulare un modello di minaccia e dire che cosa resta fuori.</li>
+</ul>
+<p><b>Prerequisiti:</b> <a href="cap04.html">capitolo 4</a>, <a href="cap13.html">capitolo 13</a> e <a href="cap15.html">capitolo 15</a>.</p>
+</div>
+
+<h2 id="problema"><span class="num">16.1</span> Il problema: non tutti possono tutto</h2>
+
+<p>La protezione della memoria impedisce a un task di toccare i dati altrui direttamente. Ma ogni task può eseguire system call, e il kernel può fare tutto. Se esaudisse qualunque richiesta, l'isolamento sarebbe inutile: basterebbe chiedere. Serve una regola che stabilisca, per ogni richiesta, se chi la fa ne ha diritto.</p>
+
+<p>Conviene separare il <b>meccanismo</b>, i controlli che il kernel sa eseguire, dalla <b>politica</b>, la scelta di quali permessi dare a chi.</p>
+
+<h2 id="principi"><span class="num">16.2</span> Principi</h2>
+
+<p>Saltzer e Schroeder enunciarono nel 1975 principi che restano il riferimento <span class="cita">[<a href="bibliografia.html#saltzer75">Saltzer 1975</a>]</span>.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-principi"><caption><b>Tabella 16.1</b> Principi di progetto della protezione</caption>
+<thead><tr><th>Principio</th><th>Significato</th></tr></thead>
+<tbody>
+<tr><td>Minimo privilegio</td><td>ognuno riceve solo i permessi che gli servono</td></tr>
+<tr><td>Rifiuto per difetto</td><td>ciò che non è concesso è vietato</td></tr>
+<tr><td>Mediazione completa</td><td>si controlla ogni accesso, non solo il primo</td></tr>
+<tr><td>Semplicità</td><td>un meccanismo piccolo si può verificare</td></tr>
+<tr><td>Separazione dei privilegi</td><td>per le azioni gravi servono due condizioni indipendenti</td></tr>
+<tr><td>Meno meccanismo in comune</td><td>ciò che è condiviso tra utenti è una via di interferenza</td></tr>
+<tr><td>Progetto aperto</td><td>la sicurezza non dipende dal segreto sul funzionamento</td></tr>
+<tr><td>Accettabilità</td><td>una protezione scomoda viene aggirata</td></tr>
+</tbody></table></div>
+
+<div class="riq def" id="def-monitor"><p class="testa"><b>Definizione 16.1</b> Reference monitor e base fidata</p>
+<p>Il <dfn>reference monitor</dfn> è il punto attraverso cui passa ogni accesso: deve essere sempre invocato, non modificabile da chi è controllato e abbastanza piccolo da poter essere verificato <span class="cita">[<a href="bibliografia.html#anderson72">Anderson 1972</a>]</span>. La <dfn>base di calcolo fidata</dfn> (<i>TCB</i>) è tutto ciò che deve funzionare correttamente perché le garanzie valgano.</p>
+</div>
+
+<p>Qui «TCB» non ha nulla a che fare con il <i>Task Control Block</i> del <a href="cap06.html">capitolo 6</a>.</p>
+
+<h2 id="matrice"><span class="num">16.3</span> La matrice degli accessi</h2>
+
+<p>Lo stato della protezione si può descrivere con una matrice: una riga per ogni soggetto, una colonna per ogni oggetto, nella casella le operazioni permesse <span class="cita">[<a href="bibliografia.html#lampson71">Lampson 1971</a>]</span>.</p>
+
+<figure id="fig-matrice"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 270" role="img" aria-label="La stessa matrice letta per colonne dà le liste di controllo degli accessi, letta per righe le liste di capability."><defs><marker id="pi55" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph55" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk55" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><text class="tb" x="245.0" y="38" text-anchor="middle">semaforo S</text><text class="tb" x="415.0" y="38" text-anchor="middle">coda Q</text><text class="tb" x="585.0" y="38" text-anchor="middle">piedino 14</text><text class="tb" x="755.0" y="38" text-anchor="middle">riavvio</text><text class="tb" x="146" y="78" text-anchor="end">task A</text><rect class="us" x="160" y="50" width="170" height="44" rx="0"/><text class="tb" x="245.0" y="76.5" text-anchor="middle">segnala</text><rect class="us" x="330" y="50" width="170" height="44" rx="0"/><text class="tb" x="415.0" y="76.5" text-anchor="middle">invia</text><rect class="vu" x="500" y="50" width="170" height="44" rx="0"/><rect class="vu" x="670" y="50" width="170" height="44" rx="0"/><text class="tb" x="146" y="122" text-anchor="end">task B</text><rect class="us" x="160" y="94" width="170" height="44" rx="0"/><text class="tb" x="245.0" y="120.5" text-anchor="middle">attende</text><rect class="us" x="330" y="94" width="170" height="44" rx="0"/><text class="tb" x="415.0" y="120.5" text-anchor="middle">riceve</text><rect class="us" x="500" y="94" width="170" height="44" rx="0"/><text class="tb" x="585.0" y="120.5" text-anchor="middle">scrive</text><rect class="vu" x="670" y="94" width="170" height="44" rx="0"/><text class="tb" x="146" y="166" text-anchor="end">amministratore</text><rect class="vu" x="160" y="138" width="170" height="44" rx="0"/><rect class="us" x="330" y="138" width="170" height="44" rx="0"/><text class="tb" x="415.0" y="164.5" text-anchor="middle">distrugge</text><rect class="vu" x="500" y="138" width="170" height="44" rx="0"/><rect class="us" x="670" y="138" width="170" height="44" rx="0"/><text class="tb" x="755.0" y="164.5" text-anchor="middle">esegue</text><rect class="lk" x="326" y="46" width="178" height="140" rx="0"/><rect class="lh" x="156" y="90" width="688" height="52" rx="0"/><text class="tp" x="415.0" y="212" text-anchor="middle">colonna: ACL di Q</text><text class="tp" x="840" y="238" text-anchor="end">riga: capability di B</text></svg></div><figcaption><b>Figura 16.1</b> La stessa matrice letta per colonne dà le liste di controllo degli accessi, letta per righe le liste di capability.</figcaption></figure>
+
+<p>La matrice è quasi tutta vuota e non si memorizza per intero. Si può tenere, con ogni <b>oggetto</b>, l'elenco di chi può usarlo (<i>ACL</i>), oppure, con ogni <b>soggetto</b>, l'elenco di ciò che può usare.</p>
+
+<div class="riq def" id="def-capability"><p class="testa"><b>Definizione 16.2</b> Capability</p>
+<p>Una <dfn>capability</dfn> è un riferimento non falsificabile che indica un oggetto e insieme i diritti su di esso. Chi la possiede può esercitarli; chi non la possiede non può nemmeno nominare l'oggetto <span class="cita">[<a href="bibliografia.html#dennis66">Dennis 1966</a>]</span>.</p>
+</div>
+
+<div class="scorri" tabindex="0"><table id="tab-acl"><caption><b>Tabella 16.2</b> ACL e capability</caption>
+<thead><tr><th>Domanda</th><th>ACL</th><th>Capability</th></tr></thead>
+<tbody>
+<tr><td>Chi può usare questo oggetto?</td><td>immediata</td><td>occorre cercare in tutti i soggetti</td></tr>
+<tr><td>Che cosa può fare questo soggetto?</td><td>occorre cercare in tutti gli oggetti</td><td>immediata</td></tr>
+<tr><td>Delegare un diritto</td><td>modificare la lista dell'oggetto</td><td>passare la capability</td></tr>
+<tr><td>Revocare</td><td>togliere la voce</td><td>serve un livello di indirezione o tenere traccia delle copie</td></tr>
+</tbody></table></div>
+
+<p>La differenza si vede nel <i>confused deputy</i> (<a href="cap15.html">capitolo 15</a>). Un servizio con molti diritti riceve dal cliente il <b>nome</b> di un file su cui scrivere, e lo scrive con i <b>propri</b> diritti: il cliente può così colpire file che non potrebbe toccare. Se invece il cliente passa una capability, indica l'oggetto e fornisce l'autorità in un unico gesto, e il servizio non può eccedere <span class="cita">[<a href="bibliografia.html#hardy88">Hardy 1988</a>]</span>.</p>
+
+<h2 id="unix"><span class="num">16.4</span> Unix e Linux</h2>
+
+<p>In Unix ogni processo ha un utente e dei gruppi, ogni file un proprietario e nove bit: lettura, scrittura, esecuzione per proprietario, gruppo e altri. È una ACL molto compressa. L'utente <code>root</code> salta i controlli, e il bit <code>setuid</code> fa eseguire un programma con l'identità del proprietario del file: uno strumento potente e una fonte storica di vulnerabilità.</p>
+
+<p>Accanto a questo modello Linux offre:</p>
+
+<ul>
+<li>le <b>capability di Linux</b>, che dividono i poteri di <code>root</code> in diritti separati, come <code>CAP_NET_ADMIN</code> o <code>CAP_SYS_BOOT</code>. Nonostante il nome sono privilegi del processo, non riferimenti a oggetti;</li>
+<li><b>seccomp</b>, che limita le system call che un processo può usare;</li>
+<li>gli <b>spazi dei nomi</b>, che cambiano ciò che un processo può vedere, base dei contenitori;</li>
+<li>i moduli di controllo obbligatorio, come SELinux e AppArmor, in cui la politica è decisa dal sistema e non dal proprietario del file.</li>
+</ul>
+
+<p>Il <b>descrittore di file</b> invece si comporta come una capability: è un indice in una tabella del kernel privata del processo, quindi non si falsifica; porta con sé i diritti stabiliti all'apertura, e si può passare a un altro processo.</p>
+
+<p>Nei microkernel come seL4 ogni oggetto del kernel è raggiungibile solo tramite capability, che si possono derivare con diritti ridotti e revocare; su questo modello sono state dimostrate proprietà di isolamento <span class="cita">[<a href="bibliografia.html#sel4">Klein 2014</a>]</span>.</p>
+
+<h2 id="magenta"><span class="num">16.5</span> I permessi di MagentaRTOS</h2>
+
+<p>Ogni task porta nel proprio TCB una maschera di bit, chiamata <i>capability</i>. Come in Linux si tratta di privilegi del task, non di riferimenti a singoli oggetti.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-cap"><caption><b>Tabella 16.3</b> Le capability di MagentaRTOS</caption>
+<thead><tr><th>Bit</th><th>Permette</th></tr></thead>
+<tbody>
+<tr><td><code>IPC_CREATE</code></td><td>creare semafori, mutex, code, gruppi di eventi</td></tr>
+<tr><td><code>IPC_LOOKUP</code></td><td>cercare un oggetto per nome</td></tr>
+<tr><td><code>IPC_ADMIN</code></td><td>distruggere oggetti di altri task</td></tr>
+<tr><td><code>GPIO</code></td><td>comandare i piedini ammessi da una maschera del task</td></tr>
+<tr><td><code>NET_INFO</code></td><td>leggere lo stato della rete</td></tr>
+<tr><td><code>REBOOT</code></td><td>riavviare la scheda</td></tr>
+<tr><td><code>FAULT_VIEW</code></td><td>leggere il registro dei guasti</td></tr>
+<tr><td><code>FS_READ</code>, <code>FS_WRITE</code>, <code>FS_ADMIN</code></td><td>leggere, scrivere, amministrare il file system</td></tr>
+<tr><td><code>APP_EXEC</code></td><td>avviare e fermare programmi utente</td></tr>
+</tbody></table></div>
+
+<p>Un task non privilegiato nasce con <code>IPC_CREATE</code>, <code>IPC_LOOKUP</code> e <code>GPIO</code>, limitato a due piedini. Esiste un profilo intermedio, il task <b>amministratore</b>: resta non privilegiato, ma riceve anche <code>REBOOT</code>, <code>NET_INFO</code>, <code>FAULT_VIEW</code>, <code>IPC_ADMIN</code> e, con il file system, i diritti sui file e sui programmi. Sono amministratori le due shell, compresa quella che si usa via SSH. I privilegiati hanno tutto. Si possono cambiare solo prima dell'avvio dello scheduler: nessun task, a sistema avviato, può aumentare i propri permessi o quelli altrui. Il task che esegue i programmi scritti dall'utente può avere al più i permessi di base e la lettura e scrittura di file.</p>
+
+<p>Non tutte le richieste ne chiedono una. Leggere e scrivere sulla console, ottenere l'elenco dei task e lo stato della memoria è consentito a chiunque: anche un task senza alcun permesso può consumare i caratteri destinati alla shell sullo stesso canale.</p>
+
+<p>Dove il controllo c'è, è fatto nel punto di ingresso, con i permessi del chiamante. Per i piedini le condizioni sono due, il bit e la maschera:</p>
+
+<figure class="codice"><figcaption>Comandare un piedino: capability e maschera <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1092-L1110">os_syscall.c, righe 1092–1110</a></figcaption><pre tabindex="0"><code>        <b>case</b> SYSCALL_GPIO_SET: {
+            <b>uint32_t</b> pin = frame[<span class="n">0</span>];
+            <b>uint32_t</b> val = frame[<span class="n">1</span>];
+            <i>/* Per-task capability + GPIO pin bitmask (never allows CYW43 23/24/25/29 by default) */</i>
+            <b>if</b> (currentTCB == <b>NULL</b> ||
+                (currentTCB-&gt;caps &amp; OS_CAP_GPIO) == <span class="n">0U</span> ||
+                pin &gt;= <span class="n">32U</span> ||
+                ((currentTCB-&gt;allowed_gpio_mask &amp; (<span class="n">1UL</span> &lt;&lt; pin)) == <span class="n">0U</span>)) {
+                frame[<span class="n">0</span>] = (<b>uint32_t</b>)OS_ERR_PERM;
+                <b>break</b>;
+            }
+#ifndef MAGENTA_HOST_TEST
+            gpio_put(pin, val != <span class="n">0U</span>);
+#<b>else</b>
+            (<b>void</b>)val;
+#endif
+            frame[<span class="n">0</span>] = (<b>uint32_t</b>)OS_OK;
+            <b>break</b>;
+        }</code></pre></figure>
+
+<h3 id="quote"><span class="num">16.5.1</span> Limitare il consumo</h3>
+
+<p>Un permesso di creare senza limite è un permesso di esaurire. Poiché gli oggetti stanno in pool fissi (<a href="cap14.html">capitolo 14</a>), un task che ne crea all'infinito toglierebbe posto a tutti. Ci sono due limiti: una quota per task, in partenza 4, e una riserva di 4 posti di ogni pool che i task non privilegiati non possono occupare.</p>
+
+<figure class="codice"><figcaption>Quattro condizioni per creare un oggetto <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L197-L215">os_sync.c, righe 197–215</a></figcaption><pre tabindex="0"><code><b>os_status_t</b> OS_Ipc_CheckCreateQuotaLocked(<b>const</b> <b>os_tcb_t</b> *caller, <b>uint32_t</b> free_slots, <b>uint32_t</b> reserve) {
+    <b>if</b> (free_slots == <span class="n">0U</span>) {
+        <b>return</b> OS_ERR_NO_MEM;
+    }
+    <b>if</b> (caller == <b>NULL</b> || (caller-&gt;flags &amp; OS_TASK_FLAG_PRIVILEGED) != <span class="n">0U</span>) {
+        <b>return</b> OS_OK;
+    }
+    <b>if</b> ((caller-&gt;caps &amp; OS_CAP_IPC_CREATE) == <span class="n">0U</span>) {
+        <b>return</b> OS_ERR_PERM;
+    }
+    <b>if</b> (caller-&gt;ipc_quota != OS_IPC_QUOTA_UNLIMITED &amp;&amp;
+        caller-&gt;ipc_owned_count &gt;= caller-&gt;ipc_quota) {
+        <b>return</b> OS_ERR_NO_MEM;
+    }
+    <b>if</b> (free_slots &lt;= reserve) {
+        <b>return</b> OS_ERR_NO_MEM;
+    }
+    <b>return</b> OS_OK;
+}</code></pre></figure>
+
+<p>Quando un task termina o è isolato per un guasto, gli oggetti che ha creato e che nessun altro sta usando tornano nel pool (<a href="cap17.html">capitolo 17</a>).</p>
+
+<h3 id="kernel-only"><span class="num">16.5.2</span> Oggetti riservati e distruzione</h3>
+
+<p>Un oggetto creato da un task privilegiato è marcato <i>riservato al kernel</i>: i task non privilegiati non possono usarlo, nemmeno con l'handle esatto, né ottenerne l'handle cercandolo per nome. L'elenco degli oggetti ne mostra però nome e stato a chi ha <code>IPC_LOOKUP</code>. Gli oggetti condivisi sono creati con funzioni apposite. Per distruggere un oggetto occorre esserne il creatore o avere <code>IPC_ADMIN</code>, e nessuno senza privilegio può distruggere quelli nati all'avvio.</p>
+
+<h3 id="handle"><span class="num">16.5.3</span> Un handle non è una capability</h3>
+
+<p>Gli oggetti si indicano con un <b>handle</b> di 32 bit che contiene il tipo, una generazione e l'indice nel pool (<a href="cap13.html">capitolo 13</a>). Tipo e indice sono pochi, la generazione parte da 1. L'handle non è quindi un segreto, e il kernel, quando lo riceve, controlla soltanto che l'oggetto esista e non sia riservato. Il programma <code>docs/libro/src/misure/cap16_handle.c</code> esegue sul vero kernel, sul PC, un task con la maschera dei permessi vuota.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-handle"><caption><b>Tabella 16.4</b> Che cosa ottiene un task senza capability con gli oggetti non riservati di un altro</caption>
+<thead><tr><th>Operazione dell'intruso</th><th>Esito</th></tr></thead>
+<tbody>
+<tr><td>Cercare il semaforo per nome</td><td>rifiutata (<code>OS_ERR_PERM</code>)</td></tr>
+<tr><td>Segnalarlo, con l'handle costruito a mano</td><td><b>riuscita</b></td></tr>
+<tr><td>Distruggerlo</td><td>rifiutata</td></tr>
+<tr><td>Bloccare il mutex del proprietario</td><td><b>riuscita</b>; il proprietario non riesce più a ottenerlo</td></tr>
+<tr><td>Ricevere dalla coda del proprietario</td><td><b>riuscita</b>: legge il messaggio</td></tr>
+<tr><td>Usare un oggetto riservato al kernel</td><td>rifiutata</td></tr>
+</tbody></table></div>
+
+<p>Questo è un limite reale del progetto. <code>IPC_LOOKUP</code> protegge il <b>nome</b>, non l'<b>oggetto</b>: un task difettoso o ostile può leggere, segnalare o bloccare gli oggetti condivisi tra altri task non privilegiati. La generazione serve a un altro scopo, riconoscere gli handle vecchi.</p>
+
+<p>Per farne capability ci sono due strade. Una tabella di handle per task, come i descrittori di Unix: il numero che il task presenta è un indice nella <i>sua</i> tabella, e ciò che non vi compare non è nominabile. Oppure una lista per oggetto dei task ammessi, controllata a ogni operazione. Rendere l'handle casuale non basterebbe: un segreto che passa per memoria e messaggi si può copiare, e il kernel non saprebbe chi lo ha ricevuto legittimamente.</p>
+
+<figure id="sim-permessi"><div class="sim" id="sim-sim16"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim16.js" defer></script><figcaption><b>Figura 16.2</b> Scegliere chi chiede e che cosa. Il simulatore elenca i controlli nell'ordine in cui il kernel li compie.</figcaption></figure>
+
+<h2 id="minaccia"><span class="num">16.6</span> Il modello di minaccia</h2>
+
+<p>Una protezione ha senso rispetto a un avversario dichiarato. Senza dirlo, «sicuro» non significa nulla.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-minaccia"><caption><b>Tabella 16.5</b> Avversari e difese in MagentaRTOS</caption>
+<thead><tr><th>Avversario</th><th>Difesa</th><th>Che cosa resta scoperto</th></tr></thead>
+<tbody>
+<tr><td>Task utente difettoso</td><td>MPU, capability, quote</td><td>oggetti condivisi di altri</td></tr>
+<tr><td>Programma caricato dall'utente</td><td>macchina virtuale in un task isolato, permessi ridotti</td><td>consumo di CPU; lettura e sovrascrittura di qualsiasi file, perché i diritti non distinguono tra file</td></tr>
+<tr><td>Attaccante in rete</td><td>SSH con autenticazione (capitolo 21)</td><td>la pila di rete è privilegiata: un suo difetto non è contenuto</td></tr>
+<tr><td>Chi ha la scheda in mano</td><td>nessuna</td><td>flash e segreti leggibili e modificabili</td></tr>
+</tbody></table></div>
+
+<p>La base fidata comprende kernel, driver, pila di rete, crittografia e il compilatore che li ha prodotti. È molto più grande del solo kernel, ed è il prezzo di avere i servizi in modo privilegiato.</p>
+
+<h2 id="errori"><span class="num">16.7</span> Errori tipici</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 16.6</b> Errori frequenti nel controllo degli accessi</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Proteggere la ricerca del nome ma non l'uso</td><td>chi indovina l'identificatore passa</td><td>controllare a ogni operazione</td></tr>
+<tr><td>Permettere per difetto</td><td>ogni nuova funzione è aperta a tutti</td><td>negare per difetto</td></tr>
+<tr><td>Agire con i propri diritti per conto di altri</td><td><i>confused deputy</i></td><td>usare i diritti del chiamante</td></tr>
+<tr><td>Controllare e poi usare in due momenti</td><td>lo stato cambia nel frattempo</td><td>controllo e uso nella stessa sezione critica</td></tr>
+<tr><td>Nessun limite alle risorse</td><td>negazione del servizio</td><td>quote e riserve</td></tr>
+<tr><td>Un privilegio unico per tutto</td><td>un difetto qualsiasi dà il controllo</td><td>dividere i diritti</td></tr>
+</tbody></table></div>
+
+<h2 id="riepilogo"><span class="num">16.8</span> Riepilogo</h2>
+<ul>
+<li>Minimo privilegio, rifiuto per difetto e mediazione completa guidano ogni interfaccia protetta.</li>
+<li>ACL e capability sono due modi di memorizzare la stessa matrice.</li>
+<li>Una capability non si può fabbricare; un numero che si indovina è solo un nome.</li>
+<li>MagentaRTOS controlla privilegi per task, quote e oggetti riservati; non controlla chi usa gli oggetti condivisi né chi accede a un dato file.</li>
+<li>Ogni affermazione di sicurezza va riferita a un avversario e a una base fidata.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">16.9</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">16.9.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Un task con i permessi di base chiede di: riavviare, accendere il piedino 14, creare un semaforo, cercare una coda per nome, leggere il registro dei guasti. Quali richieste riescono?</li>
+<li>Tre soggetti: A legge e scrive <code>f</code>, B legge <code>f</code> e usa la stampante, C usa la stampante. Scrivere le ACL e le liste di capability.</li>
+<li>Un pool di 16 semafori inizialmente vuoto, quota 4, riserva 4. Quanti semafori possono creare in totale i task non privilegiati, e quanti task servono per raggiungere il massimo?</li>
+</ol>
+<h3 id="es-medio"><span class="num">16.9.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Perché <code>setuid</code> viola facilmente il minimo privilegio? Proporre un'alternativa per un programma che deve solo ascoltare su una porta riservata.</li>
+<li>Con capability passate tra processi, come si revoca a B un diritto che A gli aveva delegato, senza toglierlo ad A?</li>
+<li>In MagentaRTOS un intruso conosce la disposizione degli handle. Con i pool di 16 semafori, 16 mutex, 8 code e 8 gruppi di eventi, quanti tentativi bastano per raggiungere tutti gli oggetti che stanno in posti mai riusati?</li>
+</ol>
+<h3 id="es-alto"><span class="num">16.9.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Un servizio di log scrive nel file il cui nome riceve dal cliente. Descrivere l'attacco e due correzioni, una con le sole ACL e una con le capability.</li>
+<li>Progettare per MagentaRTOS una tabella di handle per task: strutture, controllo a ogni operazione, come un oggetto condiviso raggiunge due task, costo in memoria e in tempo.</li>
+<li><i>Laboratorio.</i> Eseguire <code>cap16_handle.c</code>. Aggiungere un gruppo di eventi del proprietario e far sì che l'intruso ne attivi i bit. Poi rendere privilegiato il proprietario e spiegare che cosa cambia.</li>
+</ol>
+
+<h2 id="letture"><span class="num">16.10</span> Letture consigliate</h2>
+<ul>
+<li>Saltzer e Schroeder: lungo, e ancora attuale <span class="cita">[<a href="bibliografia.html#saltzer75">Saltzer 1975</a>]</span>.</li>
+<li>Hardy, l'incaricato confuso <span class="cita">[<a href="bibliografia.html#hardy88">Hardy 1988</a>]</span>.</li>
+<li>Lampson sulla matrice degli accessi <span class="cita">[<a href="bibliografia.html#lampson71">Lampson 1971</a>]</span>.</li>
+<li>La verifica di seL4, per capire che cosa si può dimostrare di un piccolo kernel <span class="cita">[<a href="bibliografia.html#sel4">Klein 2014</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="prec" href="cap15.html">Capitolo precedente: MMU e MPU</a><a class="succ" href="cap17.html">Capitolo successivo: Guasti: contenimento e recupero</a></nav>
+</main>
+</body>
+</html>

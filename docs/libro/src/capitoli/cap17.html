@@ -1,0 +1,212 @@
+<div class="sommario"><p>Prima o poi un programma va in guasto. Che cosa fa il sistema in quel momento decide se si perde un task, un servizio o tutta la macchina. Rilevare, contenere, ripulire, ripartire.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>distinguere guasto, errore e malfunzionamento;</li>
+<li>spiegare quali eccezioni segnalano un guasto su Cortex-M33 e quali permettono di continuare;</li>
+<li>descrivere la sequenza con cui MagentaRTOS isola un task e recupera le sue risorse;</li>
+<li>progettare una politica di riavvio che non si trasformi in un ciclo senza fine;</li>
+<li>dire quali guasti il sistema non rileva.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:5]], [[cap:11]] e [[cap:15]].</p>
+</div>
+
+<h2 id="problema">Il problema: dopo l'errore</h2>
+
+<p>La MPU ferma l'accesso vietato. Poi? L'istruzione non può essere completata, e il task è in uno stato che il suo autore non aveva previsto. Possiede forse un mutex, ha creato code su cui altri aspettano, ha un file aperto. Fermare tutta la macchina è sicuro e brutale; ignorare è impossibile. Tra i due estremi c'è il lavoro di questo capitolo.</p>
+
+<h2 id="termini">Guasto, errore, malfunzionamento</h2>
+
+<div class="def" id="def-catena" data-titolo="La catena del guasto">
+<p>Il <dfn>guasto</dfn> (<i>fault</i>) è la causa: un difetto del programma, un disturbo. Produce un <dfn>errore</dfn>, cioè uno stato interno sbagliato. Quando l'errore raggiunge il servizio offerto si ha un <dfn>malfunzionamento</dfn> (<i>failure</i>) [@avizienis04].</p>
+</div>
+
+<p>Il malfunzionamento di un componente è un guasto per chi lo usa. Contenere significa interrompere questa catena a un confine: un <dfn>dominio di contenimento</dfn>, dentro il quale tutto può essere perso e fuori dal quale nulla è cambiato. Nota: nel linguaggio di Arm «fault» indica l'eccezione, cioè il momento in cui l'errore viene rilevato.</p>
+
+<p>Un guasto <i>transitorio</i> non si ripresenta, e ripartire lo risolve. Uno <i>permanente</i> si ripresenta a ogni tentativo. Molti difetti software che sfuggono alle prove dipendono da tempi e interleaving rari, e si comportano come transitori.</p>
+
+<h2 id="rilevare">Rilevare: le eccezioni di guasto</h2>
+
+<table id="tab-eccezioni">
+<caption>Le eccezioni di guasto del Cortex-M33</caption>
+<thead><tr><th>Eccezione</th><th>Causa tipica</th></tr></thead>
+<tbody>
+<tr><td><code>MemManage</code></td><td>accesso vietato dalla MPU</td></tr>
+<tr><td><code>BusFault</code></td><td>errore segnalato dal bus, per esempio un indirizzo inesistente</td></tr>
+<tr><td><code>UsageFault</code></td><td>istruzione non valida, divisione per zero se abilitata, pila oltre <code>PSPLIM</code></td></tr>
+<tr><td><code>SecureFault</code></td><td>violazione dei confini di TrustZone</td></tr>
+<tr><td><code>DebugMonitor</code></td><td>istruzione di breakpoint senza un debugger</td></tr>
+<tr><td><code>HardFault</code></td><td>un guasto che non può essere gestito dalla sua eccezione</td></tr>
+</tbody></table>
+
+<p>Alcuni registri dicono che cosa è successo: <code>CFSR</code> la causa, <code>MMFAR</code> e <code>BFAR</code> l'indirizzo, quando il bit di validità lo conferma [@armv8m].</p>
+
+<p>Un guasto è <dfn>preciso</dfn> se si verifica sull'istruzione che lo causa, e l'indirizzo salvato la indica. È <dfn>impreciso</dfn> se arriva dopo, per esempio per una scrittura rimasta in un buffer: il processore è già andato avanti, forse in un altro task, e non si può sapere di chi sia la colpa. La differenza decide se si può contenere.</p>
+
+<h2 id="strategie">Che cosa fare</h2>
+
+<table id="tab-strategie">
+<caption>Strategie di reazione</caption>
+<thead><tr><th>Strategia</th><th>Perde</th><th>Adatta quando</th></tr></thead>
+<tbody>
+<tr><td>Fermarsi</td><td>tutto, fino a un intervento</td><td>continuare è più pericoloso che fermarsi</td></tr>
+<tr><td>Riavviare la macchina</td><td>tutto lo stato in memoria</td><td>non si sa che cosa è corrotto</td></tr>
+<tr><td>Riavviare il componente</td><td>lo stato del componente</td><td>il confine è garantito dall'hardware</td></tr>
+<tr><td>Isolare il componente</td><td>il suo servizio</td><td>il guasto si ripete</td></tr>
+</tbody></table>
+
+<p>Riavviare funziona perché riporta a uno stato noto e provato, quello iniziale. Il <i>crash-only software</i> porta l'idea alle conseguenze: se il componente deve saper ripartire dopo un guasto, quello può essere l'unico modo di fermarlo, e il percorso di recupero viene provato di continuo [@candea03].</p>
+
+<p>Per i blocchi che non generano eccezioni, un ciclo senza fine o un deadlock, serve un <dfn>watchdog</dfn>: un contatore hardware che riavvia la macchina se il software smette di azzerarlo.</p>
+
+<h2 id="magenta">MagentaRTOS: due strade</h2>
+
+<p>Ogni eccezione di guasto arriva a un piccolo frammento in assembly. <code>HardFault</code> porta direttamente al riavvio; per le altre il frammento passa causa e puntatore alla pila e chiede se il guasto sia contenibile. Se sì, si sacrifica il task; se no, la macchina.</p>
+
+<figure id="fig-strade" data-fig="strade">Le due strade. Nel dubbio si prende quella del riavvio.</figure>
+
+<p>Le condizioni per contenere sono tutte necessarie:</p>
+
+{{codice file="Magenta/rtos/src/os_fault_core.c" da="^bool OS_Fault_PreGate" a="^}" titolo="Il primo filtro: nel dubbio, no"}}
+
+<p>Si aggiungono poi: il guasto non dev'essere un <code>BusFault</code> impreciso; il puntatore al task corrente deve cadere in SRAM ed essere allineato; il task non dev'essere privilegiato né quello inattivo. La regola è <b>chiuso per difetto</b> ([[cap:16]]): ogni caso non riconosciuto porta al riavvio.</p>
+
+<p>Il gestore non si fida dello stato del task. La pila può essere il problema stesso: i registri salvati si leggono solo se il puntatore cade per intero entro i limiti della pila e l'hardware non ha segnalato errori durante il salvataggio. Il percorso non contenibile passa a una piccola pila di emergenza, riservata a questo scopo.</p>
+
+<h3 id="pulizia">Ripulire</h3>
+
+<p>Isolare un task significa anche disfare i suoi legami con il resto del sistema. <code>OS_Kernel_HandleUserFault</code> procede in quest'ordine.</p>
+
+<div class="alg" id="alg-contenimento" data-titolo="Recupero di un task in guasto">
+<pre><code>CONTIENI(t):                                       // in sezione critica
+  1  togli t dalle liste di attesa, dei pronti e del tempo
+  2  rilascia i mutex di t, avvisando il prossimo proprietario
+  3  distruggi gli oggetti creati da t, svegliando chi aspetta
+  4  chiudi i file di t; se possedeva la sessione SSH, chiudila
+  5  aggiorna i contatori dei guasti; priorità ← priorità di base
+  6  se t è riavviabile e non ha superato il limite:
+  7      azzera i domini privati di scrittura e la pila
+  8      prepara il contesto iniziale; addormenta t per 50 ms × guasti recenti
+  9  altrimenti: t ← terminato</code></pre>
+</div>
+
+<p>Gli oggetti del passo 3 che altri stanno usando non spariscono subito: un mutex posseduto da un altro task resta, segnato come orfano, e viene distrutto quando è rilasciato.</p>
+
+<p>Ogni passo risponde a un modo in cui il guasto potrebbe propagarsi. Senza il passo 2 chi aspetta un mutex del task resterebbe bloccato per sempre; senza il passo 3, chi aspetta su una sua coda. Il passo 7 fa sì che il nuovo tentativo non erediti i dati corrotti.</p>
+
+<p>Il mutex merita attenzione. I dati che proteggeva possono essere a metà di una modifica. Chi lo ottiene dopo riceve il codice <code>OS_ERR_OWNER_DEAD</code>: <b>possiede</b> il mutex, ma sa di dover controllare i dati prima di usarli.</p>
+
+{{codice file="Magenta/rtos/src/os_sync.c" da="^static os_tcb_t \*mutex_handoff_locked" a="^}" titolo="Il passaggio di un mutex il cui proprietario è caduto"}}
+
+<p>L'avviso funziona pienamente per i mutex creati da <b>altri</b> o condivisi. Se il mutex era stato creato dal task caduto e nessuno lo attendeva, il passo 3 lo distrugge: chi prova a bloccarlo dopo riceve <code>OS_ERR_INVALID_HANDLE</code>. Se qualcuno lo attendeva, riceve <code>OS_ERR_OWNER_DEAD</code>, ma il mutex scompare al suo rilascio.</p>
+
+<p>L'avviso arriva una volta sola, al primo che ottiene il mutex. Se questi non rimette in ordine i dati, i successivi non sapranno nulla.</p>
+
+<p>I domini <b>condivisi</b> non vengono azzerati: appartengono anche ad altri. Possono però essere stati lasciati incoerenti, e chi li condivide deve poterlo riconoscere, per esempio con un numero di sequenza o una somma di controllo. Nemmeno le periferiche vengono riportate allo stato iniziale: un piedino acceso resta acceso.</p>
+
+<h3 id="politica">Riavviare o isolare</h3>
+
+<p>Un task viene riavviato solo se è stato dichiarato <i>riavviabile</i>; altrimenti il primo guasto lo termina. Ogni riavvio attende un po' di più del precedente, 50, 100, 150 ms, e superato il limite, in partenza 3, il task va in <dfn>quarantena</dfn>.</p>
+
+<p>Il conteggio dei guasti recenti si azzera se dall'<b>ultimo</b> guasto sono passati almeno 10 secondi. Il programma <code>docs/libro/src/misure/cap17_riavvio.c</code> lo mostra sul vero kernel.</p>
+
+<table id="tab-riavvio">
+<caption>Un task riavviabile con limite di 3, guasti a intervalli regolari</caption>
+<thead><tr><th>Intervallo tra i guasti</th><th>Esito</th></tr></thead>
+<tbody>
+<tr><td>9 s</td><td>ripartenze dopo 50, 100 e 150 ms; quarantena al quarto guasto, a 27 s dal primo</td></tr>
+<tr><td>10 s</td><td>ripartenza sempre dopo 50 ms; mai in quarantena</td></tr>
+</tbody></table>
+
+<p>La finestra non è quindi «al più 3 guasti in 10 secondi», ma «al più 3 guasti di fila, separati da meno di 10 secondi». È una scelta, con una conseguenza: un task che cade ogni 10 secondi riparte all'infinito, e solo il contatore totale dei guasti lo rivela.</p>
+
+<figure id="sim-riavvio" data-sim="sim17">Provocare guasti e far passare il tempo. Osservare quando il conteggio si azzera.</figure>
+
+<h3 id="registro">Lasciare traccia</h3>
+
+<p>Un guasto contenuto produce una riga in un registro circolare di 8 voci: causa, indirizzi, istruzione, task, durata del recupero. Il guasto che porta al riavvio non può usare la memoria ordinaria, che all'avvio viene azzerata. Il record va in una zona di SRAM <b>non inizializzata</b>, con una somma di controllo e un numero di riconoscimento scritto per ultimo, dopo una barriera: un record a metà non viene preso per buono. All'avvio successivo il kernel lo legge e lo invalida.</p>
+
+<p>Nel percorso del riavvio la prima istruzione utile arma il watchdog, con 50 ms di tempo. Se la raccolta delle informazioni si bloccasse o causasse un altro guasto, la macchina si riavvierebbe comunque.</p>
+
+<h3 id="tempi">Quanto dura</h3>
+
+<p>La campagna di collaudo su scheda registrata nel diario del progetto (<code>docs/book/04</code>), non ripetuta per questo capitolo, riporta:</p>
+
+<table id="tab-tempi">
+<caption>Tempi di contenimento misurati sul RP2350</caption>
+<thead><tr><th>Caso</th><th>Tempo</th></tr></thead>
+<tbody>
+<tr><td>Contenimento, domini privati di 256 byte</td><td>23–73 µs</td></tr>
+<tr><td>Recupero e azzeramento di 16 KB di domini</td><td>115–132 µs</td></tr>
+<tr><td>Stesso caso: dal guasto alla ripresa di un altro task</td><td>271–286 µs</td></tr>
+</tbody></table>
+
+<p>L'ultima riga è il tempo per cui il resto del sistema resta fermo; il task caduto riparte più tardi, dopo l'attesa voluta dalla politica. Il recupero avviene in sezione critica: la sua durata entra nel blocco di tutti i task ([[cap:8]]), e cresce con la memoria da azzerare. Poiché tutto avviene nel gestore dell'eccezione, al quale il kernel lascia la priorità più alta, in quel tempo aspettano anche le interruzioni.</p>
+
+<h2 id="limiti">Che cosa non viene rilevato</h2>
+
+<ul>
+<li><b>Il task che gira a vuoto.</b> Un ciclo senza fine non genera eccezioni, e non esiste alcun watchdog di sorveglianza: quello hardware serve solo a forzare il riavvio dopo un guasto. I task di priorità uguale continuano a ricevere turni, quelli meno urgenti non eseguono più, per sempre.</li>
+<li><b>I deadlock non rilevati</b>, per esempio tra semafori ([[cap:12]]).</li>
+<li><b>I dati sbagliati ma accessibili.</b> Un calcolo errato o una scrittura fuori posto <b>dentro</b> il proprio dominio non produce eccezioni.</li>
+<li><b>I guasti ripetuti all'avvio.</b> Un difetto privilegiato che si presenta sempre dopo il riavvio porta a riavvii senza fine: non c'è un contatore che li limiti.</li>
+</ul>
+
+<h2 id="unix">Unix e Linux</h2>
+
+<p>In un processo Unix il guasto diventa un segnale: <code>SIGSEGV</code>, <code>SIGBUS</code>, <code>SIGILL</code>, <code>SIGFPE</code>. Se non è gestito il processo termina, eventualmente con un <i>core dump</i> da esaminare. La pulizia è quasi automatica: chiudendo lo spazio di indirizzamento e la tabella dei descrittori, il kernel recupera memoria, file e socket. Restano i dati nella memoria condivisa e sul disco. Per i mutex condivisi tra processi POSIX offre l'attributo <i>robust</i>, con l'errore <code>EOWNERDEAD</code> e la funzione <code>pthread_mutex_consistent</code> per dichiarare i dati riparati. Se chi riceve l'avviso rilascia senza averlo fatto, il mutex diventa inutilizzabile (<code>ENOTRECOVERABLE</code>): nessuno può proseguire ignorando il danno, a differenza di quanto accade in MagentaRTOS.</p>
+
+<p>Un errore nel kernel è un <i>oops</i>: il kernel termina il processo coinvolto e, se può, prosegue; se non può, o se è configurato così, va in <i>panic</i>.</p>
+
+<p>La politica di riavvio sta fuori dal kernel, in un supervisore come <code>systemd</code>. Per impostazione predefinita un'unità non può essere avviata più di 5 volte in 10 secondi.</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nella gestione dei guasti</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Riavviare senza limite</td><td>un difetto permanente consuma la macchina</td><td>limite e attesa crescente</td></tr>
+<tr><td>Lasciare i mutex del task caduto</td><td>altri bloccati per sempre</td><td>rilasciare e avvisare</td></tr>
+<tr><td>Ignorare <code>OWNER_DEAD</code></td><td>dati a metà usati come buoni</td><td>verificare e riparare</td></tr>
+<tr><td>Fidarsi della pila di chi è caduto</td><td>un secondo guasto nel gestore</td><td>controllare i limiti, usare una pila propria</td></tr>
+<tr><td>Contenere un guasto di attribuzione incerta</td><td>si continua con il kernel corrotto</td><td>riavviare</td></tr>
+<tr><td>Nutrire il watchdog da un'interruzione periodica</td><td>i task sono fermi ma il watchdog è contento</td><td>nutrirlo solo se ogni task ha dato segni di vita</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>Contenere vuol dire fermare la propagazione a un confine garantito.</li>
+<li>Si contiene solo un guasto di cui si conosce con certezza l'autore: non privilegiato e preciso.</li>
+<li>La pulizia deve sciogliere attese, mutex, oggetti e file, e azzerare lo stato privato.</li>
+<li>Il riavvio ha bisogno di un limite; la forma della finestra decide quali guasti ripetuti sfuggono.</li>
+<li>Cicli senza fine, dati sbagliati e riavvii ripetuti restano scoperti.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Classificare come contenibile o no: un task utente scrive nei dati del kernel; il task di rete esegue un'istruzione non valida; un <code>BusFault</code> impreciso in un task utente; un guasto in un gestore di interruzione.</li>
+<li>Un task riavviabile con limite 3 va in guasto ai secondi 0, 2, 15, 16, 17 e 18. Che cosa succede a ogni guasto?</li>
+<li>Perché il numero di riconoscimento del record si scrive per ultimo?</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Due task condividono un buffer protetto da un mutex. Scrivere il codice di chi riceve <code>OS_ERR_OWNER_DEAD</code>, supponendo un numero di sequenza pari quando i dati sono coerenti.</li>
+<li>Riscrivere la politica di riavvio come «al più 3 guasti in qualsiasi intervallo di 60 secondi». Quanta memoria per task serve?</li>
+<li>Perché il task in quarantena non viene semplicemente lasciato fuori dalla coda dei pronti con i suoi mutex?</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Progettare un watchdog per task: ciascuno deve dare un segno di vita entro un proprio periodo. Chi azzera il watchdog hardware, e che cosa succede se è lui a bloccarsi?</li>
+<li>Il recupero avviene in sezione critica. Proporre come ridurne la durata quando ci sono 16 KB da azzerare, senza permettere che il task riparta con dati vecchi.</li>
+<li><i>Laboratorio.</i> Modificare <code>cap17_riavvio.c</code>: un secondo task crea un mutex, il task fragile lo blocca e va in guasto. Stampare il codice che riceve il secondo, con e senza essere già in attesa. Ripetere facendo creare il mutex al task fragile e spiegare la differenza.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>La tassonomia di Avizienis e colleghi, per usare le parole con precisione [@avizienis04].</li>
+<li>Candea e Fox sul software che conosce solo il crash [@candea03].</li>
+<li>Il manuale Armv8-M sulle eccezioni di guasto [@armv8m].</li>
+</ul>
