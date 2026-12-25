@@ -50,7 +50,7 @@ Per portare il 100% della sincronizzazione e dell'IPC in **Unprivileged Thread M
    - `type` (`1..4`): `OS_OBJ_SEM`, `OS_OBJ_MUTEX`, `OS_OBJ_QUEUE`, `OS_OBJ_EVENT`.
    - `gen` (`1..1048575`, salta lo `0` al wrap): incrementato ad ogni `Destroy`, garantendo protezione contro use-after-free per oltre un milione di riusi dello stesso slot.
    - `idx` (`0..254`): lookup $O(1)$ diretto nel pool corrispondente.
-   - **Perimetro di sicurezza esplicito**: in Fase 2 gli handle garantiscono **validità, tipo, integrità temporale (generation) e autorizzazione su `Destroy`** (solo il creatore effettivo non-kernel, `OS_TASK_FLAG_SYS_ADMIN` o `OS_TASK_FLAG_PRIVILEGED`). Un sistema di ACL/capability per-task (limitazione di `Wait`/`Post`/`Send`/`Recv` per singolo task e quote per pool) è rimandato alla Fase 4.
+   - **Perimetro di sicurezza esplicito**: in Fase 2 gli handle garantiscono **validità, tipo, integrità temporale (generation) e autorizzazione su `Destroy`** (solo il creatore effettivo non-kernel, `OS_TASK_FLAG_SYS_ADMIN` o `OS_TASK_FLAG_PRIVILEGED`). Un sistema di ACL/capability per-task (limitazione di `Wait`/`Post`/`Send`/`Recv` per singolo task e quote per pool) è rimandato alla Fase 4. *(Quote: [ADR-0005](ADR-0005-mpu-domains-capabilities-and-fault-containment.md). Accesso per singolo task: [ADR-0008](ADR-0008-per-task-ipc-access-list.md).)*
 3. **Named IPC Registry globale**:
    - Ogni oggetto può avere un nome univoco tra tutti e 4 i pool (max 15 caratteri + `'\0'`, `OS_IPC_NAME_MAX = 16`) oppure essere anonimo (`NULL` o `""`).
    - Nomi privi di `'\0'` entro `OS_IPC_NAME_MAX` byte sono **rifiutati con `OS_ERR_PARAM`** (mai troncati), sia lato kernel (`OS_Ipc_NameValid`) sia nel confine User→Kernel (`os_copy_user_name`).

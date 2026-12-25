@@ -16,6 +16,7 @@
  *      after EVERY operation and mandatory per-category minimums.
  */
 #include "magenta.h"
+#include "host_ipc_open.h"
 #include "os_fault_core.h"
 #include <assert.h>
 #include <limits.h>
@@ -282,6 +283,7 @@ static void test_fault_detach_all_5_wait_lists(void) {
     os_handle_t q_e = OS_Kernel_QueueCreateShared("det_qe", sizeof(uint32_t), 2U);
     os_handle_t ev  = OS_Kernel_EventCreateShared("det_ev");
     assert(sem > 0 && mtx > 0 && q_f > 0 && q_e > 0 && ev > 0);
+    host_open_named_all();
 
     uint32_t item = 0x11223344UL;
     currentTCB = &t_own;
@@ -303,6 +305,8 @@ static void test_fault_detach_all_5_wait_lists(void) {
     /* (b) Blocked on MUTEX (boosts t_own 4 -> 12!) -> HandleUserFault -> PI drops 12 -> 4,
      *     and subsequent Unlock does NOT hand off to t_w! */
     currentTCB = &t_w;
+    assert(OS_Internal_MutexLock(mtx, 100U, &ret_slot) == (int32_t)OS_ERR_PERM); /* access lost with the fault */
+    host_open_named_as(&t_w); /* a restarted task must find its objects again */
     assert(OS_Internal_MutexLock(mtx, 100U, &ret_slot) == OS_INTERNAL_BLOCKED);
     assert(t_own.priority == 12U);
     assert(OS_Kernel_HandleUserFault(&t_w) == true);
@@ -317,6 +321,7 @@ static void test_fault_detach_all_5_wait_lists(void) {
 
     /* (c) Blocked on QUEUE_SEND (full queue) with finite timeout */
     currentTCB = &t_w;
+    host_open_named_as(&t_w); /* a restarted task must find its objects again */
     assert(OS_Internal_QueueSend(q_f, &item, 100U, &ret_slot) == OS_INTERNAL_BLOCKED);
     assert(OS_Kernel_HandleUserFault(&t_w) == true);
     assert_all_kernel_invariants();
@@ -326,6 +331,7 @@ static void test_fault_detach_all_5_wait_lists(void) {
     /* (d) Blocked on QUEUE_RECV (empty queue) with finite timeout */
     uint32_t rx = 0U;
     currentTCB = &t_w;
+    host_open_named_as(&t_w); /* a restarted task must find its objects again */
     assert(OS_Internal_QueueRecv(q_e, &rx, 100U, &ret_slot) == OS_INTERNAL_BLOCKED);
     assert(OS_Kernel_HandleUserFault(&t_w) == true);
     assert_all_kernel_invariants();
@@ -335,6 +341,7 @@ static void test_fault_detach_all_5_wait_lists(void) {
     /* (e) Blocked on EVENT with finite timeout */
     uint32_t ev_bits = 0U;
     currentTCB = &t_w;
+    host_open_named_as(&t_w); /* a restarted task must find its objects again */
     assert(OS_Internal_EventWait(ev, 0x01U, OS_EVENT_WAIT_ANY, &ev_bits, 100U, &ret_slot) == OS_INTERNAL_BLOCKED);
     assert(OS_Kernel_HandleUserFault(&t_w) == true);
     assert_all_kernel_invariants();
@@ -365,6 +372,7 @@ static void test_fault_detach_all_5_wait_lists(void) {
     os_handle_t hmtx = OS_Kernel_MutexCreateShared("prio_mtx");
     os_handle_t hq   = OS_Kernel_QueueCreateShared("prio_q", sizeof(uint32_t), 1U);
     assert(hsem > 0 && hmtx > 0 && hq > 0);
+    host_open_named_all();
     uint32_t r1 = 0U, r2 = 0U, r3 = 0U;
 
     /* Block in non-sorted order: 3, 14, 8 -> MUST wake in strict priority order: 14, 8, 3 */
@@ -424,6 +432,7 @@ static void test_transitive_pi_3lvl_and_uncontended_via_fault(void) {
     os_handle_t m1 = OS_Kernel_MutexCreateShared("pi_m1");
     os_handle_t m2 = OS_Kernel_MutexCreateShared("pi_m2");
     os_handle_t mu = OS_Kernel_MutexCreateShared("pi_uncont");
+    host_open_named_all();
     assert(m1 > 0 && m2 > 0 && mu > 0);
 
     /* Low locks m1 + uncontended mu; Mid locks m2 and blocks on m1; High blocks on m2 */
@@ -476,6 +485,26 @@ static void test_transitive_pi_3lvl_and_uncontended_via_fault(void) {
 }
 
 /* ================= 4. Handle Forging, Stale Gen & OS_Ipc_GetInfo Gate ================= */
+/* The running task holds the exact handles, but every operation on all four types must be refused */
+static void assert_all_denied(os_handle_t sem, os_handle_t mtx, os_handle_t q, os_handle_t ev) {
+    uint32_t v = 0U, w = 0U;
+    assert(OS_Internal_SemWait(sem, OS_NO_WAIT, NULL) == (int32_t)OS_ERR_PERM);
+    assert(OS_Internal_SemPost(sem) == OS_ERR_PERM);
+    assert(OS_Internal_SemDestroy(sem) == OS_ERR_PERM);
+    assert(OS_Internal_MutexLock(mtx, OS_NO_WAIT, NULL) == (int32_t)OS_ERR_PERM);
+    assert(OS_Internal_MutexUnlock(mtx) == OS_ERR_PERM);
+    assert(OS_Internal_MutexDestroy(mtx) == OS_ERR_PERM);
+    assert(OS_Internal_QueueGetItemSize(q, &v) == OS_ERR_PERM);
+    assert(OS_Internal_QueueGetStats(q, &v, &w) == OS_ERR_PERM);
+    assert(OS_Internal_QueueSend(q, &v, OS_NO_WAIT, NULL) == (int32_t)OS_ERR_PERM);
+    assert(OS_Internal_QueueRecv(q, &v, OS_NO_WAIT, NULL) == (int32_t)OS_ERR_PERM);
+    assert(OS_Internal_QueueDestroy(q) == OS_ERR_PERM);
+    assert(OS_Internal_EventSet(ev, 1U) == OS_ERR_PERM);
+    assert(OS_Internal_EventClear(ev, 1U) == OS_ERR_PERM);
+    assert(OS_Internal_EventWait(ev, 1U, OS_EVENT_WAIT_ANY, NULL, OS_NO_WAIT, NULL) == (int32_t)OS_ERR_PERM);
+    assert(OS_Internal_EventDestroy(ev) == OS_ERR_PERM);
+}
+
 static void test_handle_forging_and_discovery_acl(void) {
     OS_Init();
 
@@ -564,22 +593,76 @@ static void test_handle_forging_and_discovery_acl(void) {
     assert(OS_Internal_SemWait(k_mtx, OS_NO_WAIT, NULL) == OS_ERR_INVALID_HANDLE);
     assert(OS_Internal_MutexLock(k_sem, OS_NO_WAIT, NULL) == OS_ERR_INVALID_HANDLE);
 
-    /* Documented ADR-0005 model pin: non-KERNEL_ONLY User object with guessed handle
-     * (gen=1) is addressable by another User task (User handles are generational UAF
-     * descriptors, NOT unforgeable cryptographic capabilities). */
+    /* 4. Guessed handles: the exact handle of another User task's object is well-formed and points to a
+     * live object, but does not authorize the caller. Fresh slots have gen=1, so guessing is trivial. */
     currentTCB = &tU1;
     os_handle_t u_mtx = OS_Internal_MutexCreate("u_coop_m");
-    assert(u_mtx > 0);
-    os_handle_t guessed_u_mtx = os_handle_make(OS_OBJ_MUTEX, 1U, os_handle_idx(u_mtx));
-    assert(guessed_u_mtx == u_mtx);
+    os_handle_t u_q   = OS_Internal_QueueCreate("u_q", sizeof(uint32_t), 2U);
+    os_handle_t u_ev  = OS_Internal_EventCreate("u_ev");
+    uint32_t secret = 1234U;
+    assert(u_mtx > 0 && u_q > 0 && u_ev > 0);
+    assert(OS_Internal_QueueSend(u_q, &secret, OS_NO_WAIT, NULL) == OS_OK);
+    assert(os_handle_make(OS_OBJ_MUTEX, 1U, os_handle_idx(u_mtx)) == u_mtx);
+
     currentTCB = &tU2;
-    assert(OS_Internal_MutexLock(guessed_u_mtx, OS_NO_WAIT, NULL) == OS_OK);
-    assert(OS_Internal_MutexUnlock(guessed_u_mtx) == OS_OK);
-    /* Destroy by non-creator MUST STILL fail with OS_ERR_PERM! */
-    assert(OS_Internal_MutexDestroy(guessed_u_mtx) == OS_ERR_PERM);
+    assert_all_denied(u_sem, u_mtx, u_q, u_ev);
+    currentTCB = &tU1; /* The attempts left no trace */
+    uint32_t cnt = 0U, spc = 0U;
+    assert(OS_Internal_QueueGetStats(u_q, &cnt, &spc) == OS_OK && cnt == 1U && spc == 1U);
+    assert(OS_Internal_SemWait(u_sem, OS_NO_WAIT, NULL) == OS_OK);
+    assert(OS_Internal_SemWait(u_sem, OS_NO_WAIT, NULL) == OS_ERR_TIMEOUT);
+    assert(OS_Internal_EventWait(u_ev, 1U, OS_EVENT_WAIT_ANY, NULL, OS_NO_WAIT, NULL) == OS_ERR_TIMEOUT);
+
+    /* Not even SYS_ADMIN, which can list the handles, may use them without a lookup */
+    __attribute__((aligned(32))) static os_stack_t sAdm[128], sU3[128];
+    __attribute__((aligned(8)))  static os_tcb_t tAdm, tU3;
+    assert(OS_TaskCreateWithFlags(&tAdm, "adm", dummy_task, sAdm, sizeof(sAdm), 6, OS_TASK_FLAG_SYS_ADMIN) == OS_OK);
+    currentTCB = &tAdm;
+    assert(OS_Internal_MutexLock(u_mtx, OS_NO_WAIT, NULL) == (int32_t)OS_ERR_PERM);
+
+    /* 5. The lookup by name grants exactly the object found, to exactly the task that found it */
+    assert(OS_TaskCreate(&tU3, "user_find", dummy_task, sU3, sizeof(sU3), 6) == OS_OK);
+    currentTCB = &tU3;
+    assert_all_denied(u_sem, u_mtx, u_q, u_ev);
+    assert(OS_Internal_IpcFind("u_coop_m") == u_mtx);
+    assert(OS_Internal_MutexLock(u_mtx, OS_NO_WAIT, NULL) == OS_OK);
+    assert(OS_Internal_MutexUnlock(u_mtx) == OS_OK);
+    assert(OS_Internal_MutexDestroy(u_mtx) == OS_ERR_PERM); /* Destroy still needs the creator */
+    assert(OS_Internal_SemPost(u_sem) == OS_ERR_PERM);
+    assert(OS_Internal_QueueRecv(u_q, &secret, OS_NO_WAIT, NULL) == (int32_t)OS_ERR_PERM);
+    assert(OS_Internal_EventSet(u_ev, 1U) == OS_ERR_PERM);
+    assert(OS_Internal_IpcFind("u_sem") == u_sem && OS_Internal_IpcFind("u_q") == u_q && OS_Internal_IpcFind("u_ev") == u_ev);
+    assert(OS_Internal_SemPost(u_sem) == OS_OK);
+    assert(OS_Internal_QueueRecv(u_q, &secret, OS_NO_WAIT, NULL) == OS_OK && secret == 1234U);
+    assert(OS_Internal_EventSet(u_ev, 1U) == OS_OK);
+
+    /* 6. Access does not survive the object: whoever reuses its slot does not inherit the old users */
+    currentTCB = &tU1;
+    assert(OS_Internal_SemDestroy(u_sem) == OS_OK && OS_Internal_MutexDestroy(u_mtx) == OS_OK);
+    assert(OS_Internal_QueueDestroy(u_q) == OS_OK && OS_Internal_EventDestroy(u_ev) == OS_OK);
+    currentTCB = &tU2;
+    os_handle_t n_sem = OS_Internal_SemCreate(NULL, 0U, 2U);
+    os_handle_t n_mtx = OS_Internal_MutexCreate(NULL);
+    os_handle_t n_q   = OS_Internal_QueueCreate(NULL, sizeof(uint32_t), 2U);
+    os_handle_t n_ev  = OS_Internal_EventCreate(NULL);
+    assert(n_sem > 0 && n_mtx > 0 && n_q > 0 && n_ev > 0);
+    assert(os_handle_idx(n_sem) == os_handle_idx(u_sem) && os_handle_idx(n_mtx) == os_handle_idx(u_mtx));
+    assert(os_handle_idx(n_q) == os_handle_idx(u_q) && os_handle_idx(n_ev) == os_handle_idx(u_ev));
+    currentTCB = &tU1;
+    assert_all_denied(n_sem, n_mtx, n_q, n_ev);
+    currentTCB = &tU3;
+    assert_all_denied(n_sem, n_mtx, n_q, n_ev);
+    currentTCB = &tU2;
+    assert(OS_Internal_SemPost(n_sem) == OS_OK && OS_Internal_EventSet(n_ev, 1U) == OS_OK);
+
+    /* 7. Kernel context and ISRs are not subject to the list, whoever is running */
+    currentTCB = &tU3;
+    assert(OS_SemPostFromISR(n_sem) == OS_OK && OS_EventSetFromISR(n_ev, 2U) == OS_OK);
+    currentTCB = &tP;
+    assert(OS_Internal_MutexLock(n_mtx, OS_NO_WAIT, NULL) == OS_OK && OS_Internal_MutexUnlock(n_mtx) == OS_OK);
 
     assert_all_kernel_invariants();
-    printf("[PASS] test_handle_forging_and_discovery_acl (KERNEL_ONLY ACL + GetInfo OS_ERR_PERM + ADR-0005 model)\n");
+    printf("[PASS] test_handle_forging_and_discovery_acl (KERNEL_ONLY ACL + guessed handles + access list)\n");
 }
 
 /* ================= 5. Simultaneous 4-Pool Exhaustion vs OS_IPC_PRIV_RESERVE ================= */
@@ -877,6 +960,42 @@ static uint64_t fz_rng_next(uint64_t *st) {
 
 static uint32_t fz_u32(uint64_t *st) { return (uint32_t)(fz_rng_next(st) >> 32); }
 
+/* Independent model of the access list: the handles each task created or found since its last fault */
+#define FZ_OPEN_MAX 1024U
+static os_handle_t g_fz_open[8][FZ_OPEN_MAX];
+static uint32_t    g_fz_n_open[8];
+static uint32_t    g_fz_denied;
+
+static bool fz_is_open(uint32_t t, os_handle_t h) {
+    for (uint32_t i = 0U; i < g_fz_n_open[t]; i++) {
+        if (g_fz_open[t][i] == h) return true;
+    }
+    return false;
+}
+
+static void fz_note_open(uint32_t t, os_handle_t h) {
+    if (h > 0 && !fz_is_open(t, h)) {
+        assert(g_fz_n_open[t] < FZ_OPEN_MAX);
+        g_fz_open[t][g_fz_n_open[t]++] = h;
+    }
+}
+
+static void fz_find_all(uint32_t t) {
+    os_ipc_info_t info;
+    for (uint32_t i = 0U; OS_Ipc_GetInfo(i, &info) == OS_OK; i++) {
+        if (info.name[0] != '\0') fz_note_open(t, OS_Internal_IpcFind(info.name));
+    }
+}
+
+/* `r` is the outcome of an operation of task `t` on `h`: live object -> refused if and only if not open */
+static int32_t fz_check(uint32_t t, os_handle_t h, int32_t r) {
+    if (t < 6U && r != (int32_t)OS_ERR_INVALID_HANDLE) {
+        assert((r == (int32_t)OS_ERR_PERM) == !fz_is_open(t, h));
+        if (r == (int32_t)OS_ERR_PERM) g_fz_denied++;
+    }
+    return r;
+}
+
 static void test_stateful_kernel_fuzzer_100k(void) {
     uint64_t base_seed = 0x4D4147344B524E4CULL; /* "MAG4KRNL" */
     const char *env_seed = getenv("FUZZ_SEED");
@@ -951,6 +1070,7 @@ static void test_stateful_kernel_fuzzer_100k(void) {
         qs[n_qs++]     = OS_Kernel_QueueCreateShared("fz_q0", sizeof(uint32_t), 2U);
         evs[n_evs++]   = OS_Kernel_EventCreateShared("fz_e0");
 
+        memset(g_fz_n_open, 0, sizeof(g_fz_n_open));
         uint32_t ep_ops = 0U;
         uint32_t obj_seq = 1U;
 
@@ -1000,6 +1120,10 @@ static void test_stateful_kernel_fuzzer_100k(void) {
             } else {
                 uint32_t actor = ready_idx[fz_u32(&rng) % n_ready];
                 currentTCB = &tcbs[actor];
+                /* Mostly behave like firmware tasks (find, then use); sometimes just try the raw handle */
+                if (op < 74U && (fz_u32(&rng) % 8U) != 0U) {
+                    fz_find_all(actor);
+                }
 
                 if (op < 22U) {
                     /* Sem Wait / Post / PostFromISR */
@@ -1007,11 +1131,11 @@ static void test_stateful_kernel_fuzzer_100k(void) {
                     uint32_t sub = fz_u32(&rng) % 3U;
                     if (sub == 0U) {
                         uint32_t to = (fz_u32(&rng) & 1U) ? (1U + (fz_u32(&rng) % 30U)) : OS_NO_WAIT;
-                        if (OS_Internal_SemWait(h, to, &ret_slots[actor]) == OS_INTERNAL_BLOCKED) {
+                        if (fz_check(actor, h, OS_Internal_SemWait(h, to, &ret_slots[actor])) == OS_INTERNAL_BLOCKED) {
                             cnt_sem_block++;
                         }
                     } else if (sub == 1U) {
-                        (void)OS_Internal_SemPost(h);
+                        (void)fz_check(actor, h, (int32_t)OS_Internal_SemPost(h));
                     } else {
                         (void)OS_SemPostFromISR(h);
                     }
@@ -1020,7 +1144,7 @@ static void test_stateful_kernel_fuzzer_100k(void) {
                     os_handle_t h = mtxs[fz_u32(&rng) % n_mtxs];
                     if ((fz_u32(&rng) % 10U) < 6U) {
                         uint32_t to = (fz_u32(&rng) % 3U == 0U) ? OS_NO_WAIT : (1U + (fz_u32(&rng) % 40U));
-                        int32_t r = OS_Internal_MutexLock(h, to, &ret_slots[actor]);
+                        int32_t r = fz_check(actor, h, OS_Internal_MutexLock(h, to, &ret_slots[actor]));
                         if (r == OS_INTERNAL_BLOCKED) {
                             cnt_mtx_block++;
                             /* Check if a 2+ level PI boost occurred (owner priority > base AND owns >=1) */
@@ -1045,11 +1169,11 @@ static void test_stateful_kernel_fuzzer_100k(void) {
                     uint32_t to = (fz_u32(&rng) & 1U) ? (1U + (fz_u32(&rng) % 25U)) : OS_NO_WAIT;
                     if (sub == 0U) {
                         io_bufs[actor] = total_ops;
-                        if (OS_Internal_QueueSend(h, &io_bufs[actor], to, &ret_slots[actor]) == OS_INTERNAL_BLOCKED) {
+                        if (fz_check(actor, h, OS_Internal_QueueSend(h, &io_bufs[actor], to, &ret_slots[actor])) == OS_INTERNAL_BLOCKED) {
                             cnt_qsend_block++;
                         }
                     } else if (sub == 1U) {
-                        if (OS_Internal_QueueRecv(h, &io_bufs[actor], to, &ret_slots[actor]) == OS_INTERNAL_BLOCKED) {
+                        if (fz_check(actor, h, OS_Internal_QueueRecv(h, &io_bufs[actor], to, &ret_slots[actor])) == OS_INTERNAL_BLOCKED) {
                             cnt_qrecv_block++;
                         }
                     } else {
@@ -1065,13 +1189,13 @@ static void test_stateful_kernel_fuzzer_100k(void) {
                         uint32_t opts = (fz_u32(&rng) & 1U) ? OS_EVENT_WAIT_ALL : OS_EVENT_WAIT_ANY;
                         if (fz_u32(&rng) & 2U) opts |= OS_EVENT_CLEAR_ON_EXIT;
                         uint32_t to = 1U + (fz_u32(&rng) % 25U);
-                        if (OS_Internal_EventWait(h, mask, opts, &io_bufs[actor], to, &ret_slots[actor]) == OS_INTERNAL_BLOCKED) {
+                        if (fz_check(actor, h, OS_Internal_EventWait(h, mask, opts, &io_bufs[actor], to, &ret_slots[actor])) == OS_INTERNAL_BLOCKED) {
                             cnt_evt_block++;
                         }
                     } else if (sub == 1U) {
-                        (void)OS_Internal_EventSet(h, mask);
+                        (void)fz_check(actor, h, (int32_t)OS_Internal_EventSet(h, mask));
                     } else if (sub == 2U) {
-                        (void)OS_Internal_EventClear(h, mask);
+                        (void)fz_check(actor, h, (int32_t)OS_Internal_EventClear(h, mask));
                     } else {
                         (void)OS_EventSetFromISR(h, mask);
                     }
@@ -1083,15 +1207,19 @@ static void test_stateful_kernel_fuzzer_100k(void) {
                     if (sub == 0U && n_sems < 4U) {
                         os_handle_t nh = OS_Internal_SemCreate(nm, 0U, 2U);
                         if (nh > 0) sems[n_sems++] = nh;
+                        fz_note_open(actor, nh);
                     } else if (sub == 1U && n_mtxs < 4U) {
                         os_handle_t nh = OS_Internal_MutexCreate(nm);
                         if (nh > 0) mtxs[n_mtxs++] = nh;
+                        fz_note_open(actor, nh);
                     } else if (sub == 2U && n_qs < 3U) {
                         os_handle_t nh = OS_Internal_QueueCreate(nm, sizeof(uint32_t), 2U);
                         if (nh > 0) qs[n_qs++] = nh;
+                        fz_note_open(actor, nh);
                     } else if (sub == 3U && n_evs < 3U) {
                         os_handle_t nh = OS_Internal_EventCreate(nm);
                         if (nh > 0) evs[n_evs++] = nh;
+                        fz_note_open(actor, nh);
                     } else if (sub == 4U && n_sems > 1U) {
                         if (OS_Internal_SemDestroy(sems[1U + (fz_u32(&rng) % (n_sems - 1U))]) == OS_OK) cnt_destroys++;
                     } else if (sub == 5U && n_mtxs > 2U) {
@@ -1111,6 +1239,7 @@ static void test_stateful_kernel_fuzzer_100k(void) {
                                               tcbs[k].wait_obj_type == OS_WAIT_MUTEX);
                     }
                     bool rst = OS_Kernel_HandleUserFault(&tcbs[victim]);
+                    g_fz_n_open[victim] = 0U;
                     if (rst) cnt_restarts++;
                     else     cnt_quarantines++;
                     for (int k = 0; k < 8; k++) {
@@ -1127,6 +1256,7 @@ static void test_stateful_kernel_fuzzer_100k(void) {
                 } else if (op < 96U && alive_user > 4U && actor < 6U) {
                     /* Clean OS_Internal_TaskExit */
                     if (OS_Internal_TaskExit() == OS_OK) cnt_exits++;
+                    g_fz_n_open[actor] = 0U;
                 } else {
                     /* Scheduler tick */
                     OS_Scheduler();
@@ -1143,11 +1273,11 @@ static void test_stateful_kernel_fuzzer_100k(void) {
     signal(SIGABRT, SIG_DFL);
 
     printf("[FUZZ-KERNEL] Seed=0x%016llX | episodes=%u (avg=%.1f ops/ep) ops=%u | "
-           "blocks(sem=%u mtx=%u qs=%u qr=%u ev=%u) to=%u odead=%u rst=%u quar=%u orph=%u pi2+=%u exit=%u dst=%u\n",
+           "blocks(sem=%u mtx=%u qs=%u qr=%u ev=%u) to=%u odead=%u rst=%u quar=%u orph=%u pi2+=%u exit=%u dst=%u denied=%u\n",
            (unsigned long long)base_seed, episodes, (double)total_ops / (double)episodes, total_ops,
            cnt_sem_block, cnt_mtx_block, cnt_qsend_block, cnt_qrecv_block, cnt_evt_block,
            cnt_timeouts, cnt_owner_dead, cnt_restarts, cnt_quarantines, cnt_orphans, cnt_pi_multilvl,
-           cnt_exits, cnt_destroys);
+           cnt_exits, cnt_destroys, g_fz_denied);
 
     /* Mandatory per-category stress minimums ensuring dense state exploration */
     assert(total_ops       >= 100000U);
@@ -1165,6 +1295,7 @@ static void test_stateful_kernel_fuzzer_100k(void) {
     assert(cnt_pi_multilvl >= 50U);
     assert(cnt_exits       >= 50U);
     assert(cnt_destroys    >= 100U);
+    assert(g_fz_denied     >= 500U);
 
     printf("[PASS] test_stateful_kernel_fuzzer_100k\n");
 }

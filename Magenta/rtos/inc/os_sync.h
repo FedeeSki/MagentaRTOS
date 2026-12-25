@@ -9,6 +9,8 @@
  *
  * All kernel IPC objects live in static kernel pools and are referenced from User Mode
  * exclusively through opaque handles (os_handle_t: [0 | type:3 | gen:20 | idx:8]).
+ * A handle only names an object: Unprivileged tasks may use it only if they created the object
+ * or found it by name (per-task access list in the TCB), so guessed handles are useless.
  * Waiter wake order for Semaphores, Mutexes, and Queues is dynamic priority-ordered
  * (FIFO among equal priorities).
  *
@@ -65,6 +67,9 @@ void        os_ipc_copy_name(char dst[OS_IPC_NAME_MAX], const char *src);
 bool        os_ipc_name_eq(const char *a, const char *b);
 bool        OS_Ipc_NameExistsLocked(const char *name);
 bool        OS_Ipc_CallerCanAccess(const os_tcb_t *caller, uint8_t ipc_flags);
+bool        OS_Ipc_CallerCanUseLocked(const os_tcb_t *caller, uint8_t type, uint8_t idx, uint8_t ipc_flags);
+void        OS_Ipc_GrantLocked(os_tcb_t *tcb, uint8_t type, uint8_t idx);
+void        OS_Ipc_GrantNewObjectLocked(os_tcb_t *creator, uint8_t type, uint8_t idx);
 bool        OS_Ipc_CallerCanDestroy(const os_tcb_t *caller, uint32_t creator_id, uint8_t ipc_flags);
 os_status_t OS_Ipc_CheckCreateQuotaLocked(const os_tcb_t *caller, uint32_t free_slots, uint32_t reserve);
 void        OS_Ipc_AccountCreateLocked(os_tcb_t *caller);

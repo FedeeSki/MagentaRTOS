@@ -159,6 +159,47 @@ bool OS_Ipc_CallerCanAccess(const os_tcb_t *caller, uint8_t ipc_flags) {
     return (ipc_flags & OS_IPC_FLAG_KERNEL_ONLY) == 0U;
 }
 
+static uint32_t ipc_access_bit(uint8_t type, uint8_t idx) {
+    uint32_t base = 0U;
+    switch (type) {
+        case OS_OBJ_SEM:   base = 0U; break;
+        case OS_OBJ_MUTEX: base = OS_MAX_SEMS; break;
+        case OS_OBJ_QUEUE: base = OS_MAX_SEMS + OS_MAX_MUTEXES; break;
+        default:           base = OS_MAX_SEMS + OS_MAX_MUTEXES + OS_MAX_QUEUES; break; /* OS_OBJ_EVENT */
+    }
+    return base + idx;
+}
+
+/* Authorizes every operation on an existing object. Knowing the handle value is not enough:
+ * an Unprivileged caller must also hold the slot in its own access list. */
+bool OS_Ipc_CallerCanUseLocked(const os_tcb_t *caller, uint8_t type, uint8_t idx, uint8_t ipc_flags) {
+    if (!OS_Ipc_CallerCanAccess(caller, ipc_flags)) {
+        return false;
+    }
+    if (caller == NULL || (caller->flags & OS_TASK_FLAG_PRIVILEGED) != 0U) {
+        return true;
+    }
+    uint32_t bit = ipc_access_bit(type, idx);
+    return (caller->ipc_access[bit / 32U] & (1UL << (bit % 32U))) != 0U;
+}
+
+void OS_Ipc_GrantLocked(os_tcb_t *tcb, uint8_t type, uint8_t idx) {
+    if (tcb != NULL) {
+        uint32_t bit = ipc_access_bit(type, idx);
+        tcb->ipc_access[bit / 32U] |= (1UL << (bit % 32U));
+    }
+}
+
+/* A new object may reuse a slot that other tasks could access: revoke it from everyone, then
+ * grant it to the creator. Called on every Create, so no Destroy path has to do it. */
+void OS_Ipc_GrantNewObjectLocked(os_tcb_t *creator, uint8_t type, uint8_t idx) {
+    uint32_t bit = ipc_access_bit(type, idx);
+    for (os_tcb_t *it = OS_Kernel_GetTaskListHead(); it != NULL; it = it->all_next) {
+        it->ipc_access[bit / 32U] &= ~(1UL << (bit % 32U));
+    }
+    OS_Ipc_GrantLocked(creator, type, idx);
+}
+
 bool OS_Ipc_NameAllowedForCaller(const char *name, const os_tcb_t *caller) {
     if (name == NULL || name[0] == '\0') {
         return true;
@@ -298,7 +339,7 @@ os_handle_t OS_Internal_IpcFind(const char *name) {
     OS_CRITICAL_STATE();
     OS_ENTER_CRITICAL();
 
-    const os_tcb_t *caller = currentTCB;
+    os_tcb_t *caller = currentTCB;
     if (caller != NULL && (caller->flags & OS_TASK_FLAG_PRIVILEGED) == 0U &&
         (caller->caps & OS_CAP_IPC_LOOKUP) == 0U) {
         OS_EXIT_CRITICAL();
@@ -311,6 +352,7 @@ os_handle_t OS_Internal_IpcFind(const char *name) {
                 OS_EXIT_CRITICAL();
                 return (os_handle_t)OS_ERR_PERM;
             }
+            OS_Ipc_GrantLocked(caller, OS_OBJ_SEM, (uint8_t)i);
             os_handle_t h = os_handle_make(OS_OBJ_SEM, g_sems[i].gen, (uint8_t)i);
             OS_EXIT_CRITICAL();
             return h;
@@ -322,6 +364,7 @@ os_handle_t OS_Internal_IpcFind(const char *name) {
                 OS_EXIT_CRITICAL();
                 return (os_handle_t)OS_ERR_PERM;
             }
+            OS_Ipc_GrantLocked(caller, OS_OBJ_MUTEX, (uint8_t)i);
             os_handle_t h = os_handle_make(OS_OBJ_MUTEX, g_mutexes[i].gen, (uint8_t)i);
             OS_EXIT_CRITICAL();
             return h;
@@ -333,6 +376,7 @@ os_handle_t OS_Internal_IpcFind(const char *name) {
                 OS_EXIT_CRITICAL();
                 return (os_handle_t)OS_ERR_PERM;
             }
+            OS_Ipc_GrantLocked(caller, OS_OBJ_EVENT, (uint8_t)i);
             os_handle_t h = os_handle_make(OS_OBJ_EVENT, g_events[i].gen, (uint8_t)i);
             OS_EXIT_CRITICAL();
             return h;
@@ -340,6 +384,9 @@ os_handle_t OS_Internal_IpcFind(const char *name) {
     }
     bool q_perm_denied = false;
     os_handle_t qh = OS_Fifo_FindByNameLocked(name, caller, &q_perm_denied);
+    if (qh > 0) {
+        OS_Ipc_GrantLocked(caller, OS_OBJ_QUEUE, os_handle_idx(qh));
+    }
     OS_EXIT_CRITICAL();
     if (q_perm_denied) {
         return (os_handle_t)OS_ERR_PERM;
@@ -482,6 +529,7 @@ static os_handle_t sem_create_common(const char *name, uint32_t initial_count,
     g_sems[idx].creator_tcb = force_shared ? NULL : caller;
     g_sems[idx].ipc_flags   = default_create_flags(caller, force_shared);
     os_ipc_copy_name(g_sems[idx].name, name);
+    OS_Ipc_GrantNewObjectLocked(force_shared ? NULL : caller, OS_OBJ_SEM, (uint8_t)idx);
     if (!force_shared) {
         OS_Ipc_AccountCreateLocked(caller);
     }
@@ -547,7 +595,7 @@ int32_t OS_Internal_SemWait(os_handle_t handle, uint32_t timeout_ms, uint32_t *r
         OS_EXIT_CRITICAL();
         return (int32_t)OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(currentTCB, sem->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(currentTCB, OS_OBJ_SEM, os_handle_idx(handle), sem->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return (int32_t)OS_ERR_PERM;
     }
@@ -594,7 +642,7 @@ static os_status_t sem_post_common(os_handle_t handle, const os_tcb_t *caller) {
         OS_EXIT_CRITICAL();
         return OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(caller, sem->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(caller, OS_OBJ_SEM, os_handle_idx(handle), sem->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return OS_ERR_PERM;
     }
@@ -774,6 +822,7 @@ static os_handle_t mutex_create_common(const char *name, os_tcb_t *caller, bool 
     g_mutexes[idx].creator_tcb = force_shared ? NULL : caller;
     g_mutexes[idx].ipc_flags   = default_create_flags(caller, force_shared);
     os_ipc_copy_name(g_mutexes[idx].name, name);
+    OS_Ipc_GrantNewObjectLocked(force_shared ? NULL : caller, OS_OBJ_MUTEX, (uint8_t)idx);
     if (!force_shared) {
         OS_Ipc_AccountCreateLocked(caller);
     }
@@ -829,7 +878,7 @@ int32_t OS_Internal_MutexLock(os_handle_t handle, uint32_t timeout_ms, uint32_t 
         OS_EXIT_CRITICAL();
         return (int32_t)OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(currentTCB, mutex->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(currentTCB, OS_OBJ_MUTEX, os_handle_idx(handle), mutex->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return (int32_t)OS_ERR_PERM;
     }
@@ -904,7 +953,7 @@ os_status_t OS_Internal_MutexUnlock(os_handle_t handle) {
         OS_EXIT_CRITICAL();
         return OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(currentTCB, mutex->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(currentTCB, OS_OBJ_MUTEX, os_handle_idx(handle), mutex->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return OS_ERR_PERM;
     }
@@ -1035,6 +1084,7 @@ bool OS_Ipc_ReclaimTaskObjectsLocked(os_tcb_t *tcb) {
     }
 
     tcb->ipc_owned_count = 0U;
+    memset(tcb->ipc_access, 0, sizeof(tcb->ipc_access)); /* A restarted task must find its objects again */
     return need_switch;
 }
 
@@ -1097,6 +1147,7 @@ static os_handle_t event_create_common(const char *name, os_tcb_t *caller, bool 
     g_events[idx].creator_tcb = force_shared ? NULL : caller;
     g_events[idx].ipc_flags   = default_create_flags(caller, force_shared);
     os_ipc_copy_name(g_events[idx].name, name);
+    OS_Ipc_GrantNewObjectLocked(force_shared ? NULL : caller, OS_OBJ_EVENT, (uint8_t)idx);
     if (!force_shared) {
         OS_Ipc_AccountCreateLocked(caller);
     }
@@ -1160,7 +1211,7 @@ static os_status_t event_set_common(os_handle_t handle, uint32_t bits, const os_
         OS_EXIT_CRITICAL();
         return OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(caller, ev->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(caller, OS_OBJ_EVENT, os_handle_idx(handle), ev->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return OS_ERR_PERM;
     }
@@ -1223,7 +1274,7 @@ os_status_t OS_Internal_EventClear(os_handle_t handle, uint32_t bits) {
         OS_EXIT_CRITICAL();
         return OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(currentTCB, ev->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(currentTCB, OS_OBJ_EVENT, os_handle_idx(handle), ev->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return OS_ERR_PERM;
     }
@@ -1249,7 +1300,7 @@ int32_t OS_Internal_EventWait(os_handle_t handle, uint32_t wait_mask, uint32_t o
         OS_EXIT_CRITICAL();
         return (int32_t)OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(currentTCB, ev->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(currentTCB, OS_OBJ_EVENT, os_handle_idx(handle), ev->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return (int32_t)OS_ERR_PERM;
     }

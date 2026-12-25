@@ -39,6 +39,7 @@ La validazione di un handle in una syscall avviene in tempo costante $O(1)$ dent
 1. Controllo `h > 0` e corrispondenza del campo `type` con la primitiva invocata (`SEM`, `MUTEX`, `QUEUE`, `EVENT`).
 2. Controllo `idx < OS_MAX_*` (con `_Static_assert` in [`os_sync.h`](../../Magenta/rtos/inc/os_sync.h) che vincola ogni pool a `1..255`).
 3. Controllo `pool[idx].in_use && pool[idx].gen == gen`.
+4. Per i task non privilegiati, controllo della **lista di accesso** del chiamante (`tcb->ipc_access`, un bit per slot): l'oggetto dev'essere stato creato dal task o trovato con `OS_IpcFind()`, altrimenti `OS_ERR_PERM` ([ADR-0008](adr/ADR-0008-per-task-ipc-access-list.md)).
 
 Quando un oggetto viene distrutto, il kernel incrementa `pool[idx].gen` (saltando lo `0` al wrap-around). Qualunque task conservi ancora il vecchio handle ottiene immediatamente `OS_ERR_INVALID_HANDLE` anche se lo stesso slot di memoria è già stato riassegnato a un nuovo oggetto.
 

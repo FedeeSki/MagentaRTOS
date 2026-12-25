@@ -183,6 +183,7 @@ static os_handle_t queue_create_common(const char *name, uint32_t item_size, uin
                                     (caller->flags & OS_TASK_FLAG_PRIVILEGED) != 0U)
                                    ? OS_IPC_FLAG_KERNEL_ONLY : OS_IPC_FLAG_NONE;
     os_ipc_copy_name(g_queues[idx].name, name);
+    OS_Ipc_GrantNewObjectLocked(force_shared ? NULL : caller, OS_OBJ_QUEUE, (uint8_t)idx);
     if (!force_shared) {
         OS_Ipc_AccountCreateLocked(caller);
     }
@@ -258,7 +259,7 @@ os_status_t OS_Internal_QueueGetItemSize(os_handle_t handle, uint32_t *out_item_
         OS_EXIT_CRITICAL();
         return OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(currentTCB, q->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(currentTCB, OS_OBJ_QUEUE, os_handle_idx(handle), q->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return OS_ERR_PERM;
     }
@@ -275,7 +276,7 @@ os_status_t OS_Internal_QueueGetStats(os_handle_t handle, uint32_t *out_count, u
         OS_EXIT_CRITICAL();
         return OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(currentTCB, q->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(currentTCB, OS_OBJ_QUEUE, os_handle_idx(handle), q->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return OS_ERR_PERM;
     }
@@ -320,7 +321,7 @@ static int32_t queue_send_common(os_handle_t handle, const void *item, uint32_t 
         OS_EXIT_CRITICAL();
         return (int32_t)OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(caller, q->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(caller, OS_OBJ_QUEUE, os_handle_idx(handle), q->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return (int32_t)OS_ERR_PERM;
     }
@@ -394,7 +395,7 @@ int32_t OS_Internal_QueueRecv(os_handle_t handle, void *out_item, uint32_t timeo
         OS_EXIT_CRITICAL();
         return (int32_t)OS_ERR_INVALID_HANDLE;
     }
-    if (!OS_Ipc_CallerCanAccess(currentTCB, q->ipc_flags)) {
+    if (!OS_Ipc_CallerCanUseLocked(currentTCB, OS_OBJ_QUEUE, os_handle_idx(handle), q->ipc_flags)) {
         OS_EXIT_CRITICAL();
         return (int32_t)OS_ERR_PERM;
     }

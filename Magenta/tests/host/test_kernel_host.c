@@ -10,6 +10,7 @@
  */
 #define _GNU_SOURCE
 #include "magenta.h"
+#include "host_ipc_open.h"
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
@@ -334,6 +335,7 @@ static void test_priority_inheritance_and_task_exit(void) {
     assert(OS_TaskCreate(&tL, "L", dummy_task, sL, sizeof(sL), 5) == OS_OK);
     assert(OS_TaskCreate(&tM, "M", dummy_task, sM, sizeof(sM), 15) == OS_OK);
     assert(OS_TaskCreate(&tH, "H", dummy_task, sH, sizeof(sH), 25) == OS_OK);
+    host_open_named_all();
 
     /* Start H, make H sleep 2 ticks; M sleeps 2 ticks; L runs and takes mutex */
     OS_Scheduler(); assert(currentTCB == &tH);
@@ -402,6 +404,7 @@ static void test_priority_inheritance_and_task_exit(void) {
     assert(OS_TaskCreate(&tn1, "N1", dummy_task, sn1, sizeof(sn1), 5) == OS_OK);
     assert(OS_TaskCreate(&tn2, "N2", dummy_task, sn2, sizeof(sn2), 15) == OS_OK);
     assert(OS_TaskCreate(&tn3, "N3", dummy_task, sn3, sizeof(sn3), 25) == OS_OK);
+    host_open_named_all();
 
     /* Let N1 acquire m1 & m2 */
     currentTCB = &tn1; tn1.state = OS_TASK_STATE_RUNNING;
@@ -937,6 +940,7 @@ static void test_fault_containment_recovery_and_ssh_abort(void) {
 
     /* 2. Non-restartable task faults while holding mutex + owning a sem -> quarantined & OS_ERR_OWNER_DEAD */
     os_handle_t sh_mtx = OS_Kernel_MutexCreateShared("flt_mtx");
+    host_open_named_all();
     currentTCB = &tNoRst; tNoRst.state = OS_TASK_STATE_RUNNING;
     os_handle_t u_sem = OS_Internal_SemCreate("flt_sem", 0U, 1U);
     assert(u_sem > 0 && tNoRst.ipc_owned_count == 1U);

@@ -374,13 +374,27 @@ void Task_CapTest_Entry(void) {
     os_status_t d1       = OS_SemDestroy(s1);
     os_status_t d2       = OS_SemDestroy(s2);
 
+    /* Guess the handles of boot-created mutexes (gen = 1): live ones must all be denied */
+    uint32_t n_denied = 0U;
+    bool guess_ok = true;
+    volatile uint32_t gen = 1U; /* As a constant, the handle 0x20000100 looks like an SRAM pointer to the ELF check */
+    for (uint32_t i = 0U; i < OS_MAX_MUTEXES; i++) {
+        os_status_t r = OS_MutexLock(os_handle_make(OS_OBJ_MUTEX, gen, (uint8_t)i), OS_NO_WAIT);
+        if (r == OS_ERR_PERM) {
+            n_denied++;
+        } else if (r != OS_ERR_INVALID_HANDLE) {
+            guess_ok = false;
+        }
+    }
+
     bool ok = (r_find == (os_handle_t)OS_ERR_PERM) &&
               (r_lock == OS_ERR_PERM) &&
               (r_reb  == OS_ERR_PERM) &&
               (r_g14  == OS_OK) &&
               (r_g15  == OS_ERR_PERM) &&
               (s1 > 0 && s2 > 0 && s3 == (os_handle_t)OS_ERR_NO_MEM) &&
-              (d1 == OS_OK && d2 == OS_OK);
+              (d1 == OS_OK && d2 == OS_OK) &&
+              guess_ok && (n_denied >= 2U);
     uint32_t code = ok ? 0x301U : 0xDEAD301U;
     (void)OS_QueueSend(resq, &code, OS_WAIT_FOREVER);
 }

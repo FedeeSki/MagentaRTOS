@@ -13,6 +13,7 @@
  */
 #define _GNU_SOURCE
 #include "magenta.h"
+#include "host_ipc_open.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -157,6 +158,7 @@ static void test_sleep_list_middle_removal_and_ret_slot(void) {
     assert(OS_TaskCreate(&t3, "S3", dummy, s3, sizeof(s3), 12) == OS_OK);
 
     os_handle_t sem = OS_Kernel_SemCreate("mid_sem", 0U, 4U);
+    host_open_named_all();
     uint32_t ret1 = 0xDEADBEEFUL, ret2 = 0xDEADBEEFUL, ret3 = 0xDEADBEEFUL;
 
     /* Put 3 tasks in sleep_list at ticks 10, 20, 30 */
@@ -205,6 +207,7 @@ static void test_sem_timeout_destroy_and_dynamic_pi_wake(void) {
 
     os_handle_t sem = OS_Kernel_SemCreate("sem_dyn", 0U, 2U);
     os_handle_t mtx = OS_Kernel_MutexCreate("mtx_dyn");
+    host_open_named_all();
 
     /* OS_NO_WAIT on empty sem returns OS_ERR_TIMEOUT */
     currentTCB = &tA; tA.state = OS_TASK_STATE_RUNNING;
@@ -236,6 +239,7 @@ static void test_sem_timeout_destroy_and_dynamic_pi_wake(void) {
 
     /* Reuse slot immediately before tick 5 expires -> new sem must not be disturbed */
     os_handle_t sem2 = OS_Kernel_SemCreate("sem_dyn", 0U, 2U);
+    host_open_named_all();
     assert(sem2 > 0 && sem2 != sem);
     for (int i = 0; i < 10; i++) (void)OS_Time_Update();
     assert_ready_invariants();
@@ -255,6 +259,7 @@ static void test_transitive_pi_deadlock_and_timeout_unwind(void) {
 
     os_handle_t m1 = OS_Kernel_MutexCreate("M1");
     os_handle_t m2 = OS_Kernel_MutexCreate("M2");
+    host_open_named_all();
 
     /* L takes M1 (recursive x2), Mid takes M2 */
     currentTCB = &tL; tL.state = OS_TASK_STATE_RUNNING;
@@ -345,6 +350,7 @@ static void test_message_queues_fifo_handoff_timeout_destroy(void) {
     assert(OS_Kernel_QueueCreate("bad3", 64U, 9U) == (os_handle_t)OS_ERR_PARAM); /* 576 > 512 */
 
     os_handle_t q = OS_Kernel_QueueCreate("q_test", sizeof(uint32_t), 2U);
+    host_open_named_all();
     assert(q > 0);
 
     /* Empty queue recv with OS_NO_WAIT -> OS_ERR_TIMEOUT */
@@ -396,6 +402,7 @@ static void test_message_queues_fifo_handoff_timeout_destroy(void) {
 
     /* Reuse slot with a full queue and destroy with blocked sender */
     os_handle_t q2 = OS_Kernel_QueueCreate("q_test", sizeof(uint32_t), 1U);
+    host_open_named_all();
     assert(q2 > 0 && q2 != q);
     assert(OS_Internal_QueueSend(q2, &v1, OS_NO_WAIT, NULL) == OS_OK);
     currentTCB = &tP1; tP1.state = OS_TASK_STATE_RUNNING;
@@ -419,6 +426,7 @@ static void test_event_flags_broadcast_clear_timeout_destroy(void) {
     assert(OS_TaskCreate(&t3, "E3", dummy, s3, sizeof(s3), 14) == OS_OK);
 
     os_handle_t ev = OS_Kernel_EventCreate("evt_test");
+    host_open_named_all();
     assert(ev > 0);
 
     uint32_t out1 = 0U, out2 = 0U, out3 = 0U;
@@ -467,6 +475,7 @@ static void test_event_flags_broadcast_clear_timeout_destroy(void) {
     assert(t1.state == OS_TASK_STATE_READY && t1.wait_result == OS_ERR_DESTROYED);
     assert(!t1.in_sleep_list);
     os_handle_t ev2 = OS_Kernel_EventCreate("evt_test");
+    host_open_named_all();
     assert(ev2 > 0 && ev2 != ev);
     for (int i = 0; i < 8; i++) (void)OS_Time_Update();
 
@@ -504,6 +513,7 @@ static void test_pendsv_preemption_semantics(void) {
     os_handle_t sem = OS_Kernel_SemCreate("p_sem", 0U, 2U);
     os_handle_t q   = OS_Kernel_QueueCreate("p_q", sizeof(uint32_t), 2U);
     os_handle_t ev  = OS_Kernel_EventCreate("p_ev");
+    host_open_named_all();
 
     /* Block High on sem so only Low(5), PeerA(10), PeerB(10) are ready */
     currentTCB = &tH; tH.state = OS_TASK_STATE_RUNNING;
@@ -655,6 +665,7 @@ static void test_syscall_ipc_dispatch_and_blocking_out(void) {
     currentTCB = &tU; tU.state = OS_TASK_STATE_RUNNING;
     os_handle_t q  = OS_Kernel_QueueCreate("svc_q", sizeof(uint32_t), 2U);
     os_handle_t ev = OS_Kernel_EventCreate("svc_ev");
+    host_open_named_all();
     assert(q > 0 && ev > 0);
 
     /* &sU[240] is inside [stack_base+104, stack_top) BUT below frame (&sU[256]) -> REJECTED! */
@@ -1035,8 +1046,10 @@ static void test_phase4_acl_quotas_reserve_reclaim_and_owner_dead(void) {
 
     /* User B blocks on r_sem; User C holds r_mbusy */
     currentTCB = &tB; tB.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_IpcFind("r_sem") == r_sem);
     assert(OS_Internal_SemWait(r_sem, OS_WAIT_FOREVER, NULL) == OS_INTERNAL_BLOCKED);
     currentTCB = &tC; tC.state = OS_TASK_STATE_RUNNING;
+    assert(OS_Internal_IpcFind("r_mbusy") == r_mbusy);
     assert(OS_Internal_MutexLock(r_mbusy, OS_NO_WAIT, NULL) == OS_OK);
 
     /* User A exits -> reclaims r_sem, r_q, r_ev, r_mfree; orphans r_mbusy and frees its name! */
@@ -1064,6 +1077,7 @@ static void test_phase4_acl_quotas_reserve_reclaim_and_owner_dead(void) {
     os_handle_t m_with_waiter = OS_Kernel_MutexCreateShared("m_dead_w");
     os_handle_t m_no_waiter   = OS_Kernel_MutexCreateShared("m_dead_nw");
     assert(m_with_waiter > 0 && m_no_waiter > 0);
+    host_open_named_all();
 
     currentTCB = &tC; tC.state = OS_TASK_STATE_RUNNING;
     assert(OS_Internal_MutexLock(m_with_waiter, OS_NO_WAIT, NULL) == OS_OK);

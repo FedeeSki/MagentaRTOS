@@ -34,6 +34,7 @@ Ogni decisione progettuale rilevante è registrata con contesto, alternative val
 - [ADR-0005: Domini MPU PMSAv8, Capability per-Task, FPU Scrubbing e Fault Containment](adr/ADR-0005-mpu-domains-capabilities-and-fault-containment.md)
 - [ADR-0006: Scambio Chiavi SSHv2 Post-Quantum Ibrido `mlkem768x25519-sha256`](adr/ADR-0006-post-quantum-sshv2-mlkem768x25519.md)
 - [ADR-0007: MagentaFS, Shell POSIX, Editor `nano` e Runtime C in User Mode](adr/ADR-0007-magentafs-nano-and-userland-c-runtime.md)
+- [ADR-0008: Lista di Accesso IPC per Task](adr/ADR-0008-per-task-ipc-access-list.md)
 
 ---
 

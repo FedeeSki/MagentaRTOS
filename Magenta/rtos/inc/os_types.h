@@ -54,6 +54,10 @@ typedef int32_t  os_handle_t;
 #endif
 #define OS_IPC_NAME_MAX            16U
 
+/* Per-task IPC access list size: one bit for every slot of the four kernel object pools */
+#define OS_IPC_ACCESS_SLOTS        (OS_MAX_SEMS + OS_MAX_MUTEXES + OS_MAX_QUEUES + OS_MAX_EVENTS)
+#define OS_IPC_ACCESS_WORDS        ((OS_IPC_ACCESS_SLOTS + 31U) / 32U)
+
 /* Per-task IPC quota & privileged pool reserve (Phase 4 anti-DoS) */
 #define OS_IPC_DEFAULT_USER_QUOTA  4U
 #define OS_IPC_QUOTA_UNLIMITED     0xFFU
@@ -321,6 +325,9 @@ typedef struct os_tcb {
     uint8_t          mpu_region_count;
     uint8_t          reserved_mpu[3];
     uint32_t         slice_us;         /* CPU time used in the current Round-Robin turn */
+
+    /* --- Per-task IPC access list: one bit per kernel pool slot (see OS_Ipc_CallerCanUseLocked) --- */
+    uint32_t         ipc_access[OS_IPC_ACCESS_WORDS];
 } os_tcb_t;
 
 /* User-space DTO for SYSCALL_GET_TASK_INFO / SYSCALL_GET_SELF_INFO (no kernel pointers!) */
