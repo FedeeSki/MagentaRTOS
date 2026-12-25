@@ -1,4 +1,5 @@
 #include "async_context_magenta.h"
+#include "rx_budget.h"
 #include "pico/async_context_base.h"
 #include "pico/cyw43_arch.h"
 #include "pico/cyw43_driver.h"
@@ -25,6 +26,8 @@ static async_context_t * volatile g_lwip_ctx = NULL;
 static os_handle_t g_tcpip_blocker_sem = OS_HANDLE_INVALID;
 static bool g_lwip_initialized = false;
 static bool g_async_init_used = false;
+static rx_budget_t g_rx_budget;        /* Touched only by Task_Cyw43 */
+static bool g_rx_draining = false;     /* Written only by Task_Cyw43 under the context lock */
 
 static const async_context_type_t g_magenta_async_vtable;
 
@@ -104,6 +107,45 @@ static void async_context_magenta_release_lock(async_context_t *self_base) {
     if (do_wakeup) {
         async_context_magenta_wake_up(self_base);
     }
+}
+
+/* =========================================================================
+ * CPU budget of Task_Cyw43
+ *
+ * The driver drains the chip in a loop that ends only when no packet is left, holding the lwIP core
+ * lock at a priority above tcpip_thread: sustained traffic would starve every task below. The linker
+ * wraps that loop and its per-packet callback, so the task can stop between two packets.
+ * ========================================================================= */
+void __real_cyw43_ll_process_packets(cyw43_ll_t *ll);
+void __wrap_cyw43_ll_process_packets(cyw43_ll_t *ll);
+void __real_cyw43_cb_process_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf);
+void __wrap_cyw43_cb_process_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf);
+
+void __wrap_cyw43_ll_process_packets(cyw43_ll_t *ll) {
+    g_rx_draining = true;
+    __real_cyw43_ll_process_packets(ll);
+    g_rx_draining = false;
+}
+
+void __wrap_cyw43_cb_process_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf) {
+    __real_cyw43_cb_process_ethernet(cb_data, itf, len, buf);
+
+    /* The same callback also runs while an ioctl waits for its reply: the lock must be kept there */
+    async_context_magenta_t *self = &g_default_ctx;
+    if (!g_rx_draining || currentTCB != self->task_tcb || self->nesting != 1U) {
+        return;
+    }
+    uint32_t rest_ms = rx_budget_charge(&g_rx_budget, time_us_32());
+    if (rest_ms == 0U) {
+        return;
+    }
+    /* Plain unlock: async_context_magenta_release_lock() would run the pending workers again */
+    self->lock_owner = NULL;
+    self->nesting--;
+    (void)OS_MutexUnlock(self->lock_mutex);
+    OS_Delay(rest_ms);
+    async_context_magenta_acquire_lock_blocking(&self->core);
+    rx_budget_start(&g_rx_budget, time_us_32());
 }
 
 typedef struct {
@@ -249,8 +291,13 @@ static void async_context_magenta_task(uintptr_t vself) {
             break;
         }
         async_context_magenta_acquire_lock_blocking(&self->core);
+        rx_budget_start(&g_rx_budget, time_us_32());
         process_under_lock(self);
         async_context_magenta_release_lock(&self->core);
+        uint32_t rest_ms = rx_budget_charge(&g_rx_budget, time_us_32());
+        if (rest_ms > 0U) {
+            OS_Delay(rest_ms);
+        }
     }
 
     if (self->task_complete_sem > 0) {

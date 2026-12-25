@@ -798,7 +798,32 @@ bool ssh_crypto_selftest_with_scratch(uint8_t ek_buf[MLKEM768_EK_BYTES],
         return false;
     }
 
-    /* 3. X25519 RFC 7748 Section 6.1 KAT (verifies exact LE wire byte order!) */
+    /* 3. AES-128-CTR NIST SP 800-38A F.5.1, split off block boundaries to check the kept keystream */
+    static const uint8_t aes_key[16] = {
+        0x2b,0x7e,0x15,0x16,0x28,0xae,0xd2,0xa6,0xab,0xf7,0x15,0x88,0x09,0xcf,0x4f,0x3c
+    };
+    static const uint8_t aes_ctr[16] = {
+        0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9,0xfa,0xfb,0xfc,0xfd,0xfe,0xff
+    };
+    static const uint8_t aes_pt[32] = {
+        0x6b,0xc1,0xbe,0xe2,0x2e,0x40,0x9f,0x96,0xe9,0x3d,0x7e,0x11,0x73,0x93,0x17,0x2a,
+        0xae,0x2d,0x8a,0x57,0x1e,0x03,0xac,0x9c,0x9e,0xb7,0x6f,0xac,0x45,0xaf,0x8e,0x51
+    };
+    static const uint8_t exp_aes_ct[32] = {
+        0x87,0x4d,0x61,0x91,0xb6,0x20,0xe3,0x26,0x1b,0xef,0x68,0x64,0x99,0x0d,0xb6,0xce,
+        0x98,0x06,0xf6,0x6b,0x79,0x70,0xfd,0xff,0x86,0x17,0x18,0x7b,0xb9,0xff,0xfd,0xff
+    };
+    ssh_aes_ctr_state_t aes_st;
+    ssh_aes_ctr_init(&aes_st, aes_key, aes_ctr);
+    bool aes_ok = ssh_aes_ctr_crypt(&aes_st, aes_pt, digest, 5U) &&
+                  ssh_aes_ctr_crypt(&aes_st, aes_pt + 5, digest + 5, 27U) &&
+                  ssh_ct_memeq(digest, exp_aes_ct, 32U);
+    ssh_crypto_zeroize(&aes_st, sizeof(aes_st));
+    if (!aes_ok) {
+        return false;
+    }
+
+    /* 4. X25519 RFC 7748 Section 6.1 KAT (verifies exact LE wire byte order!) */
     static const uint8_t alice_priv[32] = {
         0x77,0x07,0x6d,0x0a,0x73,0x18,0xa5,0x7d,0x3c,0x16,0xc1,0x72,0x51,0xb2,0x66,0x45,
         0xdf,0x4c,0x2f,0x87,0xeb,0xc0,0x99,0x2a,0xb1,0x77,0xfb,0xa5,0x1d,0xb9,0x2c,0x2a
@@ -816,7 +841,7 @@ bool ssh_crypto_selftest_with_scratch(uint8_t ek_buf[MLKEM768_EK_BYTES],
         return false;
     }
 
-    /* 4. ECDSA P-256 ephemeral keygen + SSH sign + SSH verify (and bad-msg reject) */
+    /* 5. ECDSA P-256 ephemeral keygen + SSH sign + SSH verify (and bad-msg reject) */
     ssh_p256_keypair_t kp;
     if (!ssh_crypto_p256_gen_ephemeral(&kp)) {
         return false;
@@ -833,7 +858,7 @@ bool ssh_crypto_selftest_with_scratch(uint8_t ek_buf[MLKEM768_EK_BYTES],
     }
 
     /*
-     * 5. ML-KEM-768 deterministic KAT (FIPS 203 KeyGen/Encaps/Decaps + Implicit Rejection + §7.2 check)
+     * 6. ML-KEM-768 deterministic KAT (FIPS 203 KeyGen/Encaps/Decaps + Implicit Rejection + §7.2 check)
      * Provenance: cross-verified against OpenSSL 3.5.5 native ML-KEM-768 (hexseed/hexikme).
      * Runs outside g_crypto_mutex using caller-provided scratch buffers (zero extra BSS/stack).
      */

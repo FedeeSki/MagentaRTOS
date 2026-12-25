@@ -139,6 +139,7 @@ gcc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-po
     Magenta/rtos/src/os_mpu.c \
     Magenta/net/lwip/arch/sys_arch.c \
     Magenta/net/net_manager.c \
+    Magenta/net/tcp_isn.c \
     -o "${TMP_DIR}/test_ipc_host"
 "${TMP_DIR}/test_ipc_host"
 
@@ -269,7 +270,7 @@ for src in \
         -c "${REPO_ROOT}/${src}" -o "${COV_OBJ}/${base}.o"
 done
 
-for src in Magenta/net/lwip/arch/sys_arch.c Magenta/net/net_manager.c; do
+for src in Magenta/net/lwip/arch/sys_arch.c Magenta/net/net_manager.c Magenta/net/tcp_isn.c; do
     base="$(basename "${src}" .c)"
     gcc "${COV_FLAGS[@]}" -IMagenta/rtos/inc -IMagenta/rtos/port \
         -IMagenta/net -IMagenta/net/lwip -IMagenta/net/lwip/arch \
@@ -298,7 +299,7 @@ gcc -O0 -g -DMAGENTA_HOST_TEST -DMAGENTA_TEST_SYS_ARCH \
     -IMagenta/rtos/inc -IMagenta/rtos/port -IMagenta/net -IMagenta/net/lwip -IMagenta/net/lwip/arch \
     -c "${REPO_ROOT}/Magenta/tests/host/test_ipc_host.c" -o "${COV_DIR}/test_ipc_host.o"
 gcc --coverage -fprofile-update=atomic "${COV_DIR}/test_ipc_host.o" "${CORE_OBJS[@]}" \
-    "${COV_OBJ}/sys_arch.o" "${COV_OBJ}/net_manager.o" -o "${COV_DIR}/cov_ipc"
+    "${COV_OBJ}/sys_arch.o" "${COV_OBJ}/net_manager.o" "${COV_OBJ}/tcp_isn.o" -o "${COV_DIR}/cov_ipc"
 
 gcc -O0 -g -DMAGENTA_HOST_TEST -IMagenta/rtos/inc -IMagenta/rtos/port \
     -c "${REPO_ROOT}/Magenta/tests/host/test_l3_adversarial_host.c" -o "${COV_DIR}/test_l3_adversarial_host.o"

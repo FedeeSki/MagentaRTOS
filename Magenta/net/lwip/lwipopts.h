@@ -80,6 +80,9 @@
 #define DEFAULT_THREAD_STACKSIZE        4096
 #define DEFAULT_THREAD_PRIO             10
 
+/* Keyed TCP initial sequence numbers: lwIP's default ones can be guessed */
+#define LWIP_HOOK_FILENAME              "lwip_hooks.h"
+
 /* Checksums */
 #define CHECKSUM_GEN_IP                 1
 #define CHECKSUM_GEN_UDP                1

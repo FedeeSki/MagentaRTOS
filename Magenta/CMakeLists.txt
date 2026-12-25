@@ -94,6 +94,7 @@ if("${TEST}" STREQUAL "L3")
         net/cyw43/async_context_magenta.c
         net/lwip/arch/sys_arch.c
         net/net_manager.c
+        net/tcp_isn.c
         net/ssh/mlkem768.c
         net/ssh/ssh_crypto.c
         net/ssh/ssh_server.c
@@ -173,6 +174,11 @@ if("${TEST}" STREQUAL "L3")
         pico_mbedtls_headers
         pico_sha256
         pico_rand
+    )
+    # CPU budget of Task_Cyw43: hooks into the unbounded receive loop of the radio driver
+    target_link_options(Magenta PRIVATE
+        "LINKER:--wrap=cyw43_ll_process_packets"
+        "LINKER:--wrap=cyw43_cb_process_ethernet"
     )
 endif()
 

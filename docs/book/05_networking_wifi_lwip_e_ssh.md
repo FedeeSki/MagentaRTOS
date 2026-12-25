@@ -63,6 +63,10 @@ Se entrambi i consumatori aspettassero sullo stesso bit con `OS_EVENT_CLEAR_ON_E
 - `ASYNC_BIT_WORK_TASK` (`1 << 0`): atteso e azzerato esclusivamente da `Task_Cyw43`.
 - `ASYNC_BIT_WORK_WAITER` (`1 << 1`): atteso e azzerato esclusivamente dai chiamanti di `wait_for_work_until()`.
 
+`Task_Cyw43` ha un budget di CPU (`net/cyw43/rx_budget.h`): dopo `5 ms` di lavoro accumulato rilascia il lock e si sospende finché il conto non torna a zero, quindi non supera metà della CPU nemmeno sotto traffico continuo. Il ciclo di ricezione dell'SDK non ha un limite proprio e viene intercettato con `--wrap` del linker, senza modificare il Pico SDK.
+
+I numeri di sequenza iniziali di TCP sono generati da `net/tcp_isn.c` secondo RFC 9293 §3.4.1 (SipHash-2-4 con chiave casuale scelta all'avvio), al posto di quelli prevedibili di lwIP.
+
 Inoltre disabilitiamo i log diretti del driver radio (`PICO_CYW43_LOGGING_ENABLED = 0`), garantendo che `Task_Cyw43` non chiami mai `printf()` su `stdio_usb` e non contenda mai il mutex di `Task_Console` (verificato dal gate `[NO-PRINTF-NET]` in [`Magenta/scripts/run_host_tests.sh`](../../Magenta/scripts/run_host_tests.sh)).
 
 ---
@@ -113,9 +117,10 @@ In [`Magenta/net/ssh/magenta_mbedtls_config.h`](../../Magenta/net/ssh/magenta_mb
 
 ### 5.4.2 Primitive verificate con Known-Answer Tests (KAT)
 
-All'avvio del sistema, prima di aprire qualsiasi porta di rete, `ssh_crypto_selftest()` esegue quattro test noti direttamente sull'hardware RP2350:
+All'avvio del sistema, prima di aprire qualsiasi porta di rete, `ssh_crypto_selftest()` esegue cinque test noti direttamente sull'hardware RP2350:
 - **SHA-256** (NIST FIPS 180-4, vettore `"abc"` sull'acceleratore `0x400F8000`).
 - **HMAC-SHA2-256** (RFC 4231 Test Case 2, `"Jefe"` / `"what do ya want for nothing?"`).
+- **AES-128-CTR** (NIST SP 800-38A F.5.1, in due chiamate non allineate al blocco).
 - **X25519** (RFC 7748 §6.1, con clamping `decodeScalar25519` §5 e verifica esatta dell'ordine little-endian dei 32 byte sul filo + rigetto di segreti all-zero da punti di basso ordine).
 - **ECDSA NIST P-256** (generazione chiave effimera, firma formato wire RFC 5656, verifica positiva e verifica negativa su messaggio alterato).
 

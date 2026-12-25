@@ -14,6 +14,10 @@
 #define _GNU_SOURCE
 #include "magenta.h"
 #include "host_ipc_open.h"
+#ifdef MAGENTA_TEST_SYS_ARCH
+#include "cyw43/rx_budget.h"
+#include "tcp_isn.h"
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -854,6 +858,57 @@ static void test_lwip_sys_arch_host(void) {
 
 #include "net_manager.h"
 
+static void test_tcp_isn_host(void) {
+    /* Reference vectors of the SipHash authors: key 00..0f, message 00, 01, ... */
+    const uint64_t key[2] = { 0x0706050403020100ULL, 0x0f0e0d0c0b0a0908ULL };
+    uint8_t msg[15];
+    for (uint8_t i = 0U; i < sizeof(msg); i++) {
+        msg[i] = i;
+    }
+    assert(OS_Net_SipHash24(key, msg, 0U)  == 0x726fdb47dd0e0e31ULL);
+    assert(OS_Net_SipHash24(key, msg, 8U)  == 0x93f5f5799a932462ULL);
+    assert(OS_Net_SipHash24(key, msg, 15U) == 0xa129ca6149be45e5ULL);
+
+    /* Same connection: advances with the 4 us clock. Any other endpoint or key: unrelated value */
+    const uint64_t key2[2] = { key[0] ^ 1U, key[1] };
+    uint32_t a = OS_Net_TcpIsn(key, 1U, 22U, 2U, 50000U, 4000U);
+    assert(OS_Net_TcpIsn(key, 1U, 22U, 2U, 50000U, 8000U) - a == 1000U);
+    assert(OS_Net_TcpIsn(key,  1U, 22U, 2U, 50001U, 4000U) != a);
+    assert(OS_Net_TcpIsn(key,  1U, 22U, 3U, 50000U, 4000U) != a);
+    assert(OS_Net_TcpIsn(key,  1U, 23U, 2U, 50000U, 4000U) != a);
+    assert(OS_Net_TcpIsn(key,  9U, 22U, 2U, 50000U, 4000U) != a);
+    assert(OS_Net_TcpIsn(key2, 1U, 22U, 2U, 50000U, 4000U) != a);
+    printf("[PASS] test_tcp_isn_host\n");
+}
+
+static void test_rx_budget_host(void) {
+    /* Endless traffic, clock wrap included: the task keeps at most half of the CPU in the long run */
+    rx_budget_t b = { 0U, 0U };
+    uint32_t now = 0xFFFF0000U, t0 = now, busy = 0U, streak = 0U;
+    rx_budget_start(&b, now);
+    for (uint32_t i = 0U; i < 100000U; i++) {
+        uint32_t cost = 50U + (i * 37U) % 700U;
+        now += cost; busy += cost; streak += cost;
+        uint32_t rest = rx_budget_charge(&b, now);
+        assert(streak < RX_BUDGET_MAX_US + 750U);
+        if (rest > 0U) {
+            now += rest * 1000U;
+            rx_budget_start(&b, now);
+            assert(b.level_us == 0U);
+            streak = 0U;
+        }
+        assert(busy <= (now - t0) / 2U + RX_BUDGET_MAX_US + 750U);
+    }
+    /* Ordinary bursts with pauses at least as long are never slowed down */
+    for (uint32_t i = 0U; i < 1000U; i++) {
+        now += 4000U;
+        rx_budget_start(&b, now);
+        now += 3900U;
+        assert(rx_budget_charge(&b, now) == 0U);
+    }
+    printf("[PASS] test_rx_budget_host\n");
+}
+
 static void test_wifi_reconnect_fsm_host(void) {
     os_wifi_fsm_t fsm;
     memset(&fsm, 0, sizeof(fsm));
@@ -1123,6 +1178,8 @@ int main(void) {
 #ifdef MAGENTA_TEST_SYS_ARCH
     test_lwip_sys_arch_host();
     test_wifi_reconnect_fsm_host();
+    test_tcp_isn_host();
+    test_rx_budget_host();
 #endif
     printf("ALL IPC HOST TESTS PASSED!\n");
     return 0;
