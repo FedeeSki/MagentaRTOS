@@ -1,0 +1,69 @@
+<p>Questo è il minimo di assembly necessario per leggere il codice di basso livello del libro. Riguarda il Cortex-M33 e il suo insieme di istruzioni, Thumb-2. Il riferimento normativo è il manuale dell'architettura [@armv8m].</p>
+
+<h2 id="registri">Registri</h2>
+<table id="tab-registri">
+<caption>I registri e il loro ruolo nella convenzione di chiamata [@aapcs]</caption>
+<thead><tr><th>Registro</th><th>Ruolo</th><th>Chi lo conserva</th></tr></thead>
+<tbody>
+<tr><td><code>R0</code>–<code>R3</code></td><td>primi quattro argomenti; <code>R0</code> (e <code>R1</code>) il risultato</td><td>chi chiama</td></tr>
+<tr><td><code>R4</code>–<code>R11</code></td><td>variabili che sopravvivono alle chiamate</td><td>chi è chiamato</td></tr>
+<tr><td><code>R12</code></td><td>appoggio</td><td>chi chiama</td></tr>
+<tr><td><code>SP</code> (<code>R13</code>)</td><td>cima dello stack; è <code>MSP</code> o <code>PSP</code></td><td>chi è chiamato</td></tr>
+<tr><td><code>LR</code> (<code>R14</code>)</td><td>indirizzo di ritorno; in un'eccezione, il codice <code>EXC_RETURN</code></td><td>chi è chiamato, se chiama altri</td></tr>
+<tr><td><code>PC</code> (<code>R15</code>)</td><td>istruzione da eseguire</td><td>—</td></tr>
+<tr><td><code>xPSR</code></td><td>bit <code>N Z C V</code> dell'ultimo confronto, numero dell'eccezione in corso</td><td>—</td></tr>
+<tr><td><code>S0</code>–<code>S15</code> / <code>S16</code>–<code>S31</code></td><td>registri in virgola mobile</td><td>chi chiama / chi è chiamato</td></tr>
+</tbody></table>
+<p>All'ingresso di un'eccezione l'hardware salva da solo <code>R0</code>–<code>R3</code>, <code>R12</code>, <code>LR</code>, <code>PC</code> e <code>xPSR</code>: sono i registri che una funzione C avrebbe il diritto di sporcare. Il software salva gli altri ([[cap:5]]).</p>
+
+<h2 id="istruzioni">Istruzioni</h2>
+<table id="tab-istruzioni">
+<caption>Le istruzioni che compaiono nel libro</caption>
+<thead><tr><th>Istruzione</th><th>Che cosa fa</th></tr></thead>
+<tbody>
+<tr><td><code>MOV Rd, Rn</code> · <code>ADD Rd, Rn, Rm</code> · <code>SUB</code> · <code>ORR</code></td><td>copia e operazioni tra registri</td></tr>
+<tr><td><code>LDR Rd, [Rn, #k]</code> · <code>STR</code></td><td>legge e scrive una parola all'indirizzo <code>Rn + k</code>; con <code>B</code> un byte, con <code>SB</code> un byte con segno</td></tr>
+<tr><td><code>LDR Rd, =simbolo</code></td><td>carica l'indirizzo o la costante</td></tr>
+<tr><td><code>STMDB R0!, {…}</code> · <code>LDMIA R0!, {…}</code></td><td>salva più registri scendendo, li rilegge salendo, aggiornando <code>R0</code></td></tr>
+<tr><td><code>PUSH</code> · <code>POP</code></td><td>lo stesso sullo stack corrente</td></tr>
+<tr><td><code>VSTMDB</code> · <code>VLDMIA</code></td><td>lo stesso per i registri in virgola mobile</td></tr>
+<tr><td><code>CMP</code> · <code>TST</code></td><td>confronta per sottrazione o per AND, impostando solo i bit di condizione</td></tr>
+<tr><td><code>BEQ BNE BLO BHI</code></td><td>salta se uguale, diverso, minore o maggiore senza segno</td></tr>
+<tr><td><code>ITE NE</code></td><td>rende condizionali le due istruzioni successive: la prima se vale <code>NE</code>, la seconda altrimenti</td></tr>
+<tr><td><code>BL f</code> · <code>BX LR</code></td><td>chiama (salvando il ritorno in <code>LR</code>) e ritorna</td></tr>
+<tr><td><code>MRS</code> · <code>MSR</code></td><td>legge e scrive i registri speciali: <code>PSP</code>, <code>BASEPRI</code>, <code>CONTROL</code>, <code>PSPLIM</code></td></tr>
+<tr><td><code>CPSID i</code> · <code>CPSIE i</code></td><td>disabilita e riabilita le interruzioni (<code>PRIMASK</code>)</td></tr>
+<tr><td><code>DMB</code> · <code>DSB</code> · <code>ISB</code></td><td>barriere: ordine degli accessi, completamento, svuotamento della pipeline</td></tr>
+<tr><td><code>SVC #n</code></td><td>eccezione voluta: la porta delle system call</td></tr>
+<tr><td><code>WFI</code></td><td>attende un'interruzione</td></tr>
+<tr><td><code>CLZ Rd, Rn</code></td><td>conta gli zeri in testa: serve allo scheduler</td></tr>
+<tr><td><code>SXTB16</code> · <code>SADD16</code> · <code>SMLAD</code></td><td>istruzioni DSP su due mezze parole ([[cap:25]])</td></tr>
+</tbody></table>
+
+<h2 id="esempio">Da C ad assembly</h2>
+<p>Una somma di vettore, compilata con <code>arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -O2</code>:</p>
+<pre tabindex="0"><code>uint32_t somma(const uint32_t *v, uint32_t n) {   // v in R0, n in R1
+    uint32_t s = 0;
+    for (uint32_t i = 0; i &lt; n; i++) s += v[i];
+    return s;                                      // risultato in R0
+}</code></pre>
+<pre tabindex="0"><code>somma:
+    mov   r3, r0              @ r3 = puntatore
+    cbz   r1, .L4             @ se n == 0, salta
+    movs  r0, #0              @ s = 0
+    subs  r3, r3, #4
+    add   r1, r3, r1, lsl #2  @ r1 = indirizzo dell'ultimo elemento
+.L3:
+    ldr   r2, [r3, #4]!       @ avanza di 4 e leggi (il "!" aggiorna r3)
+    cmp   r3, r1
+    add   r0, r0, r2          @ s += elemento; non tocca i bit di condizione
+    bne   .L3
+    bx    lr
+.L4:
+    mov   r0, r1              @ restituisce 0
+    bx    lr</code></pre>
+<p>Il contatore <code>i</code> è sparito: il compilatore confronta direttamente i puntatori. Il confronto è messo tra la lettura e la somma che ne usa il risultato, per non far attendere il processore. <code>add</code>, senza la <code>s</code> finale, non modifica i bit di condizione: il salto vede ancora l'esito del confronto.</p>
+
+<h2 id="kernel">Due frammenti del kernel</h2>
+<p>Il salvataggio di un task. <code>R0</code> contiene il suo <code>PSP</code>, <code>R1</code> il suo TCB; il bit 4 di <code>LR</code> (<code>EXC_RETURN</code>) dice se ha usato la FPU.</p>
+{{codice file="Magenta/rtos/port/os_port_asm.s" da="Bounds verified: reload outgoing currentTCB" a="STR     R0, \[R1, #TCB_OFF_STACK_PTR\]" titolo="Salvataggio del contesto in PendSV"}}

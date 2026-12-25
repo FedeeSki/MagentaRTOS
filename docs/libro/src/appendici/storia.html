@@ -1,0 +1,37 @@
+<p>MagentaRTOS è nato come percorso di studio e, in prospettiva, come base per piccoli dispositivi domestici senza dipendenze dal cloud. La storia che segue è ricavata dalla cronologia del repository e dai documenti di decisione che vi sono conservati.</p>
+
+<h2 id="tappe">Le tappe</h2>
+<table id="tab-tappe">
+<caption>Dalla prima bozza allo stato descritto nel libro</caption>
+<thead><tr><th>Periodo</th><th>Che cosa si è aggiunto</th></tr></thead>
+<tbody>
+<tr><td>dicembre 2025 – febbraio 2026</td><td>porting, round-robin, cambio di contesto in assembly</td></tr>
+<tr><td>marzo 2026</td><td>allocazione statica, TCB preparato per la MPU</td></tr>
+<tr><td>aprile 2026</td><td>priorità con prelazione, mutex con ereditarietà, prima architettura MPU e <code>PSPLIM</code></td></tr>
+<tr><td>22 dicembre 2026</td><td>scheduler O(1), IPC da spazio utente, Wi-Fi e server SSH</td></tr>
+<tr><td>23 dicembre 2026</td><td>domini MPU, capability, contenimento dei guasti, suite di prova</td></tr>
+<tr><td>24 dicembre 2026</td><td>scambio chiavi post-quantum, MagentaFS, shell, <code>nano</code>, <code>mcc</code>, integrazione continua</td></tr>
+<tr><td>25 dicembre 2026</td><td>lista di accesso IPC e correzioni dei difetti trovati scrivendo il libro</td></tr>
+</tbody></table>
+
+<h2 id="adr">Le decisioni</h2>
+<p>Un <dfn>ADR</dfn> (<i>Architecture Decision Record</i>) è una nota breve che registra un problema, le alternative considerate, la scelta e le sue conseguenze. Serve a chi arriva dopo: il codice mostra che cosa è stato fatto, non che cosa è stato scartato. Gli otto del progetto stanno in <a href="https://github.com/FedeeSki/MagentaRTOS/tree/main/docs/book/adr">docs/book/adr</a>.</p>
+
+<table id="tab-adr">
+<caption>Decisioni di architettura</caption>
+<thead><tr><th>ADR</th><th>Scelta</th><th>Il prezzo</th><th>Capitoli</th></tr></thead>
+<tbody>
+<tr><td>0001</td><td>microkernel: fuori dal kernel tutto ciò che può starci</td><td>passaggi per <code>SVC</code>, sezioni di memoria da partizionare</td><td>[[cap:2]], [[cap:6]]</td></tr>
+<tr><td>0002</td><td>32 priorità con bitmap e <code>CLZ</code></td><td>meno livelli</td><td>[[cap:7]]</td></tr>
+<tr><td>0003</td><td>oggetti IPC in pool statici, nominati da handle</td><td>numero massimo fissato in compilazione</td><td>[[cap:11]], [[cap:13]]</td></tr>
+<tr><td>0004</td><td>lwIP, driver CYW43 e server SSH proprio</td><td>servizi di rete privilegiati</td><td>[[cap:20]], [[cap:21]]</td></tr>
+<tr><td>0005</td><td>domini MPU, capability, contenimento dei guasti</td><td>regioni da configurare prima dell'avvio</td><td>[[cap:15]]–[[cap:17]]</td></tr>
+<tr><td>0006</td><td>scambio chiavi ibrido con ML-KEM-768</td><td>più flash e RAM; l'autenticazione resta classica</td><td>[[cap:21]]</td></tr>
+<tr><td>0007</td><td>file system copy-on-write, shell, editor, compilatore</td><td>uno scrittore alla volta; flash e RAM in più</td><td>[[cap:19]], [[cap:22]], [[cap:23]]</td></tr>
+<tr><td>0008</td><td>lista di accesso IPC per task</td><td>TCB più grande; accesso tutto o niente</td><td>[[cap:16]]</td></tr>
+</tbody></table>
+
+<h2 id="lezioni">Due decisioni cambiate</h2>
+<p>La prima riguarda il confine del kernel. L'ADR 0001 prevedeva un microkernel rigoroso, con anche i driver e la rete in spazio utente. Studiando il codice dell'SDK si è visto che quei componenti accedono ovunque a registri protetti: l'ADR 0005 li ha lasciati privilegiati. Il risultato è un sistema <b>ibrido</b>, e il [[cap:2]] lo dichiara.</p>
+<p>La seconda riguarda gli handle. Contenevano tipo, generazione e indice, e si potevano indovinare in poche decine di tentativi. L'ADR 0008 ha aggiunto la lista di accesso: un nome non è un permesso ([[cap:16]]).</p>
+<p>In entrambi i casi il documento vecchio non è stato riscritto: è stato aggiunto quello nuovo, che dice che cosa supera.</p>

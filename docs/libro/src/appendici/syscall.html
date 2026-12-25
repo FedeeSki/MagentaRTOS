@@ -1,0 +1,86 @@
+<p>Le system call di MagentaRTOS, con il numero, la funzione che un programma chiama, gli argomenti passati in <code>R0</code>–<code>R2</code> e ciò che il kernel richiede prima di servirla. Il meccanismo è descritto nel [[cap:6]], le capability nel [[cap:16]]. Il generatore del libro confronta numeri e nomi di queste tabelle con <code>os_syscall.h</code> e si ferma se non coincidono; le colonne degli argomenti e dei requisiti sono compilate a mano.</p>
+
+<p>Un nome come <code>FS_READ</code> nell'ultima colonna indica la capability <code>OS_CAP_FS_READ</code>. «Accesso» significa che il task deve avere l'oggetto nella propria lista, ottenuta creandolo o con <code>OS_IpcFind</code>. Un trattino indica che il kernel non chiede permessi; i puntatori sono comunque sempre controllati. Valori negativi del risultato sono errori.</p>
+
+<h2 id="tempo">Task e tempo</h2>
+<table id="tab-sys-tempo">
+<caption>Task e tempo</caption>
+<thead><tr><th>N.</th><th>Nome (<code>SYSCALL_</code>)</th><th>Funzione</th><th>Argomenti</th><th>Richiede</th></tr></thead>
+<tbody>
+<tr><td>0</td><td><code>YIELD</code></td><td><code>OS_Yield</code></td><td>—</td><td>—</td></tr>
+<tr><td>1</td><td><code>DELAY</code></td><td><code>OS_Delay</code></td><td>ms</td><td>—</td></tr>
+<tr><td>2</td><td><code>DELAY_UNTIL</code></td><td><code>OS_DelayUntil</code></td><td>*ultimo, periodo</td><td>—</td></tr>
+<tr><td>3</td><td><code>GET_TICKS</code></td><td><code>OS_GetTicks</code></td><td>—</td><td>—</td></tr>
+<tr><td>4</td><td><code>TASK_EXIT</code></td><td><code>OS_TaskExit</code></td><td>—</td><td>—</td></tr>
+</tbody></table>
+
+<h2 id="sistema">Console, sistema, diagnostica</h2>
+<table id="tab-sys-sistema">
+<caption>Console, sistema, diagnostica</caption>
+<thead><tr><th>N.</th><th>Nome (<code>SYSCALL_</code>)</th><th>Funzione</th><th>Argomenti</th><th>Richiede</th></tr></thead>
+<tbody>
+<tr><td>5</td><td><code>CONSOLE_WRITE</code></td><td><code>OS_ConsoleWrite</code></td><td>buf, len, flag</td><td>—</td></tr>
+<tr><td>6</td><td><code>CONSOLE_GETC</code></td><td><code>OS_ConsoleGetChar</code></td><td>—</td><td>—</td></tr>
+<tr><td>7</td><td><code>GET_TASK_INFO</code></td><td><code>OS_GetTaskInfo</code></td><td>indice, *out</td><td>—</td></tr>
+<tr><td>8</td><td><code>GET_MEM_INFO</code></td><td><code>OS_GetMemInfo</code></td><td>*out</td><td>—</td></tr>
+<tr><td>9</td><td><code>REBOOT</code></td><td><code>OS_Reboot</code></td><td>—</td><td>REBOOT</td></tr>
+<tr><td>10</td><td><code>GET_LAST_FAULT</code></td><td><code>OS_GetLastFault</code></td><td>*out</td><td>FAULT_VIEW</td></tr>
+<tr><td>11</td><td><code>GPIO_SET</code></td><td><code>OS_GpioSet</code></td><td>pin, valore</td><td>GPIO e maschera dei pin</td></tr>
+<tr><td>32</td><td><code>GET_SELF_INFO</code></td><td><code>OS_GetSelfInfo</code></td><td>*out</td><td>—</td></tr>
+<tr><td>33</td><td><code>GET_NET_INFO</code></td><td><code>OS_GetNetInfo</code></td><td>*out</td><td>NET_INFO</td></tr>
+<tr><td>34</td><td><code>CONSOLE_SESSION</code></td><td><code>OS_ConsoleSessionPoll, …Done</code></td><td>op, argomenti</td><td>essere la shell SSH</td></tr>
+<tr><td>35</td><td><code>GET_TASK_CAPS</code></td><td><code>OS_GetTaskCaps</code></td><td>indice, *out</td><td>FAULT_VIEW</td></tr>
+<tr><td>36</td><td><code>GET_FAULT_RING</code></td><td><code>OS_GetFaultRing</code></td><td>indice, *out</td><td>FAULT_VIEW</td></tr>
+</tbody></table>
+
+<h2 id="ipc">Comunicazione e sincronizzazione</h2>
+<table id="tab-sys-ipc">
+<caption>Comunicazione e sincronizzazione</caption>
+<thead><tr><th>N.</th><th>Nome (<code>SYSCALL_</code>)</th><th>Funzione</th><th>Argomenti</th><th>Richiede</th></tr></thead>
+<tbody>
+<tr><td>12</td><td><code>IPC_FIND</code></td><td><code>OS_IpcFind</code></td><td>nome</td><td>IPC_LOOKUP</td></tr>
+<tr><td>13</td><td><code>SEM_CREATE</code></td><td><code>OS_SemCreate</code></td><td>nome, iniziale, massimo</td><td>IPC_CREATE</td></tr>
+<tr><td>14</td><td><code>SEM_DESTROY</code></td><td><code>OS_SemDestroy</code></td><td>handle</td><td>creatore o IPC_ADMIN</td></tr>
+<tr><td>15</td><td><code>SEM_WAIT</code></td><td><code>OS_SemWait</code></td><td>handle, timeout</td><td>accesso</td></tr>
+<tr><td>16</td><td><code>SEM_POST</code></td><td><code>OS_SemPost</code></td><td>handle</td><td>accesso</td></tr>
+<tr><td>17</td><td><code>MUTEX_CREATE</code></td><td><code>OS_MutexCreate</code></td><td>nome</td><td>IPC_CREATE</td></tr>
+<tr><td>18</td><td><code>MUTEX_DESTROY</code></td><td><code>OS_MutexDestroy</code></td><td>handle</td><td>creatore o IPC_ADMIN</td></tr>
+<tr><td>19</td><td><code>MUTEX_LOCK</code></td><td><code>OS_MutexLock</code></td><td>handle, timeout</td><td>accesso</td></tr>
+<tr><td>20</td><td><code>MUTEX_UNLOCK</code></td><td><code>OS_MutexUnlock</code></td><td>handle</td><td>accesso e possesso</td></tr>
+<tr><td>21</td><td><code>QUEUE_CREATE</code></td><td><code>OS_QueueCreate</code></td><td>nome, dimensione, capienza</td><td>IPC_CREATE</td></tr>
+<tr><td>22</td><td><code>QUEUE_DESTROY</code></td><td><code>OS_QueueDestroy</code></td><td>handle</td><td>creatore o IPC_ADMIN</td></tr>
+<tr><td>23</td><td><code>QUEUE_SEND</code></td><td><code>OS_QueueSend</code></td><td>handle, *elemento, timeout</td><td>accesso</td></tr>
+<tr><td>24</td><td><code>QUEUE_RECV</code></td><td><code>OS_QueueRecv</code></td><td>handle, *out, timeout</td><td>accesso</td></tr>
+<tr><td>25</td><td><code>QUEUE_STATS</code></td><td><code>OS_QueueStats</code></td><td>handle, *conta, *liberi</td><td>accesso</td></tr>
+<tr><td>26</td><td><code>EVENT_CREATE</code></td><td><code>OS_EventCreate</code></td><td>nome</td><td>IPC_CREATE</td></tr>
+<tr><td>27</td><td><code>EVENT_DESTROY</code></td><td><code>OS_EventDestroy</code></td><td>handle</td><td>creatore o IPC_ADMIN</td></tr>
+<tr><td>28</td><td><code>EVENT_SET</code></td><td><code>OS_EventSet</code></td><td>handle, bit</td><td>accesso</td></tr>
+<tr><td>29</td><td><code>EVENT_CLEAR</code></td><td><code>OS_EventClear</code></td><td>handle, bit</td><td>accesso</td></tr>
+<tr><td>30</td><td><code>EVENT_WAIT</code></td><td><code>OS_EventWait</code></td><td>*richiesta</td><td>accesso</td></tr>
+<tr><td>31</td><td><code>GET_IPC_INFO</code></td><td><code>OS_GetIpcInfo</code></td><td>indice, *out</td><td>IPC_LOOKUP o IPC_ADMIN</td></tr>
+</tbody></table>
+
+<h2 id="file">File system, terminale, programmi (solo con MagentaFS)</h2>
+<table id="tab-sys-file">
+<caption>File system, terminale, programmi (solo con MagentaFS)</caption>
+<thead><tr><th>N.</th><th>Nome (<code>SYSCALL_</code>)</th><th>Funzione</th><th>Argomenti</th><th>Richiede</th></tr></thead>
+<tbody>
+<tr><td>37</td><td><code>FS_OPEN</code></td><td><code>OS_FsOpen</code></td><td>percorso, flag</td><td>FS_READ, FS_WRITE secondo i flag</td></tr>
+<tr><td>38</td><td><code>FS_CLOSE</code></td><td><code>OS_FsClose, OS_FsAbort</code></td><td>fd, annulla</td><td>descrittore proprio</td></tr>
+<tr><td>39</td><td><code>FS_READ</code></td><td><code>OS_FsRead</code></td><td>fd, buf, len</td><td>descrittore proprio</td></tr>
+<tr><td>40</td><td><code>FS_WRITE</code></td><td><code>OS_FsWrite</code></td><td>fd, buf, len</td><td>descrittore proprio</td></tr>
+<tr><td>41</td><td><code>FS_STAT</code></td><td><code>OS_FsStat</code></td><td>percorso, *out</td><td>FS_READ</td></tr>
+<tr><td>42</td><td><code>FS_READDIR</code></td><td><code>OS_FsReaddir</code></td><td>percorso, indice, *out</td><td>FS_READ</td></tr>
+<tr><td>43</td><td><code>FS_MKDIR</code></td><td><code>OS_FsMkdir</code></td><td>percorso</td><td>FS_WRITE</td></tr>
+<tr><td>44</td><td><code>FS_UNLINK</code></td><td><code>OS_FsUnlink</code></td><td>percorso</td><td>FS_WRITE</td></tr>
+<tr><td>45</td><td><code>FS_RMDIR</code></td><td><code>OS_FsRmdir</code></td><td>percorso</td><td>FS_WRITE</td></tr>
+<tr><td>46</td><td><code>FS_RENAME</code></td><td><code>OS_FsRename</code></td><td>vecchio, nuovo</td><td>FS_WRITE</td></tr>
+<tr><td>47</td><td><code>FS_INFO</code></td><td><code>OS_FsInfo</code></td><td>*out</td><td>FS_READ</td></tr>
+<tr><td>48</td><td><code>CONSOLE_TERM_SZ</code></td><td><code>OS_ConsoleGetTermSize</code></td><td>*out</td><td>—</td></tr>
+<tr><td>49</td><td><code>USERAPP_CTL</code></td><td><code>OS_UserApp…</code></td><td>operazione, argomento</td><td>APP_EXEC, o essere il task dei programmi</td></tr>
+<tr><td>50</td><td><code>FS_MKFS</code></td><td><code>OS_FsMkfs</code></td><td>—</td><td>FS_ADMIN</td></tr>
+<tr><td>51</td><td><code>FS_FLUSH</code></td><td><code>OS_FsFlush</code></td><td>fd</td><td>descrittore proprio</td></tr>
+</tbody></table>
+
+<h2 id="note">Note</h2>
+<p><code>GET_TASK_INFO</code>, <code>GET_MEM_INFO</code> e la scrittura in console non richiedono alcuna capability: qualsiasi task può elencare gli altri e scrivere sul terminale. È un limite noto. Un task privilegiato passa i controlli sugli oggetti IPC e ha tutte le capability.</p>

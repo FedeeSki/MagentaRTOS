@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>24. Verifica e misura</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li><a href="cap10.html"><span class="num">10</span>Corse critiche e sezioni critiche</a></li><li><a href="cap11.html"><span class="num">11</span>Semafori, mutex, monitor, eventi</a></li><li><a href="cap12.html"><span class="num">12</span>Inversione di priorità e deadlock</a></li><li><a href="cap13.html"><span class="num">13</span>Comunicazione tra processi</a></li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li><a href="cap14.html"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</a></li><li><a href="cap15.html"><span class="num">15</span>MMU e MPU</a></li><li><a href="cap16.html"><span class="num">16</span>Capability e modello di sicurezza</a></li><li><a href="cap17.html"><span class="num">17</span>Guasti: contenimento e recupero</a></li></ol><h2>Parte V. I/O e persistenza</h2><ol><li><a href="cap18.html"><span class="num">18</span>Driver, DMA e buffering</a></li><li><a href="cap19.html"><span class="num">19</span>File system</a></li><li><a href="cap20.html"><span class="num">20</span>Rete: dal driver ai socket</a></li><li><a href="cap21.html"><span class="num">21</span>Accesso remoto sicuro</a></li></ol><h2>Parte VI. Spazio utente</h2><ol><li><a href="cap22.html"><span class="num">22</span>Shell, terminali e programmi</a></li><li><a href="cap23.html"><span class="num">23</span>Compilatori e macchine virtuali</a></li></ol><h2>Parte VII. Ingegneria</h2><ol><li><a href="cap24.html" aria-current=page><span class="num">24</span>Verifica e misura</a><ol class=sez><li><a href="#problema">24.1 Il problema: tutti i test passano</a></li><li><a href="#casi">24.2 Scegliere i casi</a></li><li><a href="#copertura">24.3 La copertura</a></li><li><a href="#mutanti">24.4 Guastare il programma</a></li><li><a href="#dentro">24.5 Guardare dentro l'esecuzione</a></li><li><a href="#intrecci">24.6 Tutti gli intrecci</a></li><li><a href="#misura">24.7 Misurare il tempo</a></li><li><a href="#magenta">24.8 MagentaRTOS</a></li><li><a href="#unix">24.9 Unix e Linux</a></li><li><a href="#errori">24.10 Errori tipici</a></li><li><a href="#riepilogo">24.11 Riepilogo</a></li><li><a href="#esercizi">24.12 Esercizi</a></li><li><a href="#letture">24.13 Letture consigliate</a></li></ol></li><li><a href="cap25.html"><span class="num">25</span>AI all'edge su un RTOS</a></li></ol><h2>Appendici</h2><ol><li><a href="asm.html">Assembly ARM essenziale</a></li><li><a href="syscall.html">Le system call</a></li><li><a href="storia.html">Storia e decisioni del progetto</a></li><li><a href="glossario.html">Glossario italiano–inglese</a></li><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte VII. Ingegneria</p><h1><span>24</span> Verifica e misura</h1><p>Un test che passa dice che, in quel caso, non si è visto nulla di sbagliato. Questo capitolo chiede quanto valga quella risposta, come la si possa migliorare, e come si misuri un tempo senza ingannarsi.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi83" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph83" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk83" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><rect class="us" x="90" y="50" width="24" height="28" rx="12"/><rect class="us" x="126" y="50" width="24" height="28" rx="12"/><rect class="us" x="162" y="50" width="24" height="28" rx="12"/><rect class="kr" x="198" y="50" width="24" height="28" rx="12"/><rect class="us" x="234" y="50" width="24" height="28" rx="12"/><rect class="us" x="270" y="50" width="24" height="28" rx="12"/><rect class="us" x="306" y="50" width="24" height="28" rx="12"/><rect class="us" x="342" y="50" width="24" height="28" rx="12"/><rect class="us" x="378" y="50" width="24" height="28" rx="12"/><rect class="us" x="414" y="50" width="24" height="28" rx="12"/><rect class="us" x="90" y="92" width="24" height="28" rx="12"/><rect class="kr" x="126" y="92" width="24" height="28" rx="12"/><rect class="us" x="162" y="92" width="24" height="28" rx="12"/><rect class="us" x="198" y="92" width="24" height="28" rx="12"/><rect class="us" x="234" y="92" width="24" height="28" rx="12"/><rect class="us" x="270" y="92" width="24" height="28" rx="12"/><rect class="kr" x="306" y="92" width="24" height="28" rx="12"/><rect class="us" x="342" y="92" width="24" height="28" rx="12"/><rect class="us" x="378" y="92" width="24" height="28" rx="12"/><rect class="us" x="414" y="92" width="24" height="28" rx="12"/><rect class="us" x="90" y="134" width="24" height="28" rx="12"/><rect class="us" x="126" y="134" width="24" height="28" rx="12"/><rect class="us" x="162" y="134" width="24" height="28" rx="12"/><rect class="us" x="198" y="134" width="24" height="28" rx="12"/><rect class="us" x="234" y="134" width="24" height="28" rx="12"/><rect class="us" x="270" y="134" width="24" height="28" rx="12"/><rect class="us" x="306" y="134" width="24" height="28" rx="12"/><rect class="kr" x="342" y="134" width="24" height="28" rx="12"/><rect class="us" x="378" y="134" width="24" height="28" rx="12"/><rect class="us" x="414" y="134" width="24" height="28" rx="12"/><rect class="us" x="90" y="176" width="24" height="28" rx="12"/><rect class="us" x="126" y="176" width="24" height="28" rx="12"/><rect class="us" x="162" y="176" width="24" height="28" rx="12"/><rect class="us" x="198" y="176" width="24" height="28" rx="12"/><rect class="kr" x="234" y="176" width="24" height="28" rx="12"/><rect class="us" x="270" y="176" width="24" height="28" rx="12"/><rect class="us" x="306" y="176" width="24" height="28" rx="12"/><rect class="us" x="342" y="176" width="24" height="28" rx="12"/><rect class="us" x="378" y="176" width="24" height="28" rx="12"/><rect class="us" x="414" y="176" width="24" height="28" rx="12"/><line class="ap1" x1="75" y1="36" x2="445" y2="36"/><line class="ap3" x1="75" y1="228" x2="445" y2="228"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>scegliere i casi di prova con un criterio, e dire che cosa un criterio di copertura garantisce;</li>
+<li>valutare una suite di test guastando di proposito il programma;</li>
+<li>esplorare tutti gli intrecci di un piccolo programma concorrente;</li>
+<li>misurare un tempo di esecuzione e leggerne la distribuzione;</li>
+<li>distinguere ciò che è stato provato, misurato o solo supposto.</li>
+</ul>
+<p><b>Prerequisiti:</b> <a href="cap08.html">capitolo 8</a>, <a href="cap10.html">capitolo 10</a> e <a href="cap19.html">capitolo 19</a>.</p>
+</div>
+
+<h2 id="problema"><span class="num">24.1</span> Il problema: tutti i test passano</h2>
+
+<p>MagentaRTOS ha quindici passi di verifica sul PC, e passano tutti. Scrivendo questo libro sono però emersi difetti che nessun test aveva visto. Il file system, dopo aver perso due modifiche, poteva restituire senza errore il contenuto di una versione perduta (<a href="cap19.html">capitolo 19</a>, esercizio 7). La macchina virtuale di <code>mcc</code>, con più del 97% delle righe eseguite dai test, indicava la riga sbagliata in certi errori (<a href="cap23.html">capitolo 23</a>). In entrambi i casi nessun test <b>faceva quella domanda</b>.</p>
+
+<h2 id="casi"><span class="num">24.2</span> Scegliere i casi</h2>
+
+<p>Si distinguono tre cose. Il <dfn>difetto</dfn> è l'errore scritto nel codice. Produce uno <dfn>stato errato</dfn> quando viene eseguito nelle condizioni giuste. Lo stato errato diventa un <dfn>guasto</dfn> solo se si vede all'esterno. Un test deve quindi fare tre cose: <b>eseguire</b> il difetto, <b>corrompere</b> lo stato, e <b>osservare</b> la corruzione.</p>
+
+<p>Provare tutti gli ingressi non è possibile: una funzione di due interi a 32 bit ne ha <math display="inline"><mrow><msup><mn>2</mn><mrow><mn>64</mn></mrow></msup></mrow></math>. Come osservò Dijkstra, il collaudo può mostrare la presenza di errori, mai la loro assenza <span class="cita">[<a href="bibliografia.html#dijkstra72">Dijkstra 1972</a>]</span>. Si scelgono perciò i casi con un criterio.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-criteri"><caption><b>Tabella 24.1</b> Criteri per scegliere i casi</caption>
+<thead><tr><th>Criterio</th><th>Idea</th><th>Che cosa tende a trovare</th></tr></thead>
+<tbody>
+<tr><td>Classi di equivalenza</td><td>un caso per ogni gruppo di ingressi trattati allo stesso modo</td><td>casi dimenticati</td></tr>
+<tr><td>Valori al confine</td><td>il limite, il limite meno uno, il limite più uno</td><td><code>&lt;</code> scritto al posto di <code>&lt;=</code></td></tr>
+<tr><td>Proprietà</td><td>molti ingressi a caso, e un invariante da controllare</td><td>combinazioni non immaginate</td></tr>
+<tr><td>Guasti iniettati</td><td>togliere corrente, far fallire una scrittura, perdere un pacchetto</td><td>percorsi di recupero mai eseguiti</td></tr>
+</tbody></table></div>
+
+<p>Ogni test ha bisogno di un <dfn>oracolo</dfn>, cioè di un modo per dire se il risultato è giusto. Con ingressi scelti a mano l'oracolo è la risposta attesa. Con ingressi generati a caso serve una proprietà: il file contiene la versione vecchia o la nuova; la macchina virtuale non accede fuori dai suoi dati; il programma non si blocca. Generare ingressi a caso cercando guasti si chiama <dfn>fuzzing</dfn>. La prima grande prova, sui programmi di Unix, ne mandò in crash o in ciclo infinito una buona parte <span class="cita">[<a href="bibliografia.html#miller90">Miller 1990</a>]</span>.</p>
+
+<h2 id="copertura"><span class="num">24.3</span> La copertura</h2>
+
+<p>La <dfn>copertura</dfn> misura quali parti del codice i test hanno eseguito. Le forme principali sono tre. La copertura delle <b>righe</b> chiede che ogni istruzione sia eseguita. Quella dei <b>rami</b> che ogni decisione risulti vera almeno una volta e falsa almeno una volta. La <b>MC/DC</b>, richiesta nel software avionico più critico, che per ogni condizione semplice di una decisione si mostri che essa da sola ne cambia l'esito <span class="cita">[<a href="bibliografia.html#hayhurst01">Hayhurst 2001</a>]</span>.</p>
+
+<div class="riq teo" id="teo-mcdc"><p class="testa"><b>Proposizione 24.1</b> Casi necessari per una congiunzione</p>
+<p>Per una decisione <math display="inline"><mrow><msub><mi>c</mi><mn>1</mn></msub><mo>∧</mo><msub><mi>c</mi><mn>2</mn></msub><mo>∧</mo><mo>…</mo><mo>∧</mo><msub><mi>c</mi><mi>n</mi></msub></mrow></math> con condizioni indipendenti, la MC/DC richiede esattamente <math display="inline"><mrow><mi>n</mi><mo>+</mo><mn>1</mn></mrow></math> casi.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Per mostrare che <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub></mrow></math> cambia da sola l'esito servono due casi che differiscono solo in <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub></mrow></math>, con esiti diversi. L'esito vero si ha solo con tutte le condizioni vere. La coppia di <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub></mrow></math> è quindi formata dal caso «tutte vere» e da quello in cui è falsa la sola <math display="inline"><mrow><msub><mi>c</mi><mi>i</mi></msub></mrow></math>. Il primo è comune a tutte le coppie, i secondi sono <math display="inline"><mrow><mi>n</mi></mrow></math> casi distinti. ∎</p>
+
+<p>Le combinazioni possibili sono <math display="inline"><mrow><msup><mn>2</mn><mi>n</mi></msup></mrow></math>: la MC/DC ne chiede una quantità lineare. La copertura dei rami, invece, si accontenta di due casi qualunque sia <math display="inline"><mrow><mi>n</mi></mrow></math>.</p>
+
+<p>Un limite è comune a tutti questi criteri: misurano ciò che è stato <b>eseguito</b>, non ciò che è stato <b>controllato</b>. Un test senza alcuna verifica del risultato ha la stessa copertura di uno che verifica tutto. A parità di dimensione della suite, una copertura più alta risulta legata alla capacità di trovare difetti solo in misura da bassa a moderata <span class="cita">[<a href="bibliografia.html#inozemtseva14">Inozemtseva 2014</a>]</span>.</p>
+
+<h2 id="mutanti"><span class="num">24.4</span> Guastare il programma</h2>
+
+<p>Si può misurare direttamente ciò che interessa: se il codice fosse sbagliato, i test se ne accorgerebbero? Il <dfn>mutation testing</dfn> <span class="cita">[<a href="bibliografia.html#demillo78">DeMillo 1978</a>]</span> introduce nel programma un piccolo difetto alla volta, per esempio <code>&lt;</code> al posto di <code>&lt;=</code>, ed esegue la suite. Ogni versione guasta è un <dfn>mutante</dfn>. Se qualche test fallisce il mutante è <b>ucciso</b>, altrimenti <b>sopravvive</b>. Il <dfn>punteggio</dfn> è la frazione di mutanti uccisi.</p>
+
+<div class="riq alg" id="alg-mutanti"><p class="testa"><b>Algoritmo 24.1</b> Valutare una suite</p>
+<pre><code>VALUTA(sorgente, prove):
+  1  per ogni mutante m del sorgente:
+  2      se m compilato è identico all'originale: scartalo
+  3      se qualche prova fallisce, o non termina in tempo: ucciso
+  4      altrimenti: sopravvive
+  5  punteggio ← uccisi / (uccisi + sopravvissuti)</code></pre>
+</div>
+
+<p>La riga 2 affronta i <b>mutanti equivalenti</b>, che cambiano il testo ma non il comportamento: nessun test può ucciderli, e decidere in generale se due programmi siano equivalenti è impossibile. Un controllo molto semplice ne riconosce una parte: compilare, e confrontare i file oggetto <span class="cita">[<a href="bibliografia.html#papadakis15">Papadakis 2015</a>]</span>. Nel confronto va però distinto un altro caso: un mutante in una riga che il preprocessore scarta produce lo stesso file senza essere equivalente, perché quel codice semplicemente non è stato compilato.</p>
+
+<h3 id="prova"><span class="num">24.4.1</span> Una prova sul kernel</h3>
+
+<p>Il programma <code>cap24_mutazioni.py</code> cambia un operatore di confronto o logico alla volta in tre file del kernel, su copie, ed esegue le tre suite del kernel. Impiega meno di un minuto su 16 processori, perché i mutanti sono indipendenti.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-mutanti"><caption><b>Tabella 24.2</b> Mutation testing del kernel (tre suite su 11; esclusi 5 mutanti identici all'originale e 15 in righe non compilate sul PC)</caption>
+<thead><tr><th>File</th><th>Mutanti</th><th>Uccisi</th><th>Sopravvissuti</th><th>Su righe mai eseguite</th><th>Punteggio</th></tr></thead>
+<tbody>
+<tr><td><code>os_fifo.c</code></td><td>117</td><td>98</td><td>19</td><td>0</td><td>83,8%</td></tr>
+<tr><td><code>os_sync.c</code></td><td>371</td><td>321</td><td>50</td><td>0</td><td>86,5%</td></tr>
+<tr><td><code>os_kernel.c</code></td><td>131</td><td>90</td><td>41</td><td>9</td><td>68,7%</td></tr>
+<tr><td>Totale</td><td>619</td><td>509</td><td>110</td><td>9</td><td>82,2%</td></tr>
+</tbody></table></div>
+
+<p>I 15 mutanti non compilati stanno in asserzioni sulla disposizione dei dati in ARM e in codice riservato alla scheda. Il punteggio non li conta, ma quel codice le suite sul PC non lo provano affatto.</p>
+
+<p>Il dato importante è nella quinta colonna. Dei 110 sopravvissuti, <b>101 stanno su righe che i test eseguono</b>. Sono righe eseguite, ma nessuna delle tre suite distingue il mutante dall'originale. Il dato va letto insieme alla copertura della suite completa, 97,5% delle righe di <code>os_fifo.c</code> e 98,6% di quelle di <code>os_sync.c</code>: essere coperte non vuol dire essere verificate. Le altre otto suite potrebbero uccidere alcuni dei sopravvissuti; non sono state usate perché ricompilarle per ogni mutante costa molto di più. Il file con il punteggio peggiore, <code>os_kernel.c</code>, non è neppure tra quelli per cui si controlla la copertura.</p>
+
+<p>I sopravvissuti vanno letti uno per uno. Se ne trovano di tre specie.</p>
+<ul>
+<li><b>Confini non provati.</b> Nessuna delle tre suite crea un task esattamente alla priorità minima o massima concessa agli utenti, né una coda con elementi grandi quanto lo slot. Spostare il limite di uno non cambia nulla per i test.</li>
+<li><b>Effetti non osservati.</b> Nel risveglio di un task in attesa, sostituire <code>&gt;</code> con <code>&gt;=</code> nel confronto di priorità fa richiedere un cambio di contesto anche tra pari. Una prova controlla che la richiesta non avvenga in alcuni casi, per esempio l'invio su una coda che sveglia un task di pari priorità; su altri percorsi, come il rilascio di un semaforo o la distruzione di un oggetto, nessuna delle tre suite lo fa tra pari.</li>
+<li><b>Equivalenti.</b> Nel confronto tra nomi, <code>*a != '\0' &amp;&amp; *b != '\0'</code> con <code>||</code> al posto di <code>&amp;&amp;</code> dà sempre lo stesso risultato: se una stringa finisce prima, il confronto successivo fallisce subito. Il compilatore produce codice diverso, quindi il controllo della riga 2 non lo riconosce.</li>
+</ul>
+
+<p>Dieci sopravvissuti stanno dentro un <code>assert</code>. Sei indeboliscono il controllo, e non si vede finché l'invariante regge; quattro lo rendono più severo, con <code>&lt;</code> al posto di <code>&lt;=</code>, e non si vede perché il limite non viene mai raggiunto. Il punteggio non va quindi portato al 100%, ma usato come elenco di domande.</p>
+
+<h2 id="dentro"><span class="num">24.5</span> Guardare dentro l'esecuzione</h2>
+
+<p>Molti difetti corrompono lo stato senza produrre subito un guasto. Un accesso oltre la fine di un vettore può leggere una variabile vicina e restituire un valore plausibile. Gli <dfn>strumentatori</dfn> del compilatore aggiungono controlli a ogni accesso: AddressSanitizer riserva zone proibite attorno a ogni oggetto, e ferma il programma nel momento dell'errore <span class="cita">[<a href="bibliografia.html#serebryany12">Serebryany 2012</a>]</span>. UndefinedBehaviorSanitizer fa lo stesso per traboccamenti e spostamenti non validi. Trasformano difetti silenziosi in guasti, e quindi migliorano ogni test già scritto.</p>
+
+<p>L'<dfn>analisi statica</dfn> invece esamina il codice senza eseguirlo. Un esempio su misura è il controllo che MagentaRTOS compie sul file eseguibile. Parte da un elenco, scritto a mano, delle funzioni dei task utente, segue le chiamate dirette e cerca tre cose: salti verso la SRAM, costanti che puntano in SRAM e istruzioni per certi coprocessori. Controlla inoltre che i segreti noti non stiano nella flash leggibile. Non segue le chiamate attraverso puntatori e non vede gli indirizzi calcolati: trova errori di costruzione, come una funzione di libreria finita in RAM, non garantisce l'isolamento. Quello lo impone la MPU mentre il programma gira.</p>
+
+<h2 id="intrecci"><span class="num">24.6</span> Tutti gli intrecci</h2>
+
+<p>Con la concorrenza il test perde forza: il risultato dipende da <b>quando</b> avvengono i cambi di contesto, che non si scelgono. La finestra pericolosa può durare due istruzioni. Per un programma piccolo si può però fare di meglio: esplorare <b>tutti</b> i suoi stati. È il <dfn>model checking</dfn> <span class="cita">[<a href="bibliografia.html#holzmann97">Holzmann 1997</a>]</span>.</p>
+
+<div class="riq alg" id="alg-esplora"><p class="testa"><b>Algoritmo 24.2</b> Esplorazione degli stati</p>
+<pre><code>ESPLORA(stato iniziale):
+  1  coda ← {iniziale}; visti ← {iniziale}
+  2  finché la coda non è vuota:
+  3      s ← estrai dalla coda
+  4      per ogni passo p possibile in s:
+  5          t ← risultato di p su s
+  6          se t ∉ visti: aggiungi t a visti e alla coda
+  7      se s viola la proprietà (o nessun passo è possibile e il lavoro non è finito): segnala</code></pre>
+</div>
+
+<div class="riq teo" id="teo-esplora"><p class="testa"><b>Proposizione 24.2</b> Completezza dell'esplorazione</p>
+<p>Se il numero di stati è finito e l'algoritmo termina senza segnalazioni, nessuno stato raggiungibile del <b>modello</b> viola la proprietà.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Per induzione sul numero <math display="inline"><mrow><mi>k</mi></mrow></math> di passi necessari a raggiungere uno stato, ogni stato raggiungibile entra nella coda. È vero per <math display="inline"><mrow><mi>k</mi><mo>=</mo><mn>0</mn></mrow></math>. Uno stato raggiungibile in <math display="inline"><mrow><mi>k</mi><mo>+</mo><mn>1</mn></mrow></math> passi segue, con un passo, uno raggiungibile in <math display="inline"><mrow><mi>k</mi></mrow></math>, che per ipotesi viene estratto ed esaminato: la riga 6 lo aggiunge, se non è già presente. La riga 7 controlla ogni stato estratto. ∎</p>
+
+<p>La parola «modello» è essenziale. Si verifica una descrizione semplificata: se trascura un particolare che conta, la conclusione non vale per il programma. Il limite pratico è l'<b>esplosione degli stati</b>: con <math display="inline"><mrow><mi>n</mi></mrow></math> task di <math display="inline"><mrow><mi>k</mi></mrow></math> passi ciascuno gli intrecci sono <math display="inline"><mrow><mo>(</mo><mi>n</mi><mi>k</mi><mo>)</mo><mo>!</mo><mo>/</mo><mo>(</mo><mi>k</mi><mo>!</mo><msup><mo>)</mo><mi>n</mi></msup></mrow></math>, che per 3 task di 10 passi è già più di <math display="inline"><mrow><mn>5</mn><mo>·</mo><msup><mn>10</mn><mrow><mn>12</mn></mrow></msup></mrow></math>. Ricordare gli stati già visti riduce molto il lavoro, perché intrecci diversi portano agli stessi stati.</p>
+
+<figure id="sim-intrecci"><div class="sim" id="sim-sim24"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim24.js" defer></script><figcaption><b>Figura 24.1</b> Eseguire a mano i passi di due task, poi far esaminare al calcolatore tutti gli intrecci.</figcaption></figure>
+
+<div class="scorri" tabindex="0"><table id="tab-modello"><caption><b>Tabella 24.3</b> Esplorazione completa e prove a caso (<code>cap24_modello.c</code>; <math display="inline"><mrow><mi>p</mi></mrow></math> è la probabilità di cambiare task dopo un passo; ogni buffer di scrittura si svuota di una voce con probabilità 0,5 per passo; un milione di prove per valore)</caption>
+<thead><tr><th>Modello</th><th>Stati</th><th>Stati errati</th><th><math display="inline"><mrow><mi>p</mi><mo>=</mo><mn>0</mn><mrow><mo>,</mo></mrow><mn>5</mn></mrow></math></th><th><math display="inline"><mrow><mi>p</mi><mo>=</mo><mn>0</mn><mrow><mo>,</mo></mrow><mn>01</mn></mrow></math></th><th><math display="inline"><mrow><mi>p</mi><mo>=</mo><mn>0</mn><mrow><mo>,</mo></mrow><mn>0001</mn></mrow></math></th></tr></thead>
+<tbody>
+<tr><td>Controllare, poi addormentarsi</td><td>15</td><td>1</td><td>12,5%</td><td>0,48%</td><td>0,005%</td></tr>
+<tr><td>Lo stesso, in un passo atomico</td><td>8</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+<tr><td>Peterson, memoria sequenziale</td><td>38</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+<tr><td>Peterson con buffer di scrittura</td><td>246</td><td>10</td><td>0,49%</td><td>0,13%</td><td>0,001%</td></tr>
+<tr><td>Peterson con buffer e barriera</td><td>121</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+<tr><td>Contatore senza protezione</td><td>13</td><td>1</td><td>50,0%</td><td>1,00%</td><td>0,009%</td></tr>
+</tbody></table></div>
+
+<p>Un errore che si presenta una volta su centomila sopravvive a qualsiasi collaudo breve, e in un dispositivo acceso per mesi prima o poi compare. L'esplorazione completa lo trova guardando meno di mille stati. Si noti anche Peterson: corretto se le scritture diventano visibili in ordine, sbagliato se restano in un buffer (<a href="cap10.html">capitolo 10</a>), corretto di nuovo con la barriera.</p>
+
+<p>Oltre il modello c'è la <b>dimostrazione</b>: si prova con un assistente che il codice rispetta la specifica, per ogni esecuzione. È stato fatto per un microkernel intero, seL4 <span class="cita">[<a href="bibliografia.html#sel4">Klein 2014</a>]</span>, con un lavoro di anni per meno di diecimila righe di C.</p>
+
+<h2 id="misura"><span class="num">24.7</span> Misurare il tempo</h2>
+
+<p>Misurare significa leggere un orologio prima e dopo. Tre cose possono falsare il risultato: la risoluzione dell'orologio, il costo della lettura, che si somma a ciò che si misura, e tutto quello che nel frattempo accade: interruzioni, altri task, cache. Il risultato non è un numero ma una <b>distribuzione</b>.</p>
+
+<figure id="fig-distribuzione"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 260" role="img" aria-label="La forma tipica: quasi tutte le misure vicine al minimo, una coda lunghissima a destra."><defs><marker id="pi81" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph81" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk81" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><line class="l" x1="60" y1="200" x2="820" y2="200"/><text class="tp" x="820" y="248" text-anchor="end">tempo (scala logaritmica)</text><rect class="us" x="80" y="50" width="32" height="150" rx="0"/><rect class="us" x="120" y="104" width="32" height="96" rx="0"/><rect class="us" x="160" y="166" width="32" height="34" rx="0"/><rect class="us" x="200" y="186" width="32" height="14" rx="0"/><rect class="us" x="240" y="192" width="32" height="8" rx="0"/><rect class="us" x="280" y="196" width="32" height="4" rx="0"/><rect class="us" x="320" y="197" width="32" height="3" rx="0"/><rect class="us" x="360" y="197" width="32" height="3" rx="0"/><rect class="us" x="400" y="198" width="32" height="2" rx="0"/><rect class="us" x="560" y="198" width="32" height="2" rx="0"/><rect class="us" x="760" y="198" width="32" height="2" rx="0"/><line class="l" x1="96" y1="204" x2="96" y2="218"/><text class="t" x="96" y="232" text-anchor="middle">minimo</text><line class="l" x1="136" y1="204" x2="136" y2="234"/><text class="t" x="136" y="248" text-anchor="middle">mediana</text><line class="l" x1="240" y1="204" x2="240" y2="218"/><text class="t" x="240" y="232" text-anchor="middle">99%</text><line class="l" x1="776" y1="204" x2="776" y2="218"/><text class="t" x="776" y="232" text-anchor="middle">massimo</text><text class="tp" x="560" y="110" text-anchor="middle">quasi nulla, ma è qui che si manca una scadenza</text><path class="lk" d="M600 120L760 190" marker-end="url(#pk81)"/></svg></div><figcaption><b>Figura 24.2</b> La forma tipica: quasi tutte le misure vicine al minimo, una coda lunghissima a destra.</figcaption></figure>
+
+<div class="scorri" tabindex="0"><table id="tab-tempi"><caption><b>Tabella 24.4</b> Un CRC-32 di 256 byte, un milione di volte, con thread di disturbo (<code>cap24_tempi.c</code>, 16 processori; tempi in ns)</caption>
+<thead><tr><th>Thread di disturbo</th><th>Minimo</th><th>Mediana</th><th>99%</th><th>99,99%</th><th>Massimo</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>1807</td><td>1817</td><td>2361</td><td>5952</td><td>159.473</td></tr>
+<tr><td>8</td><td>1827</td><td>1920</td><td>2120</td><td>7478</td><td>84.860</td></tr>
+<tr><td>24</td><td>1890</td><td>2613</td><td>3104</td><td>6.017.251</td><td>45.352.927</td></tr>
+</tbody></table></div>
+
+<p>Il minimo quasi non si muove: è la stima migliore del costo della funzione da sola. Appena i thread superano i processori il 99,99° percentile cresce di mille volte, da 6 µs a 6 ms, e il massimo arriva a 45 ms: il thread che misura può perdere la CPU in mezzo alla misura, per un intero quanto o più. La media mescola le due cose e non descrive nessuna delle due. Si riportano minimo, mediana, alcuni percentili e massimo, con le condizioni della prova.</p>
+
+<div class="riq teo" id="teo-massimo"><p class="testa"><b>Proposizione 24.3</b> Il massimo osservato</p>
+<p>Sia <math display="inline"><mrow><mi>C</mi></mrow></math> il peggior tempo di esecuzione di un codice da solo, e <math display="inline"><mrow><mi>M</mi></mrow></math> il massimo di un insieme finito di misure non disturbate, cioè senza prelazione né interruzioni. Allora <math display="inline"><mrow><mi>M</mi><mo>≤</mo><mi>C</mi></mrow></math>, e dalle sole misure non si ricava alcun limite superiore per <math display="inline"><mrow><mi>C</mi></mrow></math>.</p>
+</div>
+
+<p><i>Dimostrazione.</i> La prima parte è immediata: ogni misura è il tempo di un'esecuzione possibile. Per la seconda, si prendano due programmi uguali salvo che il secondo, per un ingresso mai provato, compie un lavoro di durata <math display="inline"><mrow><mi>T</mi></mrow></math> arbitraria. Producono le stesse misure, ma il loro <math display="inline"><mrow><mi>C</mi></mrow></math> differisce quanto si vuole. ∎</p>
+
+<p>L'ipotesi è necessaria. I 45 ms della tabella comprendono il tempo in cui il thread non aveva il processore: non dicono nulla, neppure come limite inferiore, sul peggior caso del CRC.</p>
+
+<p>Il <b>WCET</b> richiesto dall'analisi del <a href="cap08.html">capitolo 8</a> è <math display="inline"><mrow><mi>C</mi></mrow></math>, non <math display="inline"><mrow><mi>M</mi></mrow></math>. Si può stimare con misure e un margine, dichiarando che è una stima, oppure calcolare con l'<b>analisi statica</b>, che esamina tutti i percorsi insieme a un modello del processore, e dà un limite certo ma spesso largo <span class="cita">[<a href="bibliografia.html#wilhelm08">Wilhelm 2008</a>]</span>. L'analisi è tanto più facile quanto più l'hardware è semplice: cache, esecuzione fuori ordine e più core la complicano molto.</p>
+
+<h2 id="magenta"><span class="num">24.8</span> MagentaRTOS</h2>
+
+<h3 id="livelli"><span class="num">24.8.1</span> Quattro livelli</h3>
+
+<figure id="fig-livelli"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 250" role="img" aria-label="Dove gira ciascun controllo, e che cosa può vedere."><defs><marker id="pi82" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph82" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk82" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><rect class="us" x="20" y="40" width="190" height="90" rx="0"/><text class="tb" x="115.0" y="81.0" text-anchor="middle">suite sul PC</text><text class="tp" x="115.0" y="98.0" text-anchor="middle">logica, sanitizer</text><rect class="us" x="230" y="40" width="190" height="90" rx="0"/><text class="tb" x="325.0" y="81.0" text-anchor="middle">fuzzer</text><text class="tp" x="325.0" y="98.0" text-anchor="middle">ingressi mai pensati</text><path class="l" d="M210 85L228 85" marker-end="url(#pi82)"/><rect class="kr" x="440" y="40" width="190" height="90" rx="0"/><text class="tb" x="535.0" y="81.0" text-anchor="middle">eseguibile</text><text class="tp" x="535.0" y="98.0" text-anchor="middle">grafo delle chiamate</text><path class="l" d="M420 85L438 85" marker-end="url(#pi82)"/><rect class="hw" x="650" y="40" width="190" height="90" rx="0"/><text class="tb" x="745.0" y="81.0" text-anchor="middle">sulla scheda</text><text class="tp" x="745.0" y="98.0" text-anchor="middle">MPU, tempi, riavvii</text><path class="l" d="M630 85L648 85" marker-end="url(#pi82)"/><line class="l" x1="20" y1="160" x2="630" y2="160"/><text class="t" x="325" y="182" text-anchor="middle">automatici, a ogni push</text><line class="l" x1="650" y1="160" x2="840" y2="160"/><text class="t" x="745" y="182" text-anchor="middle">a mano</text><path class="lk" d="M20 222L836 222" marker-end="url(#pk82)"/><text class="tp" x="430" y="214" text-anchor="middle">più vicino all&#x27;hardware, più lento da eseguire</text></svg></div><figcaption><b>Figura 24.3</b> Dove gira ciascun controllo, e che cosa può vedere.</figcaption></figure>
+
+<div class="scorri" tabindex="0"><table id="tab-livelli"><caption><b>Tabella 24.5</b> Che cosa si controlla e dove</caption>
+<thead><tr><th>Livello</th><th>Contenuto</th><th>Che cosa non può vedere</th></tr></thead>
+<tbody>
+<tr><td>Suite sul PC</td><td>kernel, file system, editor, compilatore, shell, SSH contro il vero OpenSSH, con sanitizer</td><td>tempi, barriere, hardware</td></tr>
+<tr><td>Fuzzer</td><td>operazioni del kernel, sorgenti e bytecode di <code>mcc</code>, protocollo SSH, superblock</td><td>ciò che l'oracolo non controlla</td></tr>
+<tr><td>Controllo dell'eseguibile</td><td>nelle funzioni utente elencate, niente salti o costanti verso la SRAM né coprocessori vietati; segreti noti fuori dalla flash leggibile</td><td>chiamate indirette, indirizzi calcolati, il comportamento</td></tr>
+<tr><td>Autotest sulla scheda</td><td>guasti di memoria, stack, capability, riavvio, con la MPU vera</td><td>ciò che non è stato scritto come scenario</td></tr>
+</tbody></table></div>
+
+<p>Ogni hardware assente sul PC è sostituito da un <b>doppione</b> che si comporta come serve alla prova. La flash simulata sa togliere la corrente a metà di una cancellazione o di una scrittura scelta: con essa la suite interrompe a turno ogni operazione di una formattazione, e il programma di misura del <a href="cap19.html">capitolo 19</a> un aggiornamento in 390 punti. Un doppione ha però il comportamento che gli ha dato chi lo ha scritto: conferma il codice contro le stesse ipotesi.</p>
+
+<p>La copertura è un cancello. La build fallisce se un modulo scende sotto la soglia stabilita.</p>
+
+<figure class="codice"><figcaption>Soglie di riga e di ramo, modulo per modulo <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/scripts/run_host_tests.sh#L370-L382">run_host_tests.sh, righe 370–382</a></figcaption><pre tabindex="0"><code>    (<span class="n">"os_fault_core"</span>, <span class="n">100</span>.<span class="n">0</span>, <span class="n">100</span>.<span class="n">0</span>),
+    (<span class="n">"os_mpu"</span>,         <span class="n">96</span>.<span class="n">0</span>,  <span class="n">93</span>.<span class="n">0</span>),
+    (<span class="n">"os_sync"</span>,        <span class="n">94</span>.<span class="n">0</span>,  <span class="n">84</span>.<span class="n">0</span>),
+    (<span class="n">"os_fifo"</span>,        <span class="n">92</span>.<span class="n">0</span>,  <span class="n">80</span>.<span class="n">0</span>),
+    (<span class="n">"os_syscall"</span>,     <span class="n">76</span>.<span class="n">0</span>,  <span class="n">68</span>.<span class="n">0</span>),
+    (<span class="n">"mlkem768"</span>,       <span class="n">95</span>.<span class="n">0</span>,  <span class="n">90</span>.<span class="n">0</span>),
+    (<span class="n">"ssh_server"</span>,     <span class="n">88</span>.<span class="n">0</span>,  <span class="n">72</span>.<span class="n">0</span>),
+]
+FS_GATES = [
+    (<span class="n">"magenta_fs"</span>,     <span class="n">85</span>.<span class="n">0</span>,  <span class="n">70</span>.<span class="n">0</span>),
+    (<span class="n">"os_nano"</span>,        <span class="n">85</span>.<span class="n">0</span>,  <span class="n">70</span>.<span class="n">0</span>),
+    (<span class="n">"mcc"</span>,            <span class="n">95</span>.<span class="n">0</span>,  <span class="n">85</span>.<span class="n">0</span>),
+    (<span class="n">"os_userapp"</span>,     <span class="n">85</span>.<span class="n">0</span>,  <span class="n">70</span>.<span class="n">0</span>),</code></pre></figure>
+
+<p>Il motore dei guasti, piccolo e critico, deve essere coperto per intero. <code>os_syscall.c</code>, pieno di diramazioni che solo l'hardware raggiunge, ha una soglia più bassa. Una soglia impedisce di peggiorare; come mostra la <a href="#tab-mutanti">tabella 24.2</a>, non dice che il modulo sia ben provato.</p>
+
+<p>Le stesse suite, i controlli e le quattro immagini del firmware girano a ogni <code>push</code> su GitHub. Un controllo saltato per uno strumento mancante fa fallire l'esecuzione: un successo senza avere controllato sarebbe il caso peggiore.</p>
+
+<h3 id="scheda"><span class="num">24.8.2</span> Sulla scheda</h3>
+
+<p>La configurazione di prova <code>TEST=L4</code> esegue undici scenari sul processore vero: accessi vietati, stack corrotto, registri della FPU, riavvio dei task. Uno scenario provoca apposta un guasto in un task privilegiato, che il kernel non può contenere e deve riavviare la scheda; uno stato conservato in RAM impedisce che il riavvio si ripeta all'infinito, e permette di verificare al secondo avvio ciò che è successo.</p>
+
+<p>Lo stesso programma misura quanto impiega il kernel a contenere un guasto, con il timer a microsecondi: tra 23 e 73 µs per i task con un dominio di 256 byte, fino a 132 µs con 16 KB da azzerare. Sono minimi e massimi <b>osservati</b> su pochi avvii, non limiti. Aggiungendo scenari al programma alcuni tempi sono cambiati di qualche microsecondo. Tre scenari sono tornati ai valori precedenti cambiando solo la disposizione del programma di prova, il che indica come causa probabile la cache della flash. La causa non è stata isolata: non si esclude un piccolo costo di una riorganizzazione del codice del kernel fatta nello stesso periodo.</p>
+
+<p>Il comando <code>ps</code> mostra il tempo di CPU accumulato da ogni task, misurato a ogni cambio di contesto. È la base per stimare il carico, non il peggior caso.</p>
+
+<h3 id="manca"><span class="num">24.8.3</span> Che cosa manca</h3>
+
+<p>Non c'è alcuna analisi del WCET, e i tempi di risposta del <a href="cap08.html">capitolo 8</a> non sono stati verificati con tempi di esecuzione misurati sul kernel. Non c'è verifica formale né un analizzatore statico generale. Il contatore di cicli del Cortex-M33 non viene usato. Gli autotest sulla scheda si eseguono a mano: l'integrazione continua non ha una scheda. Il mutation testing di questo capitolo non fa parte dei controlli automatici.</p>
+
+<h2 id="unix"><span class="num">24.9</span> Unix e Linux</h2>
+
+<p>Il kernel Linux usa gli stessi strumenti su scala diversa <span class="cita">[<a href="bibliografia.html#linuxtest">Linux, test</a>]</span>. KUnit prova funzioni del kernel dentro il kernel; kselftest lo esercita dallo spazio utente. KASAN è l'equivalente di AddressSanitizer. <b>lockdep</b> fa qualcosa che ricorda il model checking: registra in quale ordine i lock vengono presi durante l'uso normale, e segnala un possibile deadlock anche se quella volta non è avvenuto <span class="cita">[<a href="bibliografia.html#linuxlockdep">Linux, lockdep</a>]</span>. <code>syzkaller</code> genera sequenze di system call a caso, guidato dalla copertura, <span class="cita">[<a href="bibliografia.html#syzkaller">syzkaller</a>]</span>; il servizio che lo esegue di continuo elenca migliaia di difetti corretti <span class="cita">[<a href="bibliografia.html#syzbot">syzbot</a>]</span>. Per le latenze, <code>cyclictest</code> misura per giorni di quanto un task periodico si risveglia in ritardo: si guarda il massimo, che comprende l'interferenza ed è un valore osservato, non un limite garantito.</p>
+
+<h2 id="errori"><span class="num">24.10</span> Errori tipici</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 24.6</b> Errori frequenti nella verifica e nella misura</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Prendere la copertura per correttezza</td><td>righe eseguite e mai verificate</td><td>controllare i risultati; mutation testing</td></tr>
+<tr><td>Test che non possono fallire</td><td>falsa sicurezza</td><td>verificare che falliscano sul codice senza la correzione</td></tr>
+<tr><td>Ripetere un test concorrente finché passa</td><td>il difetto resta</td><td>esplorare gli intrecci, ragionare sugli invarianti</td></tr>
+<tr><td>Riportare solo la media</td><td>le code spariscono</td><td>minimo, mediana, percentili, massimo</td></tr>
+<tr><td>Chiamare WCET il massimo misurato</td><td>scadenze mancate nel caso raro</td><td>dichiararlo una stima, aggiungere un margine</td></tr>
+<tr><td>Strumento assente, controllo saltato in silenzio</td><td>successo senza verifica</td><td>far fallire l'esecuzione</td></tr>
+</tbody></table></div>
+
+<h2 id="riepilogo"><span class="num">24.11</span> Riepilogo</h2>
+<ul>
+<li>Un test trova un difetto solo se lo esegue, se corrompe lo stato e se la corruzione viene osservata.</li>
+<li>La copertura dice che cosa è stato eseguito; il mutation testing che cosa è stato controllato.</li>
+<li>Per programmi piccoli si possono esplorare tutti gli intrecci, contro un modello.</li>
+<li>Il massimo di misure non disturbate è un limite inferiore del peggior caso, mai un limite superiore.</li>
+<li>Si dichiara ciò che non è stato verificato.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">24.12</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">24.12.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Per <code>if (idx &gt;= MAX || !in_use[idx])</code> scrivere i casi che danno la copertura dei rami e quelli che danno la MC/DC. Quale caso deve contenere un test per uccidere il mutante <code>&gt;</code> al posto di <code>&gt;=</code>?</li>
+<li>Una funzione accetta priorità da 1 a 30. Elencare i casi ai confini.</li>
+<li>In una serie di misure il minimo è 40 µs, la mediana 42, il massimo 900. Che cosa si può dire del WCET?</li>
+</ol>
+<h3 id="es-medio"><span class="num">24.12.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Contare gli intrecci di due task di 2 passi e di due task di 10 passi. Il modello del contatore ha 13 stati per 6 intrecci: perché qui gli stati sono di più, e perché con molti passi il rapporto si inverte?</li>
+<li>Proporre un test che uccida il mutante che sostituisce <code>&gt;</code> con <code>&gt;=</code> nel confronto di priorità al risveglio.</li>
+<li>Perché un mutante che rende il programma infinito va contato come ucciso, e che cosa richiede allo strumento?</li>
+</ol>
+<h3 id="es-alto"><span class="num">24.12.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Estendere il modello «controllare, poi addormentarsi» a due consumatori, che registrano chi dorme in una sola variabile, e a un produttore che mette due elementi. La versione atomica basta? Che cosa succede se il produttore sveglia un solo consumatore?</li>
+<li>La MC/DC di una disgiunzione di <math display="inline"><mrow><mi>n</mi></mrow></math> condizioni richiede <math display="inline"><mrow><mi>n</mi><mo>+</mo><mn>1</mn></mrow></math> casi: dimostrarlo. Per <math display="inline"><mrow><mo>(</mo><mi>a</mi><mo>∧</mo><mi>b</mi><mo>)</mo><mo>∨</mo><mi>c</mi></mrow></math> trovarne un insieme di 4.</li>
+<li><i>Laboratorio.</i> Eseguire <code>cap24_mutazioni.py -v</code>, scegliere un sopravvissuto in <code>os_kernel.c</code> su una riga eseguita, scrivere il test che lo uccide e verificare che il punteggio salga.</li>
+</ol>
+
+<h2 id="letture"><span class="num">24.13</span> Letture consigliate</h2>
+<ul>
+<li>DeMillo, Lipton e Sayward, l'articolo breve che introduce il mutation testing <span class="cita">[<a href="bibliografia.html#demillo78">DeMillo 1978</a>]</span>.</li>
+<li>Holzmann su SPIN, per il model checking di protocolli veri <span class="cita">[<a href="bibliografia.html#holzmann97">Holzmann 1997</a>]</span>.</li>
+<li>Wilhelm e colleghi sul WCET, la rassegna di riferimento <span class="cita">[<a href="bibliografia.html#wilhelm08">Wilhelm 2008</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="prec" href="cap23.html">Capitolo precedente: Compilatori e macchine virtuali</a><a class="succ" href="cap25.html">Capitolo successivo: AI all'edge su un RTOS</a></nav>
+</main>
+</body>
+</html>

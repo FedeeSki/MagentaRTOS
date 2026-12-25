@@ -1,0 +1,17 @@
+<p><b>1.</b> Denso: $256 \cdot 64 = 16384$. Convoluzione: $32 \cdot 32 \cdot 9 \cdot 16 \cdot 32 = 4718592$. Separabile: $32 \cdot 32 \cdot 16 \cdot (9 + 32) = 671744$, cioè il 14,2%: esattamente $\frac{1}{32} + \frac{1}{9}$.</p>
+
+<p><b>2.</b> $S = 4 / 255 = 0{,}015686$; $Z = \lfloor -128 + 1 / S \rceil = \lfloor -64{,}25 \rceil = -64$. $q = \lfloor 31{,}875 \rceil - 64 = -32$, che rappresenta $32 S = 0{,}50196$: errore $0{,}00196$, entro $S / 2 = 0{,}0078$.</p>
+
+<p><b>3.</b> Una finestra dura $256 / 16000 = 16$ ms, cioè $2{,}4$ milioni di cicli. Vanno tolti quelli usati dal resto del sistema.</p>
+
+<p><b>4.</b> Vivi nei passi 0–3: 100, 300, 350, 150; il limite è 350. L'algoritmo pone 200 all'indirizzo 0. Il tensore di 150 byte convive con esso nel passo 2 e va a 200. Quello di 100 convive con il 200 nel passo 1, ma non con il 150: va anch'esso a 200. Arena 350, pari al limite.</p>
+
+<p><b>5.</b> $R = 10 + \lceil R / 8 \rceil \cdot 1$: si parte da 10 e si ottiene 12, che resta 12. $12 \le 16$, quindi per la condizione del doppio buffer nulla va perso, con 4 ms di margine. L'utilizzazione totale è $1/8 + 10/16 = 75\%$.</p>
+
+<p><b>6.</b> Con una sola scala il canale dai pesi più grandi decide il passo per tutti: un canale dai pesi piccoli si riduce a pochi livelli. La perdita dipende da quanto i canali differiscono. Nella rete della prova hanno intervalli simili e sono pochi, quindi le due scelte quasi coincidono; con le convoluzioni separabili le differenze sono spesso grandi.</p>
+
+<p><b>7.</b> Al passo $t$ sono vivi solo il tensore $t$, in ingresso, e il $t + 1$, in uscita: il limite inferiore è $L = \max_t (s_t + s_{t+1})$. Si pongono i tensori di indice pari all'indirizzo 0 e quelli dispari in cima, all'indirizzo $L - s_t$. Due tensori vivi insieme sono consecutivi, quindi uno pari e uno dispari, e non si sovrappongono perché $s_t + s_{t+1} \le L$. Nessun indirizzo supera $L$.</p>
+
+<p><b>8.</b> Nel caso peggiore la somma arriva a $100000 \cdot 32385 \approx 3{,}2 \cdot 10^9$, oltre $2^{31}$. È un caso estremo, ma un trabocco darebbe un risultato di segno opposto senza alcun errore. Rimedi: verificare con i pesi veri il limite $\sum |q_w| \cdot 255 + |b| \le 2^{31} - 1$, che per un modello costante si controlla una volta per tutte; spezzare lo strato; usare pesi più piccoli; accumulare in 64 bit, più lento.</p>
+
+<p><b>9.</b> Si sostituisce, in <code>Rete</code>, l'intervallo <code>a.min(), a.max()</code> con <code>np.percentile(a, [0.1, 99.9])</code>. Sulla stessa prova: 97,08% con la calibrazione normale e 97,00% con il campione anomalo, contro 96,95% e 95,15% con minimo e massimo. I percentili saturano i pochi valori estremi e conservano la risoluzione per tutti gli altri. Il numero 0,1 è a sua volta una scelta da verificare sul problema.</p>

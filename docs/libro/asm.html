@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Assembly ARM essenziale</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li><a href="cap10.html"><span class="num">10</span>Corse critiche e sezioni critiche</a></li><li><a href="cap11.html"><span class="num">11</span>Semafori, mutex, monitor, eventi</a></li><li><a href="cap12.html"><span class="num">12</span>Inversione di priorità e deadlock</a></li><li><a href="cap13.html"><span class="num">13</span>Comunicazione tra processi</a></li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li><a href="cap14.html"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</a></li><li><a href="cap15.html"><span class="num">15</span>MMU e MPU</a></li><li><a href="cap16.html"><span class="num">16</span>Capability e modello di sicurezza</a></li><li><a href="cap17.html"><span class="num">17</span>Guasti: contenimento e recupero</a></li></ol><h2>Parte V. I/O e persistenza</h2><ol><li><a href="cap18.html"><span class="num">18</span>Driver, DMA e buffering</a></li><li><a href="cap19.html"><span class="num">19</span>File system</a></li><li><a href="cap20.html"><span class="num">20</span>Rete: dal driver ai socket</a></li><li><a href="cap21.html"><span class="num">21</span>Accesso remoto sicuro</a></li></ol><h2>Parte VI. Spazio utente</h2><ol><li><a href="cap22.html"><span class="num">22</span>Shell, terminali e programmi</a></li><li><a href="cap23.html"><span class="num">23</span>Compilatori e macchine virtuali</a></li></ol><h2>Parte VII. Ingegneria</h2><ol><li><a href="cap24.html"><span class="num">24</span>Verifica e misura</a></li><li><a href="cap25.html"><span class="num">25</span>AI all'edge su un RTOS</a></li></ol><h2>Appendici</h2><ol><li><a href="asm.html" aria-current=page>Assembly ARM essenziale</a></li><li><a href="syscall.html">Le system call</a></li><li><a href="storia.html">Storia e decisioni del progetto</a></li><li><a href="glossario.html">Glossario italiano–inglese</a></li><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="sobria"><h1>Assembly ARM essenziale</h1></header>
+<article>
+<p>Questo è il minimo di assembly necessario per leggere il codice di basso livello del libro. Riguarda il Cortex-M33 e il suo insieme di istruzioni, Thumb-2. Il riferimento normativo è il manuale dell'architettura <span class="cita">[<a href="bibliografia.html#armv8m">Arm DDI 0553</a>]</span>.</p>
+
+<h2 id="registri">Registri</h2>
+<div class="scorri" tabindex="0"><table id="tab-registri"><caption><b>Tabella 1</b> I registri e il loro ruolo nella convenzione di chiamata <span class="cita">[<a href="bibliografia.html#aapcs">Arm AAPCS32</a>]</span></caption>
+<thead><tr><th>Registro</th><th>Ruolo</th><th>Chi lo conserva</th></tr></thead>
+<tbody>
+<tr><td><code>R0</code>–<code>R3</code></td><td>primi quattro argomenti; <code>R0</code> (e <code>R1</code>) il risultato</td><td>chi chiama</td></tr>
+<tr><td><code>R4</code>–<code>R11</code></td><td>variabili che sopravvivono alle chiamate</td><td>chi è chiamato</td></tr>
+<tr><td><code>R12</code></td><td>appoggio</td><td>chi chiama</td></tr>
+<tr><td><code>SP</code> (<code>R13</code>)</td><td>cima dello stack; è <code>MSP</code> o <code>PSP</code></td><td>chi è chiamato</td></tr>
+<tr><td><code>LR</code> (<code>R14</code>)</td><td>indirizzo di ritorno; in un'eccezione, il codice <code>EXC_RETURN</code></td><td>chi è chiamato, se chiama altri</td></tr>
+<tr><td><code>PC</code> (<code>R15</code>)</td><td>istruzione da eseguire</td><td>—</td></tr>
+<tr><td><code>xPSR</code></td><td>bit <code>N Z C V</code> dell'ultimo confronto, numero dell'eccezione in corso</td><td>—</td></tr>
+<tr><td><code>S0</code>–<code>S15</code> / <code>S16</code>–<code>S31</code></td><td>registri in virgola mobile</td><td>chi chiama / chi è chiamato</td></tr>
+</tbody></table></div>
+<p>All'ingresso di un'eccezione l'hardware salva da solo <code>R0</code>–<code>R3</code>, <code>R12</code>, <code>LR</code>, <code>PC</code> e <code>xPSR</code>: sono i registri che una funzione C avrebbe il diritto di sporcare. Il software salva gli altri (<a href="cap05.html">capitolo 5</a>).</p>
+
+<h2 id="istruzioni">Istruzioni</h2>
+<div class="scorri" tabindex="0"><table id="tab-istruzioni"><caption><b>Tabella 2</b> Le istruzioni che compaiono nel libro</caption>
+<thead><tr><th>Istruzione</th><th>Che cosa fa</th></tr></thead>
+<tbody>
+<tr><td><code>MOV Rd, Rn</code> · <code>ADD Rd, Rn, Rm</code> · <code>SUB</code> · <code>ORR</code></td><td>copia e operazioni tra registri</td></tr>
+<tr><td><code>LDR Rd, [Rn, #k]</code> · <code>STR</code></td><td>legge e scrive una parola all'indirizzo <code>Rn + k</code>; con <code>B</code> un byte, con <code>SB</code> un byte con segno</td></tr>
+<tr><td><code>LDR Rd, =simbolo</code></td><td>carica l'indirizzo o la costante</td></tr>
+<tr><td><code>STMDB R0!, {…}</code> · <code>LDMIA R0!, {…}</code></td><td>salva più registri scendendo, li rilegge salendo, aggiornando <code>R0</code></td></tr>
+<tr><td><code>PUSH</code> · <code>POP</code></td><td>lo stesso sullo stack corrente</td></tr>
+<tr><td><code>VSTMDB</code> · <code>VLDMIA</code></td><td>lo stesso per i registri in virgola mobile</td></tr>
+<tr><td><code>CMP</code> · <code>TST</code></td><td>confronta per sottrazione o per AND, impostando solo i bit di condizione</td></tr>
+<tr><td><code>BEQ BNE BLO BHI</code></td><td>salta se uguale, diverso, minore o maggiore senza segno</td></tr>
+<tr><td><code>ITE NE</code></td><td>rende condizionali le due istruzioni successive: la prima se vale <code>NE</code>, la seconda altrimenti</td></tr>
+<tr><td><code>BL f</code> · <code>BX LR</code></td><td>chiama (salvando il ritorno in <code>LR</code>) e ritorna</td></tr>
+<tr><td><code>MRS</code> · <code>MSR</code></td><td>legge e scrive i registri speciali: <code>PSP</code>, <code>BASEPRI</code>, <code>CONTROL</code>, <code>PSPLIM</code></td></tr>
+<tr><td><code>CPSID i</code> · <code>CPSIE i</code></td><td>disabilita e riabilita le interruzioni (<code>PRIMASK</code>)</td></tr>
+<tr><td><code>DMB</code> · <code>DSB</code> · <code>ISB</code></td><td>barriere: ordine degli accessi, completamento, svuotamento della pipeline</td></tr>
+<tr><td><code>SVC #n</code></td><td>eccezione voluta: la porta delle system call</td></tr>
+<tr><td><code>WFI</code></td><td>attende un'interruzione</td></tr>
+<tr><td><code>CLZ Rd, Rn</code></td><td>conta gli zeri in testa: serve allo scheduler</td></tr>
+<tr><td><code>SXTB16</code> · <code>SADD16</code> · <code>SMLAD</code></td><td>istruzioni DSP su due mezze parole (<a href="cap25.html">capitolo 25</a>)</td></tr>
+</tbody></table></div>
+
+<h2 id="esempio">Da C ad assembly</h2>
+<p>Una somma di vettore, compilata con <code>arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -O2</code>:</p>
+<pre tabindex="0"><code>uint32_t somma(const uint32_t *v, uint32_t n) {   // v in R0, n in R1
+    uint32_t s = 0;
+    for (uint32_t i = 0; i &lt; n; i++) s += v[i];
+    return s;                                      // risultato in R0
+}</code></pre>
+<pre tabindex="0"><code>somma:
+    mov   r3, r0              @ r3 = puntatore
+    cbz   r1, .L4             @ se n == 0, salta
+    movs  r0, #0              @ s = 0
+    subs  r3, r3, #4
+    add   r1, r3, r1, lsl #2  @ r1 = indirizzo dell'ultimo elemento
+.L3:
+    ldr   r2, [r3, #4]!       @ avanza di 4 e leggi (il "!" aggiorna r3)
+    cmp   r3, r1
+    add   r0, r0, r2          @ s += elemento; non tocca i bit di condizione
+    bne   .L3
+    bx    lr
+.L4:
+    mov   r0, r1              @ restituisce 0
+    bx    lr</code></pre>
+<p>Il contatore <code>i</code> è sparito: il compilatore confronta direttamente i puntatori. Il confronto è messo tra la lettura e la somma che ne usa il risultato, per non far attendere il processore. <code>add</code>, senza la <code>s</code> finale, non modifica i bit di condizione: il salto vede ancora l'esito del confronto.</p>
+
+<h2 id="kernel">Due frammenti del kernel</h2>
+<p>Il salvataggio di un task. <code>R0</code> contiene il suo <code>PSP</code>, <code>R1</code> il suo TCB; il bit 4 di <code>LR</code> (<code>EXC_RETURN</code>) dice se ha usato la FPU.</p>
+<figure class="codice"><figcaption>Salvataggio del contesto in PendSV <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/port/os_port_asm.s#L245-L260">os_port_asm.s, righe 245–260</a></figcaption><pre tabindex="0"><code>    <i>/* Bounds verified: reload outgoing currentTCB, save Lazy FPU (if active) + core frame */</i>
+    <b>LDR</b>     R1, =currentTCB
+    <b>LDR</b>     R1, [R1]
+
+    <b>TST</b>     LR, <span class="n">#0x10</span>
+    <b>BNE</b>     pendsv_save_core
+    <b>VSTMDB</b>  R0!, {S16-S31}
+    <b>LDR</b>     R2, =g_fpu_last_owner
+    <b>STR</b>     R1, [R2]
+    <b>LDRB</b>    R2, [R1, #TCB_OFF_FLAGS]
+    <b>ORR</b>     R2, R2, <span class="n">#2</span>              <i>/* OS_TASK_FLAG_FPU_ACTIVE */</i>
+    <b>STRB</b>    R2, [R1, #TCB_OFF_FLAGS]
+
+<b>pendsv_save_core:</b>
+    <b>STMDB</b>   R0!, {R4-R11, R12, LR}
+    <b>STR</b>     R0, [R1, #TCB_OFF_STACK_PTR]</code></pre></figure>
+
+</article>
+
+</main>
+</body>
+</html>

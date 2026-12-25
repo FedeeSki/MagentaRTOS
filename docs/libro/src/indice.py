@@ -35,4 +35,6 @@ PARTI = [
         (24, "Verifica e misura"),
         (25, "AI all'edge su un RTOS")]),
 ]
-APPENDICI = [("soluzioni", "Soluzioni degli esercizi"), ("bibliografia", "Bibliografia")]
+APPENDICI = [("asm", "Assembly ARM essenziale"), ("syscall", "Le system call"), ("storia", "Storia e decisioni del progetto"),
+             ("glossario", "Glossario italiano–inglese"), ("soluzioni", "Soluzioni degli esercizi"),
+             ("bibliografia", "Bibliografia")]

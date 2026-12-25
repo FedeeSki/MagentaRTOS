@@ -1,0 +1,47 @@
+<p>I termini italiani usati nel libro con il corrispondente inglese, che è quello che si trova nei manuali e nel codice. Molte parole inglesi, come <i>task</i>, <i>mutex</i> o <i>driver</i>, nel libro restano invariate. L'ultima colonna indica il capitolo in cui il concetto è trattato.</p>
+<h2 id="termini">Termini</h2>
+<table id="tab-glossario">
+<caption>Glossario italiano–inglese</caption>
+<thead><tr><th>Italiano</th><th>Inglese</th><th>Significato</th><th>Cap.</th></tr></thead>
+<tbody>
+<tr><td>arena</td><td lang="en">arena</td><td>blocco di memoria riservato in anticipo per i risultati intermedi</td><td><a href="cap25.html">25</a></td></tr>
+<tr><td>barriera</td><td lang="en">memory barrier</td><td>istruzione che impone un ordine agli accessi in memoria</td><td><a href="cap10.html">10</a></td></tr>
+<tr><td>blocco (stato)</td><td lang="en">blocked</td><td>stato di un task che attende un evento</td><td><a href="cap04.html">4</a></td></tr>
+<tr><td>cambio di contesto</td><td lang="en">context switch</td><td>salvare lo stato di un task e ripristinare quello di un altro</td><td><a href="cap05.html">5</a></td></tr>
+<tr><td>capability</td><td lang="en">capability</td><td>permesso che un task possiede e il kernel controlla</td><td><a href="cap16.html">16</a></td></tr>
+<tr><td>chiamata di sistema</td><td lang="en">system call</td><td>richiesta di un servizio al kernel</td><td><a href="cap06.html">6</a></td></tr>
+<tr><td>coda</td><td lang="en">queue</td><td>canale che conserva messaggi in ordine di arrivo</td><td><a href="cap13.html">13</a></td></tr>
+<tr><td>copertura</td><td lang="en">coverage</td><td>parte del codice eseguita dai test</td><td><a href="cap24.html">24</a></td></tr>
+<tr><td>copy-on-write</td><td lang="en">copy-on-write</td><td>scrivere la nuova versione altrove invece di modificare l'esistente</td><td><a href="cap19.html">19</a></td></tr>
+<tr><td>corsa critica</td><td lang="en">race condition</td><td>risultato che dipende dall'ordine degli intrecci</td><td><a href="cap10.html">10</a></td></tr>
+<tr><td>deriva</td><td lang="en">drift</td><td>errore che si accumula in un'attività periodica</td><td><a href="cap09.html">9</a></td></tr>
+<tr><td>descrittore di file</td><td lang="en">file descriptor</td><td>numero che indica un file aperto da un task</td><td><a href="cap19.html">19</a></td></tr>
+<tr><td>dominio di protezione</td><td lang="en">protection domain</td><td>l'insieme della memoria e dei diritti di un task</td><td><a href="cap15.html">15</a></td></tr>
+<tr><td>eccezione</td><td lang="en">exception</td><td>evento che devia l'esecuzione verso un gestore</td><td><a href="cap05.html">5</a></td></tr>
+<tr><td>ereditarietà di priorità</td><td lang="en">priority inheritance</td><td>il proprietario di un lock prende la priorità di chi lo attende</td><td><a href="cap12.html">12</a></td></tr>
+<tr><td>fame</td><td lang="en">starvation</td><td>un task pronto che non viene mai scelto</td><td><a href="cap07.html">7</a></td></tr>
+<tr><td>frammentazione</td><td lang="en">fragmentation</td><td>memoria libera ma inutilizzabile perché spezzata o sprecata nei blocchi</td><td><a href="cap14.html">14</a></td></tr>
+<tr><td>guasto</td><td lang="en">fault, failure</td><td>errore rilevato dall'hardware o comportamento errato visibile</td><td><a href="cap17.html">17</a></td></tr>
+<tr><td>handle</td><td lang="en">handle</td><td>nome numerico di un oggetto del kernel</td><td><a href="cap13.html">13</a></td></tr>
+<tr><td>interruzione</td><td lang="en">interrupt</td><td>eccezione causata da un dispositivo</td><td><a href="cap05.html">5</a></td></tr>
+<tr><td>intreccio</td><td lang="en">interleaving</td><td>ordine in cui si alternano le istruzioni di più task</td><td><a href="cap10.html">10</a></td></tr>
+<tr><td>inversione di priorità</td><td lang="en">priority inversion</td><td>un task urgente attende, di fatto, uno meno urgente</td><td><a href="cap12.html">12</a></td></tr>
+<tr><td>latenza</td><td lang="en">latency</td><td>tempo tra un evento e la risposta</td><td><a href="cap08.html">8</a></td></tr>
+<tr><td>lista di attesa</td><td lang="en">wait list</td><td>i task bloccati su un oggetto</td><td><a href="cap11.html">11</a></td></tr>
+<tr><td>mutua esclusione</td><td lang="en">mutual exclusion</td><td>un solo task alla volta nella sezione critica</td><td><a href="cap10.html">10</a></td></tr>
+<tr><td>nucleo</td><td lang="en">kernel, convolution kernel</td><td>il cuore del sistema; in una rete, la matrice di una convoluzione</td><td><a href="cap02.html">2</a></td></tr>
+<tr><td>pila</td><td lang="en">stack</td><td>memoria a ordine inverso per chiamate e variabili locali</td><td><a href="cap04.html">4</a></td></tr>
+<tr><td>prelazione</td><td lang="en">preemption</td><td>togliere il processore a un task che non l'ha ceduto</td><td><a href="cap07.html">7</a></td></tr>
+<tr><td>priorità</td><td lang="en">priority</td><td>numero che ordina i task pronti</td><td><a href="cap07.html">7</a></td></tr>
+<tr><td>processo</td><td lang="en">process</td><td>programma in esecuzione con il proprio spazio di indirizzi</td><td><a href="cap04.html">4</a></td></tr>
+<tr><td>programma</td><td lang="en">program</td><td>codice conservato, non ancora in esecuzione</td><td><a href="cap04.html">4</a></td></tr>
+<tr><td>quanto</td><td lang="en">time slice, quantum</td><td>durata del turno a parità di priorità</td><td><a href="cap07.html">7</a></td></tr>
+<tr><td>risveglio perso</td><td lang="en">lost wakeup</td><td>un segnale arriva prima che il destinatario si metta in attesa</td><td><a href="cap11.html">11</a></td></tr>
+<tr><td>scadenza</td><td lang="en">deadline</td><td>istante entro cui un lavoro deve finire</td><td><a href="cap08.html">8</a></td></tr>
+<tr><td>schedulatore</td><td lang="en">scheduler</td><td>la parte del kernel che sceglie il task da eseguire</td><td><a href="cap07.html">7</a></td></tr>
+<tr><td>sezione critica</td><td lang="en">critical section</td><td>codice che accede a dati condivisi</td><td><a href="cap10.html">10</a></td></tr>
+<tr><td>stallo</td><td lang="en">deadlock</td><td>più task che si attendono a vicenda per sempre</td><td><a href="cap12.html">12</a></td></tr>
+<tr><td>tempo di risposta</td><td lang="en">response time</td><td>dal rilascio di un lavoro al suo completamento</td><td><a href="cap08.html">8</a></td></tr>
+<tr><td>usura uniforme</td><td lang="en">wear leveling</td><td>distribuire le cancellazioni per consumare la flash in modo uniforme</td><td><a href="cap19.html">19</a></td></tr>
+<tr><td>virgola mobile</td><td lang="en">floating point</td><td>rappresentazione dei reali con mantissa ed esponente</td><td><a href="cap25.html">25</a></td></tr>
+</tbody></table>

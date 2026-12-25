@@ -274,6 +274,15 @@ def voci_ricerca(file, titolo, html):
     return out
 
 
+def controlla_syscall(html):
+    """La tabella delle system call deve coincidere con l'header del kernel"""
+    intestazione = (REPO / "Magenta/rtos/inc/os_syscall.h").read_text()
+    vere = {int(n): k for k, n in re.findall(r"^#define SYSCALL_(\w+)\s+(\d+)U", intestazione, re.M)}
+    scritte = {int(n): k for n, k in re.findall(r"<tr><td>(\d+)</td><td><code>(\w+)</code>", html)}
+    if vere != scritte:
+        errore(f"appendice syscall: differenze con os_syscall.h: {sorted(set(vere.items()) ^ set(scritte.items()))}")
+
+
 def main():
     import json
     ricerca = []
@@ -299,6 +308,18 @@ def main():
                 nav += f'<a class="{cls}" href="cap{c:02}.html">{et}: {dict((x[0], x[1]) for x in CAPITOLI)[c]}</a>'
         pagina(f"cap{n:02}", f"{n}. {titolo}", testata, corpo, sez, f'<nav class="piede">{nav}</nav>' if nav else "")
         ricerca += voci_ricerca(f"cap{n:02}.html", titolo, corpo)
+
+    # Appendici scritte a mano (soluzioni e bibliografia si costruiscono sotto)
+    for nome, titolo in APPENDICI:
+        p = QUI / f"appendici/{nome}.html"
+        if not p.exists():
+            continue
+        sorg = p.read_text()
+        if nome == "syscall":
+            controlla_syscall(sorg)
+        corpo, sez = elabora(sorg, None)
+        pagina(nome, titolo, f'<header class="sobria"><h1>{titolo}</h1></header>', corpo, sez)
+        ricerca += voci_ricerca(f"{nome}.html", titolo, corpo)
 
     # Soluzioni
     corpo = ""

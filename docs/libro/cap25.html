@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>25. AI all'edge su un RTOS</title>
+<link rel="stylesheet" href="risorse/libro.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="risorse/ricerca.js" defer></script>
+<script src="risorse/libro.js" defer></script>
+</head>
+<body>
+<a class="salta" href="#testo">Vai al testo</a>
+<div class="barra"><button id="apri" aria-expanded="false" aria-controls="menu">Indice</button><button id="tema">Tema scuro</button></div>
+<nav id="menu" aria-label="Indice del libro"><a class="casa" href="index.html">Sistemi operativi e real-time</a><label class="cerca">Cerca nel libro<input id="cerca" type="search" autocomplete="off"></label><ul id="esiti" hidden></ul><h2>Parte I. Fondamenti</h2><ol><li><a href="cap01.html"><span class="num">1</span>Che cos'è un sistema operativo</a></li><li><a href="cap02.html"><span class="num">2</span>Il calcolatore visto dal kernel</a></li><li><a href="cap03.html"><span class="num">3</span>Dal reset al primo task</a></li></ol><h2>Parte II. Esecuzione</h2><ol><li><a href="cap04.html"><span class="num">4</span>Processi, thread e task</a></li><li><a href="cap05.html"><span class="num">5</span>Interruzioni, eccezioni e cambio di contesto</a></li><li><a href="cap06.html"><span class="num">6</span>System call e confine tra utente e kernel</a></li><li><a href="cap07.html"><span class="num">7</span>Scheduling</a></li><li><a href="cap08.html"><span class="num">8</span>Scheduling real-time</a></li><li><a href="cap09.html"><span class="num">9</span>Il tempo</a></li></ol><h2>Parte III. Concorrenza</h2><ol><li><a href="cap10.html"><span class="num">10</span>Corse critiche e sezioni critiche</a></li><li><a href="cap11.html"><span class="num">11</span>Semafori, mutex, monitor, eventi</a></li><li><a href="cap12.html"><span class="num">12</span>Inversione di priorità e deadlock</a></li><li><a href="cap13.html"><span class="num">13</span>Comunicazione tra processi</a></li></ol><h2>Parte IV. Memoria e protezione</h2><ol><li><a href="cap14.html"><span class="num">14</span>Allocazione, paginazione, memoria virtuale</a></li><li><a href="cap15.html"><span class="num">15</span>MMU e MPU</a></li><li><a href="cap16.html"><span class="num">16</span>Capability e modello di sicurezza</a></li><li><a href="cap17.html"><span class="num">17</span>Guasti: contenimento e recupero</a></li></ol><h2>Parte V. I/O e persistenza</h2><ol><li><a href="cap18.html"><span class="num">18</span>Driver, DMA e buffering</a></li><li><a href="cap19.html"><span class="num">19</span>File system</a></li><li><a href="cap20.html"><span class="num">20</span>Rete: dal driver ai socket</a></li><li><a href="cap21.html"><span class="num">21</span>Accesso remoto sicuro</a></li></ol><h2>Parte VI. Spazio utente</h2><ol><li><a href="cap22.html"><span class="num">22</span>Shell, terminali e programmi</a></li><li><a href="cap23.html"><span class="num">23</span>Compilatori e macchine virtuali</a></li></ol><h2>Parte VII. Ingegneria</h2><ol><li><a href="cap24.html"><span class="num">24</span>Verifica e misura</a></li><li><a href="cap25.html" aria-current=page><span class="num">25</span>AI all'edge su un RTOS</a><ol class=sez><li><a href="#problema">25.1 Il problema: decidere sul posto</a></li><li><a href="#inferenza">25.2 Che cosa fa un'inferenza</a></li><li><a href="#quant">25.3 La quantizzazione</a></li><li><a href="#memoria">25.4 La memoria delle attivazioni</a></li><li><a href="#calcolo">25.5 Il nucleo di calcolo</a></li><li><a href="#tempo">25.6 L'inferenza come task real-time</a></li><li><a href="#magenta">25.7 MagentaRTOS</a></li><li><a href="#unix">25.8 Unix e Linux</a></li><li><a href="#errori">25.9 Errori tipici</a></li><li><a href="#riepilogo">25.10 Riepilogo</a></li><li><a href="#esercizi">25.11 Esercizi</a></li><li><a href="#letture">25.12 Letture consigliate</a></li></ol></li></ol><h2>Appendici</h2><ol><li><a href="asm.html">Assembly ARM essenziale</a></li><li><a href="syscall.html">Le system call</a></li><li><a href="storia.html">Storia e decisioni del progetto</a></li><li><a href="glossario.html">Glossario italiano–inglese</a></li><li><a href="soluzioni.html">Soluzioni degli esercizi</a></li><li><a href="bibliografia.html">Bibliografia</a></li></ol></nav>
+<main id="testo">
+<header class="apertura"><div><p class="parte">Parte VII. Ingegneria</p><h1><span>25</span> AI all'edge su un RTOS</h1><p>Far girare una rete neurale su un microcontrollore è un problema di sistema: memoria da contare al byte, aritmetica a interi, scadenze da rispettare mentre il resto del dispositivo continua a lavorare. Questo capitolo mette insieme quasi tutto ciò che precede.</p></div><svg viewBox="0 0 520 250" aria-hidden="true"><defs><marker id="pi86" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph86" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk86" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><line class="l" x1="60" y1="35.0" x2="180" y2="53.0"/><line class="l" x1="60" y1="35.0" x2="180" y2="89.0"/><line class="l" x1="60" y1="35.0" x2="180" y2="125.0"/><line class="l" x1="60" y1="35.0" x2="180" y2="161.0"/><line class="l" x1="60" y1="35.0" x2="180" y2="197.0"/><line class="l" x1="60" y1="71.0" x2="180" y2="53.0"/><line class="l" x1="60" y1="71.0" x2="180" y2="89.0"/><line class="l" x1="60" y1="71.0" x2="180" y2="125.0"/><line class="l" x1="60" y1="71.0" x2="180" y2="161.0"/><line class="l" x1="60" y1="71.0" x2="180" y2="197.0"/><line class="l" x1="60" y1="107.0" x2="180" y2="53.0"/><line class="l" x1="60" y1="107.0" x2="180" y2="89.0"/><line class="l" x1="60" y1="107.0" x2="180" y2="125.0"/><line class="l" x1="60" y1="107.0" x2="180" y2="161.0"/><line class="l" x1="60" y1="107.0" x2="180" y2="197.0"/><line class="l" x1="60" y1="143.0" x2="180" y2="53.0"/><line class="l" x1="60" y1="143.0" x2="180" y2="89.0"/><line class="l" x1="60" y1="143.0" x2="180" y2="125.0"/><line class="l" x1="60" y1="143.0" x2="180" y2="161.0"/><line class="l" x1="60" y1="143.0" x2="180" y2="197.0"/><line class="l" x1="60" y1="179.0" x2="180" y2="53.0"/><line class="l" x1="60" y1="179.0" x2="180" y2="89.0"/><line class="l" x1="60" y1="179.0" x2="180" y2="125.0"/><line class="l" x1="60" y1="179.0" x2="180" y2="161.0"/><line class="l" x1="60" y1="179.0" x2="180" y2="197.0"/><line class="l" x1="60" y1="215.0" x2="180" y2="53.0"/><line class="l" x1="60" y1="215.0" x2="180" y2="89.0"/><line class="l" x1="60" y1="215.0" x2="180" y2="125.0"/><line class="l" x1="60" y1="215.0" x2="180" y2="161.0"/><line class="l" x1="60" y1="215.0" x2="180" y2="197.0"/><line class="l" x1="180" y1="53.0" x2="300" y2="89.0"/><line class="l" x1="180" y1="53.0" x2="300" y2="125.0"/><line class="l" x1="180" y1="53.0" x2="300" y2="161.0"/><line class="l" x1="180" y1="89.0" x2="300" y2="89.0"/><line class="l" x1="180" y1="89.0" x2="300" y2="125.0"/><line class="l" x1="180" y1="89.0" x2="300" y2="161.0"/><line class="l" x1="180" y1="125.0" x2="300" y2="89.0"/><line class="l" x1="180" y1="125.0" x2="300" y2="125.0"/><line class="l" x1="180" y1="125.0" x2="300" y2="161.0"/><line class="l" x1="180" y1="161.0" x2="300" y2="89.0"/><line class="l" x1="180" y1="161.0" x2="300" y2="125.0"/><line class="l" x1="180" y1="161.0" x2="300" y2="161.0"/><line class="l" x1="180" y1="197.0" x2="300" y2="89.0"/><line class="l" x1="180" y1="197.0" x2="300" y2="125.0"/><line class="l" x1="180" y1="197.0" x2="300" y2="161.0"/><line class="l" x1="300" y1="89.0" x2="420" y2="107.0"/><line class="l" x1="300" y1="89.0" x2="420" y2="143.0"/><line class="l" x1="300" y1="125.0" x2="420" y2="107.0"/><line class="l" x1="300" y1="125.0" x2="420" y2="143.0"/><line class="l" x1="300" y1="161.0" x2="420" y2="107.0"/><line class="l" x1="300" y1="161.0" x2="420" y2="143.0"/><rect class="us" x="49" y="24.0" width="22" height="22" rx="11"/><rect class="us" x="49" y="60.0" width="22" height="22" rx="11"/><rect class="us" x="49" y="96.0" width="22" height="22" rx="11"/><rect class="us" x="49" y="132.0" width="22" height="22" rx="11"/><rect class="us" x="49" y="168.0" width="22" height="22" rx="11"/><rect class="us" x="49" y="204.0" width="22" height="22" rx="11"/><rect class="us" x="169" y="42.0" width="22" height="22" rx="11"/><rect class="us" x="169" y="78.0" width="22" height="22" rx="11"/><rect class="us" x="169" y="114.0" width="22" height="22" rx="11"/><rect class="us" x="169" y="150.0" width="22" height="22" rx="11"/><rect class="us" x="169" y="186.0" width="22" height="22" rx="11"/><rect class="us" x="289" y="78.0" width="22" height="22" rx="11"/><rect class="us" x="289" y="114.0" width="22" height="22" rx="11"/><rect class="us" x="289" y="150.0" width="22" height="22" rx="11"/><rect class="kr" x="409" y="96.0" width="22" height="22" rx="11"/><rect class="us" x="409" y="132.0" width="22" height="22" rx="11"/><line class="ap1" x1="450" y1="107" x2="495" y2="107"/></svg></header>
+<article>
+
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>stimare operazioni, pesi e memoria di lavoro di una rete;</li>
+<li>quantizzare un modello a 8 bit ed eseguirlo con soli interi;</li>
+<li>pianificare in anticipo la memoria delle attivazioni;</li>
+<li>inserire l'inferenza tra i task di un sistema real-time;</li>
+<li>riconoscere i vincoli che il sistema operativo impone.</li>
+</ul>
+<p><b>Prerequisiti:</b> <a href="cap08.html">capitolo 8</a>, <a href="cap15.html">capitolo 15</a>, <a href="cap17.html">capitolo 17</a> e <a href="cap24.html">capitolo 24</a>.</p>
+</div>
+
+<h2 id="problema"><span class="num">25.1</span> Il problema: decidere sul posto</h2>
+
+<p>Un sensore di vibrazioni montato su una macchina produce migliaia di campioni al secondo. Spedirli tutti a un server costa banda ed energia, introduce ritardi, e si ferma quando cade la rete. L'alternativa è decidere sul dispositivo e comunicare solo la decisione: «normale» o «cuscinetto danneggiato». È l'<dfn>AI all'edge</dfn>.</p>
+
+<p>Il dispositivo di riferimento di questo libro ha un Cortex-M33 a 150 MHz, 520 KB di SRAM e 4 MB di flash. Un modello è utile solo se i suoi pesi stanno nella flash, la sua memoria di lavoro nella RAM rimasta libera, e il suo calcolo nel tempo tra un dato e il successivo.</p>
+
+<h2 id="inferenza"><span class="num">25.2</span> Che cosa fa un'inferenza</h2>
+
+<p>Una rete neurale già addestrata è un <b>grafo di operatori</b>: convoluzioni, strati densi, funzioni di attivazione. <dfn>L'inferenza</dfn> lo percorre una volta, dall'ingresso all'uscita. Due tipi di dati si comportano in modo molto diverso:</p>
+<ul>
+<li>i <dfn>pesi</dfn> sono costanti: possono restare nella flash ed essere letti da lì;</li>
+<li>le <dfn>attivazioni</dfn>, cioè i risultati intermedi, si scrivono: stanno in RAM, e nascono e muoiono a ogni inferenza.</li>
+</ul>
+
+<p>Il costo di calcolo si misura in <dfn>MAC</dfn>, operazioni di moltiplicazione e accumulo.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-costi"><caption><b>Tabella 25.1</b> Costo degli operatori principali (<math display="inline"><mrow><mi>H</mi><mo>×</mo><mi>W</mi></mrow></math> è la dimensione dell'uscita, <math display="inline"><mrow><mi>k</mi></mrow></math> il lato del nucleo)</caption>
+<thead><tr><th>Operatore</th><th>MAC</th><th>Pesi</th></tr></thead>
+<tbody>
+<tr><td>Strato denso, <math display="inline"><mrow><mi>n</mi></mrow></math> ingressi, <math display="inline"><mrow><mi>m</mi></mrow></math> uscite</td><td><math display="inline"><mrow><mi>n</mi><mi>m</mi></mrow></math></td><td><math display="inline"><mrow><mi>n</mi><mi>m</mi></mrow></math></td></tr>
+<tr><td>Convoluzione, <math display="inline"><mrow><mi>c</mi></mrow></math> canali in ingresso, <math display="inline"><mrow><mi>d</mi></mrow></math> in uscita</td><td><math display="inline"><mrow><mi>H</mi><mi>W</mi><msup><mi>k</mi><mn>2</mn></msup><mi>c</mi><mi>d</mi></mrow></math></td><td><math display="inline"><mrow><msup><mi>k</mi><mn>2</mn></msup><mi>c</mi><mi>d</mi></mrow></math></td></tr>
+<tr><td>Convoluzione separabile in profondità</td><td><math display="inline"><mrow><mi>H</mi><mi>W</mi><mi>c</mi><mo>(</mo><msup><mi>k</mi><mn>2</mn></msup><mo>+</mo><mi>d</mi><mo>)</mo></mrow></math></td><td><math display="inline"><mrow><mi>c</mi><mo>(</mo><msup><mi>k</mi><mn>2</mn></msup><mo>+</mo><mi>d</mi><mo>)</mo></mrow></math></td></tr>
+</tbody></table></div>
+
+<div class="riq teo" id="teo-separabile"><p class="testa"><b>Proposizione 25.1</b> Risparmio della convoluzione separabile</p>
+<p>Sostituire una convoluzione con una separabile in profondità <span class="cita">[<a href="bibliografia.html#howard17">Howard 2017</a>]</span> moltiplica i MAC per <math display="inline"><mrow><mfrac><mrow><mn>1</mn></mrow><mrow><mi>d</mi></mrow></mfrac><mo>+</mo><mfrac><mrow><mn>1</mn></mrow><mrow><msup><mi>k</mi><mn>2</mn></msup></mrow></mfrac></mrow></math>.</p>
+</div>
+
+<p><i>Dimostrazione.</i> La versione separabile filtra ogni canale per conto suo (<math display="inline"><mrow><mi>H</mi><mi>W</mi><msup><mi>k</mi><mn>2</mn></msup><mi>c</mi></mrow></math> MAC) e poi combina i canali con nuclei <math display="inline"><mrow><mn>1</mn><mo>×</mo><mn>1</mn></mrow></math> (<math display="inline"><mrow><mi>H</mi><mi>W</mi><mi>c</mi><mi>d</mi></mrow></math> MAC). Dividendo la somma per <math display="inline"><mrow><mi>H</mi><mi>W</mi><msup><mi>k</mi><mn>2</mn></msup><mi>c</mi><mi>d</mi></mrow></math> si ottiene <math display="inline"><mrow><mfrac><mrow><mn>1</mn></mrow><mrow><mi>d</mi></mrow></mfrac><mo>+</mo><mfrac><mrow><mn>1</mn></mrow><mrow><msup><mi>k</mi><mn>2</mn></msup></mrow></mfrac></mrow></math>. ∎</p>
+
+<p>Con nuclei <math display="inline"><mrow><mn>3</mn><mo>×</mo><mn>3</mn></mrow></math> e molti canali il costo si riduce quasi a un nono. Ridurre i MAC non basta però a ridurre il tempo nella stessa proporzione: contano anche gli accessi alla memoria e quanto bene il nucleo di calcolo sfrutta il processore.</p>
+
+<h2 id="quant"><span class="num">25.3</span> La quantizzazione</h2>
+
+<p>I modelli si addestrano con numeri in virgola mobile a 32 bit. Per eseguirli su un microcontrollore si rappresentano pesi e attivazioni con interi a 8 bit: un quarto della memoria, e operazioni più economiche. La <dfn>quantizzazione affine</dfn> <span class="cita">[<a href="bibliografia.html#jacob18">Jacob 2018</a>]</span> lega il valore reale <math display="inline"><mrow><mi>r</mi></mrow></math> all'intero <math display="inline"><mrow><mi>q</mi></mrow></math> con una <b>scala</b> <math display="inline"><mrow><mi>S</mi></mrow></math> e uno <b>zero</b> <math display="inline"><mrow><mi>Z</mi></mrow></math>:</p>
+
+<div class="formula"><math display="block"><mrow><mi>r</mi><mo>=</mo><mi>S</mi><mo>(</mo><mi>q</mi><mo>−</mo><mi>Z</mi><mo>)</mo></mrow></math></div>
+
+<p><math display="inline"><mrow><mi>S</mi></mrow></math> e <math display="inline"><mrow><mi>Z</mi></mrow></math> si scelgono per ogni tensore dall'intervallo dei suoi valori. Per i pesi si usa di solito la forma simmetrica, <math display="inline"><mrow><mi>Z</mi><mo>=</mo><mn>0</mn></mrow></math>, e una scala diversa per ogni canale di uscita <span class="cita">[<a href="bibliografia.html#litertspec">LiteRT</a>]</span>. Gli intervalli delle attivazioni si ricavano eseguendo il modello su dati di esempio: è la <dfn>calibrazione</dfn>.</p>
+
+<div class="riq teo" id="teo-arrotonda"><p class="testa"><b>Proposizione 25.2</b> Errore di arrotondamento</p>
+<p>Se <math display="inline"><mrow><mi>q</mi><mo>=</mo><mo>⌊</mo><mi>x</mi><mo>/</mo><mi>S</mi><mo>⌉</mo><mo>+</mo><mi>Z</mi></mrow></math> cade nell'intervallo rappresentabile, dove <math display="inline"><mrow><mo>⌊</mo><mo>·</mo><mo>⌉</mo></mrow></math> è l'intero più vicino, allora <math display="inline"><mrow><mo>|</mo><mi>x</mi><mo>−</mo><mi>S</mi><mo>(</mo><mi>q</mi><mo>−</mo><mi>Z</mi><mo>)</mo><mo>|</mo><mo>≤</mo><mi>S</mi><mo>/</mo><mn>2</mn></mrow></math>.</p>
+</div>
+
+<p><i>Dimostrazione.</i> <math display="inline"><mrow><mi>q</mi><mo>−</mo><mi>Z</mi><mo>=</mo><mo>⌊</mo><mi>x</mi><mo>/</mo><mi>S</mi><mo>⌉</mo></mrow></math> e <math display="inline"><mrow><mo>|</mo><mi>x</mi><mo>/</mo><mi>S</mi><mo>−</mo><mo>⌊</mo><mi>x</mi><mo>/</mo><mi>S</mi><mo>⌉</mo><mo>|</mo><mo>≤</mo><mn>1</mn><mo>/</mo><mn>2</mn></mrow></math>. Moltiplicando per <math display="inline"><mrow><mi>S</mi></mrow></math> si ha la tesi. ∎</p>
+
+<p>Fuori dall'intervallo il valore viene <b>saturato</b>, e l'errore non ha limite. La scala è quindi un compromesso: un intervallo largo evita la saturazione ma rende i passi grossi.</p>
+
+<h3 id="interi"><span class="num">25.3.1</span> Il prodotto con soli interi</h3>
+
+<p>Per un neurone con ingressi <math display="inline"><mrow><msub><mi>x</mi><mi>i</mi></msub></mrow></math> e pesi <math display="inline"><mrow><msub><mi>w</mi><mi>i</mi></msub></mrow></math> simmetrici, sostituendo la definizione nella somma pesata si ottiene l'uscita quantizzata:</p>
+
+<div class="formula"><math display="block"><mrow><msub><mi>q</mi><mi>y</mi></msub><mo>=</mo><msub><mi>Z</mi><mi>y</mi></msub><mo>+</mo><mi>M</mi><mo movablelimits="false">∑</mo><mo>(</mo><msub><mi>q</mi><mrow><mi>x</mi><mi>i</mi></mrow></msub><mo>−</mo><msub><mi>Z</mi><mi>x</mi></msub><mo>)</mo><msub><mi>q</mi><mrow><mi>w</mi><mi>i</mi></mrow></msub><mspace width="2em"/><mi>M</mi><mo>=</mo><mfrac><mrow><msub><mi>S</mi><mi>x</mi></msub><msub><mi>S</mi><mi>w</mi></msub></mrow><mrow><msub><mi>S</mi><mi>y</mi></msub></mrow></mfrac></mrow></math></div>
+
+<p>La somma è intera. Il solo numero reale è <math display="inline"><mrow><mi>M</mi></mrow></math>, noto prima dell'esecuzione: si scrive come <math display="inline"><mrow><mi>M</mi><mo>=</mo><msub><mi>M</mi><mn>0</mn></msub><mo>·</mo><msup><mn>2</mn><mrow><mo>−</mo><mi>n</mi></mrow></msup></mrow></math>, con <math display="inline"><mrow><msub><mi>M</mi><mn>0</mn></msub></mrow></math> intero a 32 bit, e la <dfn>riscalatura</dfn> diventa una moltiplicazione e uno spostamento <span class="cita">[<a href="bibliografia.html#jacob18">Jacob 2018</a>]</span>.</p>
+
+<div class="riq teo" id="teo-accumulo"><p class="testa"><b>Proposizione 25.3</b> Ampiezza dell'accumulatore</p>
+<p>Con attivazioni int8 e pesi int8 in <math display="inline"><mrow><mo>[</mo><mo>−</mo><mn>127</mn><mo>,</mo><mn>127</mn><mo>]</mo></mrow></math>, un accumulatore a 32 bit non trabocca se i termini sommati sono al più 66.311.</p>
+</div>
+
+<p><i>Dimostrazione.</i> <math display="inline"><mrow><mo>|</mo><msub><mi>q</mi><mi>x</mi></msub><mo>−</mo><msub><mi>Z</mi><mi>x</mi></msub><mo>|</mo><mo>≤</mo><mn>255</mn></mrow></math> e <math display="inline"><mrow><mo>|</mo><msub><mi>q</mi><mi>w</mi></msub><mo>|</mo><mo>≤</mo><mn>127</mn></mrow></math>, quindi ogni termine vale in modulo al più <math display="inline"><mrow><mn>32385</mn></mrow></math>. La somma di <math display="inline"><mrow><mi>n</mi></mrow></math> termini sta in un intero a 32 bit con segno se <math display="inline"><mrow><mn>32385</mn><mi>n</mi><mo>≤</mo><msup><mn>2</mn><mrow><mn>31</mn></mrow></msup><mo>−</mo><mn>1</mn></mrow></math>, cioè <math display="inline"><mrow><mi>n</mi><mo>≤</mo><mn>66311</mn></mrow></math>. ∎</p>
+
+<p>Oltre quel numero di ingressi per neurone, o contando la polarizzazione sommata allo stesso accumulatore, va verificato l'intervallo effettivo.</p>
+
+<h3 id="prova"><span class="num">25.3.2</span> Una prova</h3>
+
+<p>Il programma <code>cap25_quant.py</code> addestra una piccola rete a riconoscere quattro tipi di segnale sintetico di 128 campioni: rumore, funzionamento normale, impulsi periodici, armoniche. Due convoluzioni, una media e uno strato denso: 804 parametri, 22.304 MAC. L'inferenza quantizzata usa solo aritmetica intera.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-quant"><caption><b>Tabella 25.2</b> Accuratezza su 8000 finestre mai viste (<code>cap25_quant.py</code>)</caption>
+<thead><tr><th>Versione</th><th>Accuratezza</th></tr></thead>
+<tbody>
+<tr><td>Virgola mobile (3216 byte di parametri)</td><td>96,91%</td></tr>
+<tr><td>int8, una scala per canale (888 byte, esclusi i moltiplicatori)</td><td>96,95%</td></tr>
+<tr><td>int8, una scala per tensore</td><td>96,84%</td></tr>
+<tr><td>int6</td><td>96,15%</td></tr>
+<tr><td>int4</td><td>89,28%</td></tr>
+<tr><td>int3</td><td>75,14%</td></tr>
+<tr><td>int8, calibrata con un solo campione anomalo</td><td>95,15%</td></tr>
+</tbody></table></div>
+
+<p>A 8 bit, in questa prova, non si perde nulla: le differenze di pochi centesimi sono nel rumore della misura. Sotto i 6 bit l'accuratezza crolla. L'ultima riga mostra il punto debole: un solo valore, 60 contro un massimo di circa 3, in una delle 500 finestre di calibrazione, allarga l'intervallo dell'ingresso e spreca quasi tutti i livelli. I numeri valgono per questo problema giocattolo: per un modello vero vanno misurati di nuovo.</p>
+
+<h2 id="memoria"><span class="num">25.4</span> La memoria delle attivazioni</h2>
+
+<p>Un microcontrollore non può chiedere memoria durante l'inferenza e sperare di ottenerla (<a href="cap17.html">capitolo 17</a>). Si riserva invece un blocco unico, l'<dfn>arena</dfn>, e si decide una volta per tutte a quale indirizzo va ogni tensore. Ogni tensore serve solo dal passo che lo produce all'ultimo che lo legge: due tensori con <b>vite</b> disgiunte possono occupare gli stessi byte.</p>
+
+<figure id="fig-arena"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 270" role="img" aria-label="Cinque tensori: il tempo in orizzontale, gli indirizzi in verticale. Lo spazio di un tensore morto viene riusato."><defs><marker id="pi84" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph84" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk84" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><rect class="us" x="150" y="104.48000000000002" width="124" height="24.32" rx="0"/><text class="tb" x="212.0" y="121.14000000000001" text-anchor="middle">ingresso, 128</text><rect class="kr" x="150" y="128.8" width="254" height="91.2" rx="0"/><text class="tb" x="277.0" y="178.9" text-anchor="middle">conv 1, 480</text><rect class="hw" x="280" y="43.68000000000001" width="254" height="85.12" rx="0"/><text class="tb" x="407.0" y="90.74000000000001" text-anchor="middle">conv 2, 448</text><rect class="us" x="410" y="211.0" width="254" height="9" rx="0"/><text class="tb" x="537.0" y="220.0" text-anchor="middle"></text><rect class="us" x="540" y="202" width="124" height="9" rx="0"/><text class="tb" x="602.0" y="211.0" text-anchor="middle"></text><line class="l" x1="150" y1="220" x2="670" y2="220"/><text class="tp" x="215.0" y="240" text-anchor="middle">passo 0</text><text class="tp" x="345.0" y="240" text-anchor="middle">passo 1</text><text class="tp" x="475.0" y="240" text-anchor="middle">passo 2</text><text class="tp" x="605.0" y="240" text-anchor="middle">passo 3</text><line class="lk" x1="150" y1="43.68000000000001" x2="670" y2="43.68000000000001"/><text class="tp" x="682" y="48.68000000000001" text-anchor="start">928 byte</text><text class="tp" x="136" y="216" text-anchor="end">indirizzo 0</text></svg></div><figcaption><b>Figura 25.1</b> Cinque tensori: il tempo in orizzontale, gli indirizzi in verticale. Lo spazio di un tensore morto viene riusato.</figcaption></figure>
+
+<div class="riq alg" id="alg-golosa"><p class="testa"><b>Algoritmo 25.1</b> Primo posto libero, dal più grande</p>
+<pre><code>PIANIFICA(tensori):
+  1  per ogni tensore t, in ordine di dimensione decrescente:
+  2      occupati ← intervalli dei tensori già posti la cui vita interseca quella di t
+  3      posto(t) ← il più piccolo indirizzo in cui t non tocca alcun occupato
+  4  arena ← max su t di posto(t) + dimensione(t)</code></pre>
+</div>
+
+<p>È il pianificatore di TensorFlow Lite Micro <span class="cita">[<a href="bibliografia.html#david21">David 2021</a>]</span>. Quanto è buono? Un limite inferiore è immediato: a ogni passo l'arena deve contenere tutti i tensori vivi, quindi è grande almeno quanto il massimo, sui passi, della somma delle loro dimensioni.</p>
+
+<div class="riq teo" id="teo-ordine"><p class="testa"><b>Proposizione 25.4</b> Un ordine ottimo esiste sempre</p>
+<p>Esiste un ordine dei tensori per cui il primo posto libero produce un'arena di dimensione minima.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Si prenda un'assegnazione ottima e si inseriscano i tensori in ordine di indirizzo crescente. Per induzione, ognuno finisce a un indirizzo non superiore a quello ottimo. Sia <math display="inline"><mrow><mi>t</mi></mrow></math> il tensore da inserire e <math display="inline"><mrow><msub><mi>o</mi><mi>t</mi></msub></mrow></math> il suo indirizzo ottimo. Ogni tensore <math display="inline"><mrow><mi>u</mi></mrow></math> già inserito e vivo insieme a <math display="inline"><mrow><mi>t</mi></mrow></math> ha <math display="inline"><mrow><msub><mi>o</mi><mi>u</mi></msub><mo>≤</mo><msub><mi>o</mi><mi>t</mi></msub></mrow></math> e, nell'assegnazione ottima, non si sovrappone a <math display="inline"><mrow><mi>t</mi></mrow></math>: quindi <math display="inline"><mrow><msub><mi>o</mi><mi>u</mi></msub><mo>+</mo><msub><mi>s</mi><mi>u</mi></msub><mo>≤</mo><msub><mi>o</mi><mi>t</mi></msub></mrow></math>, dove <math display="inline"><mrow><msub><mi>s</mi><mi>u</mi></msub></mrow></math> è la dimensione. Per induzione <math display="inline"><mrow><mi>u</mi></mrow></math> sta a un indirizzo non superiore a <math display="inline"><mrow><msub><mi>o</mi><mi>u</mi></msub></mrow></math>. L'indirizzo <math display="inline"><mrow><msub><mi>o</mi><mi>t</mi></msub></mrow></math> è perciò libero, e il primo posto libero sceglie <math display="inline"><mrow><msub><mi>o</mi><mi>t</mi></msub></mrow></math> o uno più basso. ∎</p>
+
+<p>Il difficile è trovare l'ordine: decidere se i tensori stiano in un'arena di dimensione data è NP-completo <span class="cita">[<a href="bibliografia.html#garey79">Garey 1979</a>]</span>. Con pochi tensori si possono provare tutti gli ordini, ed è ciò che fa <code>cap25_arena.py</code>.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-arena"><caption><b>Tabella 25.3</b> Dimensione dell'arena in byte (<code>cap25_arena.py</code>)</caption>
+<thead><tr><th>Grafo</th><th>Uno dopo l'altro</th><th>Primo posto, dal più grande</th><th>Ottima</th><th>Limite inferiore</th></tr></thead>
+<tbody>
+<tr><td>La rete della prova (catena)</td><td>1076</td><td>928</td><td>928</td><td>928</td></tr>
+<tr><td>Un blocco con scorciatoia residua</td><td>21.568</td><td>16.384</td><td>16.384</td><td>16.384</td></tr>
+</tbody></table></div>
+
+<p>Su 2000 grafi a caso di 7 tensori, l'ordine per dimensione non ha raggiunto l'ottimo in 187 casi, con un eccesso fino al 42%. L'ottimo ha sempre raggiunto il limite inferiore, ma in generale non è garantito.</p>
+
+<figure id="sim-arena"><div class="sim" id="sim-sim25"><p>Questo simulatore richiede JavaScript.</p></div><script src="risorse/sim25.js" defer></script><figcaption><b>Figura 25.2</b> Disporre i tensori di un grafo con criteri diversi e confrontare l'arena con il limite inferiore.</figcaption></figure>
+
+<h2 id="calcolo"><span class="num">25.5</span> Il nucleo di calcolo</h2>
+
+<p>Quasi tutto il tempo passa in prodotti scalari. Il Cortex-M33 con estensione DSP ha istruzioni che lavorano su due mezze parole insieme: <code>SXTB16</code> estende due byte di una parola a 16 bit, <code>SADD16</code> somma due coppie, <code>SMLAD</code> esegue due moltiplicazioni e le somma all'accumulatore <span class="cita">[<a href="bibliografia.html#cmsissimd">CMSIS, SIMD</a>]</span>. Con una lettura di 32 bit si caricano quattro valori.</p>
+
+<figure class="codice"><figcaption>Prodotto scalare semplice e con le istruzioni DSP (cap25_kernel.c) <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/docs/libro/src/misure/cap25_kernel.c#L25-L45">cap25_kernel.c, righe 25–45</a></figcaption><pre tabindex="0"><code><b>int32_t</b> prodotto(<b>const</b> int8_t *x, <b>const</b> int8_t *w, <b>uint32_t</b> n, <b>int32_t</b> scarto) {
+    <b>int32_t</b> acc = <span class="n">0</span>;
+    <b>for</b> (<b>uint32_t</b> i = <span class="n">0</span>; i &lt; n; i++) acc += (x[i] + scarto) * w[i];
+    <b>return</b> acc;
+}
+
+<i>/* Quattro MAC per giro: n deve essere multiplo di 4 */</i>
+<b>int32_t</b> prodotto_dsp(<b>const</b> int8_t *x, <b>const</b> int8_t *w, <b>uint32_t</b> n, <b>int32_t</b> scarto) {
+    <b>int32_t</b> acc = <span class="n">0</span>;
+    <b>uint32_t</b> due = (<b>uint16_t</b>)scarto * 0x00010001u;
+    <b>for</b> (<b>uint32_t</b> i = <span class="n">0</span>; i &lt; n; i += <span class="n">4</span>) {
+        <b>uint32_t</b> a, b;
+        memcpy(&amp;a, x + i, <span class="n">4</span>);
+        memcpy(&amp;b, w + i, <span class="n">4</span>);
+        acc = __smlad(__sadd16(__sxtb16(a), due), __sxtb16(b), acc);
+        acc = __smlad(__sadd16(__sxtb16(__ror(a, <span class="n">8</span>)), due), __sxtb16(__ror(b, <span class="n">8</span>)), acc);
+    }
+    <b>return</b> acc;
+}
+
+#ifndef __arm__</code></pre></figure>
+
+<p>Il programma controlla sul PC, con funzioni C al posto delle istruzioni, che le due versioni diano lo stesso risultato in 100.000 casi. Compilato per il Cortex-M33 con GCC 14.2 e <code>-O3</code>, il ciclo della prima versione ha <b>6 istruzioni per MAC</b>, quello della seconda 15 istruzioni ogni 4 MAC, cioè <b>3,75</b>. Il compilatore non ha usato da solo le istruzioni DSP. Il conto delle istruzioni non è un conto dei cicli, e sulla scheda questo codice non è stato cronometrato.</p>
+
+<p>Le librerie di produzione vanno più lontano: elaborano più uscite insieme, evitano la somma dello scarto, riordinano i dati. Gli autori di CMSIS-NN riportano, sulla loro piattaforma di prova, un guadagno di 4,6 volte in velocità rispetto al codice di partenza <span class="cita">[<a href="bibliografia.html#lai18">Lai 2018</a>]</span>. MCUNet mostra che conviene progettare insieme rete e motore di inferenza, pianificazione della memoria compresa <span class="cita">[<a href="bibliografia.html#lin20">Lin 2020</a>]</span>.</p>
+
+<h2 id="tempo"><span class="num">25.6</span> L'inferenza come task real-time</h2>
+
+<figure id="fig-catena"><div class="scorri" tabindex="0"><svg viewBox="0 0 860 220" role="img" aria-label="Acquisizione e inferenza si scambiano le finestre con due buffer."><defs><marker id="pi85" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fi" d="M0 0L8 4L0 8z"/></marker><marker id="ph85" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fh" d="M0 0L8 4L0 8z"/></marker><marker id="pk85" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fk" d="M0 0L8 4L0 8z"/></marker></defs><rect class="us" x="20" y="80" width="130" height="60" rx="0"/><text class="tb" x="85.0" y="114.5" text-anchor="middle">sensore</text><rect class="hw" x="230" y="40" width="150" height="50" rx="0"/><text class="tb" x="305.0" y="61.0" text-anchor="middle">buffer A</text><text class="tp" x="305.0" y="78.0" text-anchor="middle">si riempie</text><rect class="us" x="230" y="130" width="150" height="50" rx="0"/><text class="tb" x="305.0" y="151.0" text-anchor="middle">buffer B</text><text class="tp" x="305.0" y="168.0" text-anchor="middle">viene letto</text><rect class="kr" x="480" y="80" width="160" height="60" rx="0"/><text class="tb" x="560.0" y="106.0" text-anchor="middle">inferenza</text><text class="tp" x="560.0" y="123.0" text-anchor="middle">priorità bassa</text><rect class="us" x="720" y="80" width="120" height="60" rx="0"/><text class="tb" x="780.0" y="114.5" text-anchor="middle">decisione</text><path class="l" d="M152 100L228 68" marker-end="url(#pi85)"/><path class="l" d="M382 155L478 120" marker-end="url(#pi85)"/><path class="l" d="M642 110L718 110" marker-end="url(#pi85)"/><text class="tp" x="305" y="205" text-anchor="middle">a finestra completa i ruoli si scambiano</text></svg></div><figcaption><b>Figura 25.3</b> Acquisizione e inferenza si scambiano le finestre con due buffer.</figcaption></figure>
+
+<p>L'acquisizione non può fermarsi mentre la rete calcola. Si usano due buffer: mentre uno si riempie, l'inferenza legge l'altro; a finestra completa si scambiano. Sia <math display="inline"><mrow><mi>T</mi></mrow></math> la durata di una finestra ed <math display="inline"><mrow><mi>R</mi></mrow></math> il peggior tempo che passa dal completamento di una finestra alla fine della sua lettura.</p>
+
+<div class="riq teo" id="teo-doppio"><p class="testa"><b>Proposizione 25.5</b> Condizione del doppio buffer</p>
+<p>Se l'inferenza usa la propria finestra fino a quando ne ha completato la lettura, l'acquisizione non ha mai bisogno di un buffer ancora in uso se e solo se <math display="inline"><mrow><mi>R</mi><mo>≤</mo><mi>T</mi></mrow></math>.</p>
+</div>
+
+<p><i>Dimostrazione.</i> La finestra <math display="inline"><mrow><mi>k</mi></mrow></math> è completa all'istante <math display="inline"><mrow><mi>k</mi><mi>T</mi></mrow></math>. La <math display="inline"><mrow><mi>k</mi><mo>+</mo><mn>1</mn></mrow></math> riempie l'altro buffer fino a <math display="inline"><mrow><mo>(</mo><mi>k</mi><mo>+</mo><mn>1</mn><mo>)</mo><mi>T</mi></mrow></math>; in quell'istante la <math display="inline"><mrow><mi>k</mi><mo>+</mo><mn>2</mn></mrow></math> ha bisogno del buffer della <math display="inline"><mrow><mi>k</mi></mrow></math>, che a quel punto è libero se e solo se la sua lettura è finita, cioè è durata al più <math display="inline"><mrow><mi>T</mi></mrow></math>. Se ciò vale per ogni finestra, ogni inferenza trova anche la precedente conclusa. ∎</p>
+
+<p><math display="inline"><mrow><mi>R</mi></mrow></math> è il tempo di risposta del <a href="cap08.html">capitolo 8</a>: comprende l'esecuzione dell'inferenza e l'interferenza dei task più prioritari. Se la rete legge l'ingresso solo nel primo strato, il buffer si può liberare prima e <math display="inline"><mrow><mi>R</mi></mrow></math> si misura fino a quel punto.</p>
+
+<p>Conviene fare subito un conto. A 4000 campioni al secondo una finestra di 128 dura 32 ms, cioè 4,8 milioni di cicli a 150 MHz: per i 22.304 MAC della prova sono 215 cicli per MAC, un margine enorme. Una rete mille volte più grande avrebbe 0,22 cicli per MAC: impossibile, anche con due MAC in ogni ciclo. Il conto si fa prima di scegliere il modello.</p>
+
+<p>All'inferenza si assegna una priorità più bassa dell'acquisizione e dei controlli urgenti, e la <b>prelazione</b> fa il resto: la rete viene interrotta e ripresa senza saperlo. Un vantaggio in più: nei prodotti scalari mostrati il numero di istruzioni non dipende dai dati, perché i cicli hanno limiti fissi; va controllato che valga anche per saturazione e riscalatura. Restano le variazioni dovute alla cache della flash e alle interruzioni, da misurare come nel <a href="cap24.html">capitolo 24</a>. E se il task non usa la virgola mobile, al cambio di contesto non ha registri della FPU da salvare (<a href="cap15.html">capitolo 15</a>).</p>
+
+<h2 id="magenta"><span class="num">25.7</span> MagentaRTOS</h2>
+
+<p>MagentaRTOS <b>non ha un motore di inferenza</b>, non ha un driver per il convertitore analogico, non offre il DMA ai task utente, e nessun tempo di inferenza è stato misurato sulla scheda. I registri del convertitore si possono però assegnare a un task utente, come regione di periferica. Ciò che segue è come si costruirebbe il sistema sulle sue primitive.</p>
+
+<div class="scorri" tabindex="0"><table id="tab-magenta"><caption><b>Tabella 25.4</b> Che cosa serve e che cosa c'è</caption>
+<thead><tr><th>Serve</th><th>In MagentaRTOS</th></tr></thead>
+<tbody>
+<tr><td>Priorità con prelazione</td><td>32 livelli, turni tra pari</td></tr>
+<tr><td>Periodi senza deriva</td><td><code>OS_DelayUntil</code></td></tr>
+<tr><td>Avviso «finestra pronta»</td><td>code (8, ciascuna con al più 512 byte in tutto) ed eventi</td></tr>
+<tr><td>Arena a indirizzi fissi</td><td>domini di memoria definiti a tempo di compilazione, nessuna <code>malloc</code></td></tr>
+<tr><td>Confinare un modello difettoso</td><td>task utente, MPU, riavvio</td></tr>
+<tr><td>Acquisizione</td><td>un driver da scrivere; privilegiato se usa il DMA</td></tr>
+<tr><td>Operatori della rete</td><td>da scrivere o da portare</td></tr>
+</tbody></table></div>
+
+<h3 id="vincolo"><span class="num">25.7.1</span> Il vincolo della memoria</h3>
+
+<p>Un task ha al più quattro regioni di memoria oltre allo stack, periferiche comprese, e una regione <b>privata</b> in lettura e scrittura non può superare 4096 byte. Il limite serve a contenere il tempo di azzeramento al riavvio di un task guasto. Con quattro regioni contigue un'arena privata arriva a 16 KB, dove l'esempio residuo della <a href="#tab-arena">tabella 25.3</a> starebbe esattamente. Nello schema che segue, però, una regione serve ai buffer condivisi con l'acquisizione, e l'arena privata scende a 12 KB. Regioni condivise o di sola lettura possono essere più grandi, ma quelle condivise non vengono azzerate al riavvio: l'arena va allora considerata sporca e riscritta prima di leggerla. I pesi restano in flash.</p>
+
+<figure class="codice"><figcaption>Il limite vale solo per le regioni private in scrittura <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_mpu.c#L88-L90">os_mpu.c, righe 88–90</a></figcaption><pre tabindex="0"><code><b>if</b> (attr == OS_MPU_ATTR_USER_RW_DATA &amp;&amp; !allow_shared &amp;&amp;
+    size &gt; OS_MPU_MAX_USER_DOMAIN_BYTES) {
+    <b>return</b> OS_ERR_PARAM;</code></pre></figure>
+
+<h3 id="schema"><span class="num">25.7.2</span> Uno schema</h3>
+
+<div class="riq alg" id="alg-schema"><p class="testa"><b>Algoritmo 25.2</b> Due task per la classificazione di un segnale</p>
+<pre><code>PRIMA DELL'AVVIO:
+  1  crea due code condivise di indici: PIENE e LIBERE
+  2  metti in LIBERE il buffer 1            # l'acquisizione parte con lo 0
+
+ACQUISIZIONE (priorità alta, privilegiata):
+  3  b ← 0
+  4  per sempre:
+  5      riempi il buffer b                  # driver con DMA: da scrivere
+  6      se LIBERE dà un indice n, senza attesa:
+  7          invia b su PIENE; b ← n
+  8      altrimenti: conta una finestra persa    # b verrà riscritto
+
+INFERENZA (priorità bassa, utente; arena privata):
+  9  per sempre:
+ 10      i ← ricevi da PIENE
+ 11      esegui la rete sul buffer i         # solo interi, arena fissa
+ 12      invia i su LIBERE
+ 13      comunica la decisione solo se è cambiata</code></pre>
+</div>
+
+<p>Ogni buffer appartiene a un solo task alla volta: a quello che ne ha ricevuto l'indice. Se l'inferenza non restituisce il suo entro la finestra successiva, cioè se <math display="inline"><mrow><mi>R</mi></mrow></math> supera <math display="inline"><mrow><mi>T</mi></mrow></math> (<a href="#teo-doppio">proposizione 25.5</a>), la riga 8 scarta la finestra appena letta e la conta, invece di scrivere su dati in uso. Le code trasportano indici e non campioni, che stanno in una regione condivisa: nessuna copia. Vanno create con <code>OS_Kernel_QueueCreateShared</code>, perché una coda creata da un task privilegiato è riservata al kernel, e il task utente ne ottiene l'handle con <code>OS_IpcFind</code>.</p>
+
+<p>Il modello è un <b>dato non fidato</b>, specie se si può aggiornare. Prima di usarlo vanno controllati dimensioni, numero di operatori, spazio richiesto nell'arena. Eseguire l'inferenza in un task utente limita il danno di un errore rimasto: il guasto ferma quel task, non il resto del dispositivo (<a href="cap15.html">capitolo 15</a>).</p>
+
+<h2 id="unix"><span class="num">25.8</span> Unix e Linux</h2>
+
+<p>Su Linux un programma di inferenza ha memoria virtuale, può allocare quando vuole e usa acceleratori attraverso il kernel, che ha un sottosistema dedicato <span class="cita">[<a href="bibliografia.html#linuxaccel">Linux, accel</a>]</span>. Il prezzo è la prevedibilità: un page fault o un'allocazione in mezzo al calcolo allungano il tempo. Le applicazioni con scadenze riservano e bloccano la memoria in anticipo, usano un kernel con prelazione real-time <span class="cita">[<a href="bibliografia.html#linuxrt">Linux, real-time</a>]</span> e le politiche a priorità o a scadenza <span class="cita">[<a href="bibliografia.html#linuxdeadline">Linux, deadline</a>]</span>. L'arena pianificata in anticipo è utile anche lì. Per confrontare sistemi diversi su microcontrollori esiste un banco di prova comune, MLPerf Tiny <span class="cita">[<a href="bibliografia.html#banbury21">Banbury 2021</a>]</span>.</p>
+
+<h2 id="errori"><span class="num">25.9</span> Errori tipici</h2>
+
+<div class="scorri" tabindex="0"><table id="tab-errori"><caption><b>Tabella 25.5</b> Errori frequenti nell'inferenza su microcontrollore</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Calibrare su dati non rappresentativi o con anomalie</td><td>accuratezza persa</td><td>dati veri, percentili invece di minimo e massimo</td></tr>
+<tr><td>Valutare il modello solo in virgola mobile</td><td>sorprese sul dispositivo</td><td>misurare la versione quantizzata, con la stessa aritmetica</td></tr>
+<tr><td>Dimensionare la RAM sui pesi</td><td>arena che non ci sta</td><td>pianificare le attivazioni</td></tr>
+<tr><td>Stimare il tempo dai soli MAC</td><td>scadenze mancate</td><td>misurare sul dispositivo</td></tr>
+<tr><td>Un solo buffer di ingresso</td><td>finestre mescolate</td><td>doppio buffer e conteggio delle perdite</td></tr>
+<tr><td>Inferenza a priorità più alta dell'acquisizione</td><td>campioni persi</td><td>priorità secondo le scadenze</td></tr>
+</tbody></table></div>
+
+<h2 id="riepilogo"><span class="num">25.10</span> Riepilogo</h2>
+<ul>
+<li>I pesi stanno in flash, le attivazioni in un'arena pianificata in anticipo.</li>
+<li>La quantizzazione a 8 bit riduce il modello a circa un quarto ed esegue con soli interi; l'effetto sull'accuratezza si misura.</li>
+<li>Le istruzioni DSP riducono il lavoro per MAC, ma vanno chieste esplicitamente.</li>
+<li>Con due buffer l'inferenza deve finire entro una finestra.</li>
+<li>Su MagentaRTOS il limite da conoscere subito è la memoria privata di un task.</li>
+</ul>
+
+<h2 id="esercizi"><span class="num">25.11</span> Esercizi</h2>
+<h3 id="es-base"><span class="num">25.11.1</span> Livello base</h3>
+<ol class="esercizi">
+<li>Calcolare i MAC di uno strato denso da 256 a 64, e di una convoluzione <math display="inline"><mrow><mn>3</mn><mo>×</mo><mn>3</mn></mrow></math> da 16 a 32 canali con uscita <math display="inline"><mrow><mn>32</mn><mo>×</mo><mn>32</mn></mrow></math>. Quanti ne richiede la versione separabile della seconda?</li>
+<li>Con attivazioni int8 sull'intervallo <math display="inline"><mrow><mo>[</mo><mo>−</mo><mn>1</mn><mo>,</mo><mn>3</mn><mo>]</mo></mrow></math>, trovare scala e zero, quantizzare <math display="inline"><mrow><mn>0</mn><mrow><mo>,</mo></mrow><mn>5</mn></mrow></math> e calcolare l'errore.</li>
+<li>Campioni a 16.000 al secondo, finestre di 256: quanti cicli a 150 MHz ha a disposizione l'inferenza?</li>
+</ol>
+<h3 id="es-medio"><span class="num">25.11.2</span> Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Tre tensori di 100, 200 e 150 byte, vivi nei passi 0–1, 1–2, 2–3. Calcolare il limite inferiore e applicare l'algoritmo.</li>
+<li>L'acquisizione richiede 1 ms ogni 8 ms; l'inferenza 10 ms per finestre di 16 ms, a priorità più bassa. Il doppio buffer basta?</li>
+<li>Perché una scala per canale conviene rispetto a una per tensore? Perché nella prova la differenza è minima?</li>
+</ol>
+<h3 id="es-alto"><span class="num">25.11.3</span> Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>In una catena ogni tensore è letto solo dall'operatore successivo. Dimostrare che il limite inferiore si raggiunge sempre.</li>
+<li>Uno strato denso ha 100.000 ingressi. Che cosa si rischia con l'accumulatore a 32 bit, e quali rimedi ci sono?</li>
+<li><i>Laboratorio.</i> In <code>cap25_quant.py</code>, calibrare con i percentili 0,1 e 99,9 invece che con minimo e massimo, e confrontare con e senza il campione anomalo.</li>
+</ol>
+
+<h2 id="letture"><span class="num">25.12</span> Letture consigliate</h2>
+<ul>
+<li>Jacob e colleghi, l'aritmetica intera per l'inferenza <span class="cita">[<a href="bibliografia.html#jacob18">Jacob 2018</a>]</span>.</li>
+<li>David e colleghi, le scelte di progetto di un motore di inferenza senza sistema operativo né <code>malloc</code> <span class="cita">[<a href="bibliografia.html#david21">David 2021</a>]</span>.</li>
+<li>Lin e colleghi, rete e motore progettati insieme <span class="cita">[<a href="bibliografia.html#lin20">Lin 2020</a>]</span>.</li>
+</ul>
+
+</article>
+<nav class="piede"><a class="prec" href="cap24.html">Capitolo precedente: Verifica e misura</a></nav>
+</main>
+</body>
+</html>

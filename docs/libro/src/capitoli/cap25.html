@@ -1,0 +1,265 @@
+<div class="sommario"><p>Far girare una rete neurale su un microcontrollore è un problema di sistema: memoria da contare al byte, aritmetica a interi, scadenze da rispettare mentre il resto del dispositivo continua a lavorare. Questo capitolo mette insieme quasi tutto ciò che precede.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>stimare operazioni, pesi e memoria di lavoro di una rete;</li>
+<li>quantizzare un modello a 8 bit ed eseguirlo con soli interi;</li>
+<li>pianificare in anticipo la memoria delle attivazioni;</li>
+<li>inserire l'inferenza tra i task di un sistema real-time;</li>
+<li>riconoscere i vincoli che il sistema operativo impone.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:8]], [[cap:15]], [[cap:17]] e [[cap:24]].</p>
+</div>
+
+<h2 id="problema">Il problema: decidere sul posto</h2>
+
+<p>Un sensore di vibrazioni montato su una macchina produce migliaia di campioni al secondo. Spedirli tutti a un server costa banda ed energia, introduce ritardi, e si ferma quando cade la rete. L'alternativa è decidere sul dispositivo e comunicare solo la decisione: «normale» o «cuscinetto danneggiato». È l'<dfn>AI all'edge</dfn>.</p>
+
+<p>Il dispositivo di riferimento di questo libro ha un Cortex-M33 a 150 MHz, 520 KB di SRAM e 4 MB di flash. Un modello è utile solo se i suoi pesi stanno nella flash, la sua memoria di lavoro nella RAM rimasta libera, e il suo calcolo nel tempo tra un dato e il successivo.</p>
+
+<h2 id="inferenza">Che cosa fa un'inferenza</h2>
+
+<p>Una rete neurale già addestrata è un <b>grafo di operatori</b>: convoluzioni, strati densi, funzioni di attivazione. <dfn>L'inferenza</dfn> lo percorre una volta, dall'ingresso all'uscita. Due tipi di dati si comportano in modo molto diverso:</p>
+<ul>
+<li>i <dfn>pesi</dfn> sono costanti: possono restare nella flash ed essere letti da lì;</li>
+<li>le <dfn>attivazioni</dfn>, cioè i risultati intermedi, si scrivono: stanno in RAM, e nascono e muoiono a ogni inferenza.</li>
+</ul>
+
+<p>Il costo di calcolo si misura in <dfn>MAC</dfn>, operazioni di moltiplicazione e accumulo.</p>
+
+<table id="tab-costi">
+<caption>Costo degli operatori principali ($H \times W$ è la dimensione dell'uscita, $k$ il lato del nucleo)</caption>
+<thead><tr><th>Operatore</th><th>MAC</th><th>Pesi</th></tr></thead>
+<tbody>
+<tr><td>Strato denso, $n$ ingressi, $m$ uscite</td><td>$n m$</td><td>$n m$</td></tr>
+<tr><td>Convoluzione, $c$ canali in ingresso, $d$ in uscita</td><td>$H W k^2 c d$</td><td>$k^2 c d$</td></tr>
+<tr><td>Convoluzione separabile in profondità</td><td>$H W c (k^2 + d)$</td><td>$c (k^2 + d)$</td></tr>
+</tbody></table>
+
+<div class="teo" id="teo-separabile" data-titolo="Risparmio della convoluzione separabile">
+<p>Sostituire una convoluzione con una separabile in profondità [@howard17] moltiplica i MAC per $\frac{1}{d} + \frac{1}{k^2}$.</p>
+</div>
+
+<p><i>Dimostrazione.</i> La versione separabile filtra ogni canale per conto suo ($H W k^2 c$ MAC) e poi combina i canali con nuclei $1 \times 1$ ($H W c d$ MAC). Dividendo la somma per $H W k^2 c d$ si ottiene $\frac{1}{d} + \frac{1}{k^2}$. ∎</p>
+
+<p>Con nuclei $3 \times 3$ e molti canali il costo si riduce quasi a un nono. Ridurre i MAC non basta però a ridurre il tempo nella stessa proporzione: contano anche gli accessi alla memoria e quanto bene il nucleo di calcolo sfrutta il processore.</p>
+
+<h2 id="quant">La quantizzazione</h2>
+
+<p>I modelli si addestrano con numeri in virgola mobile a 32 bit. Per eseguirli su un microcontrollore si rappresentano pesi e attivazioni con interi a 8 bit: un quarto della memoria, e operazioni più economiche. La <dfn>quantizzazione affine</dfn> [@jacob18] lega il valore reale $r$ all'intero $q$ con una <b>scala</b> $S$ e uno <b>zero</b> $Z$:</p>
+
+$$r = S (q - Z)$$
+
+<p>$S$ e $Z$ si scelgono per ogni tensore dall'intervallo dei suoi valori. Per i pesi si usa di solito la forma simmetrica, $Z = 0$, e una scala diversa per ogni canale di uscita [@litertspec]. Gli intervalli delle attivazioni si ricavano eseguendo il modello su dati di esempio: è la <dfn>calibrazione</dfn>.</p>
+
+<div class="teo" id="teo-arrotonda" data-titolo="Errore di arrotondamento">
+<p>Se $q = \lfloor x / S \rceil + Z$ cade nell'intervallo rappresentabile, dove $\lfloor \cdot \rceil$ è l'intero più vicino, allora $|x - S (q - Z)| \le S / 2$.</p>
+</div>
+
+<p><i>Dimostrazione.</i> $q - Z = \lfloor x / S \rceil$ e $|x / S - \lfloor x / S \rceil| \le 1/2$. Moltiplicando per $S$ si ha la tesi. ∎</p>
+
+<p>Fuori dall'intervallo il valore viene <b>saturato</b>, e l'errore non ha limite. La scala è quindi un compromesso: un intervallo largo evita la saturazione ma rende i passi grossi.</p>
+
+<h3 id="interi">Il prodotto con soli interi</h3>
+
+<p>Per un neurone con ingressi $x_i$ e pesi $w_i$ simmetrici, sostituendo la definizione nella somma pesata si ottiene l'uscita quantizzata:</p>
+
+$$q_y = Z_y + M \sum (q_{x i} - Z_x) q_{w i} \qquad M = \frac{S_x S_w}{S_y}$$
+
+<p>La somma è intera. Il solo numero reale è $M$, noto prima dell'esecuzione: si scrive come $M = M_0 \cdot 2^{-n}$, con $M_0$ intero a 32 bit, e la <dfn>riscalatura</dfn> diventa una moltiplicazione e uno spostamento [@jacob18].</p>
+
+<div class="teo" id="teo-accumulo" data-titolo="Ampiezza dell'accumulatore">
+<p>Con attivazioni int8 e pesi int8 in $[-127, 127]$, un accumulatore a 32 bit non trabocca se i termini sommati sono al più 66.311.</p>
+</div>
+
+<p><i>Dimostrazione.</i> $|q_x - Z_x| \le 255$ e $|q_w| \le 127$, quindi ogni termine vale in modulo al più $32385$. La somma di $n$ termini sta in un intero a 32 bit con segno se $32385 n \le 2^{31} - 1$, cioè $n \le 66311$. ∎</p>
+
+<p>Oltre quel numero di ingressi per neurone, o contando la polarizzazione sommata allo stesso accumulatore, va verificato l'intervallo effettivo.</p>
+
+<h3 id="prova">Una prova</h3>
+
+<p>Il programma <code>cap25_quant.py</code> addestra una piccola rete a riconoscere quattro tipi di segnale sintetico di 128 campioni: rumore, funzionamento normale, impulsi periodici, armoniche. Due convoluzioni, una media e uno strato denso: 804 parametri, 22.304 MAC. L'inferenza quantizzata usa solo aritmetica intera.</p>
+
+<table id="tab-quant">
+<caption>Accuratezza su 8000 finestre mai viste (<code>cap25_quant.py</code>)</caption>
+<thead><tr><th>Versione</th><th>Accuratezza</th></tr></thead>
+<tbody>
+<tr><td>Virgola mobile (3216 byte di parametri)</td><td>96,91%</td></tr>
+<tr><td>int8, una scala per canale (888 byte, esclusi i moltiplicatori)</td><td>96,95%</td></tr>
+<tr><td>int8, una scala per tensore</td><td>96,84%</td></tr>
+<tr><td>int6</td><td>96,15%</td></tr>
+<tr><td>int4</td><td>89,28%</td></tr>
+<tr><td>int3</td><td>75,14%</td></tr>
+<tr><td>int8, calibrata con un solo campione anomalo</td><td>95,15%</td></tr>
+</tbody></table>
+
+<p>A 8 bit, in questa prova, non si perde nulla: le differenze di pochi centesimi sono nel rumore della misura. Sotto i 6 bit l'accuratezza crolla. L'ultima riga mostra il punto debole: un solo valore, 60 contro un massimo di circa 3, in una delle 500 finestre di calibrazione, allarga l'intervallo dell'ingresso e spreca quasi tutti i livelli. I numeri valgono per questo problema giocattolo: per un modello vero vanno misurati di nuovo.</p>
+
+<h2 id="memoria">La memoria delle attivazioni</h2>
+
+<p>Un microcontrollore non può chiedere memoria durante l'inferenza e sperare di ottenerla ([[cap:17]]). Si riserva invece un blocco unico, l'<dfn>arena</dfn>, e si decide una volta per tutte a quale indirizzo va ogni tensore. Ogni tensore serve solo dal passo che lo produce all'ultimo che lo legge: due tensori con <b>vite</b> disgiunte possono occupare gli stessi byte.</p>
+
+<figure id="fig-arena" data-fig="arena">Cinque tensori: il tempo in orizzontale, gli indirizzi in verticale. Lo spazio di un tensore morto viene riusato.</figure>
+
+<div class="alg" id="alg-golosa" data-titolo="Primo posto libero, dal più grande">
+<pre><code>PIANIFICA(tensori):
+  1  per ogni tensore t, in ordine di dimensione decrescente:
+  2      occupati ← intervalli dei tensori già posti la cui vita interseca quella di t
+  3      posto(t) ← il più piccolo indirizzo in cui t non tocca alcun occupato
+  4  arena ← max su t di posto(t) + dimensione(t)</code></pre>
+</div>
+
+<p>È il pianificatore di TensorFlow Lite Micro [@david21]. Quanto è buono? Un limite inferiore è immediato: a ogni passo l'arena deve contenere tutti i tensori vivi, quindi è grande almeno quanto il massimo, sui passi, della somma delle loro dimensioni.</p>
+
+<div class="teo" id="teo-ordine" data-titolo="Un ordine ottimo esiste sempre">
+<p>Esiste un ordine dei tensori per cui il primo posto libero produce un'arena di dimensione minima.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Si prenda un'assegnazione ottima e si inseriscano i tensori in ordine di indirizzo crescente. Per induzione, ognuno finisce a un indirizzo non superiore a quello ottimo. Sia $t$ il tensore da inserire e $o_t$ il suo indirizzo ottimo. Ogni tensore $u$ già inserito e vivo insieme a $t$ ha $o_u \le o_t$ e, nell'assegnazione ottima, non si sovrappone a $t$: quindi $o_u + s_u \le o_t$, dove $s_u$ è la dimensione. Per induzione $u$ sta a un indirizzo non superiore a $o_u$. L'indirizzo $o_t$ è perciò libero, e il primo posto libero sceglie $o_t$ o uno più basso. ∎</p>
+
+<p>Il difficile è trovare l'ordine: decidere se i tensori stiano in un'arena di dimensione data è NP-completo [@garey79]. Con pochi tensori si possono provare tutti gli ordini, ed è ciò che fa <code>cap25_arena.py</code>.</p>
+
+<table id="tab-arena">
+<caption>Dimensione dell'arena in byte (<code>cap25_arena.py</code>)</caption>
+<thead><tr><th>Grafo</th><th>Uno dopo l'altro</th><th>Primo posto, dal più grande</th><th>Ottima</th><th>Limite inferiore</th></tr></thead>
+<tbody>
+<tr><td>La rete della prova (catena)</td><td>1076</td><td>928</td><td>928</td><td>928</td></tr>
+<tr><td>Un blocco con scorciatoia residua</td><td>21.568</td><td>16.384</td><td>16.384</td><td>16.384</td></tr>
+</tbody></table>
+
+<p>Su 2000 grafi a caso di 7 tensori, l'ordine per dimensione non ha raggiunto l'ottimo in 187 casi, con un eccesso fino al 42%. L'ottimo ha sempre raggiunto il limite inferiore, ma in generale non è garantito.</p>
+
+<figure id="sim-arena" data-sim="sim25">Disporre i tensori di un grafo con criteri diversi e confrontare l'arena con il limite inferiore.</figure>
+
+<h2 id="calcolo">Il nucleo di calcolo</h2>
+
+<p>Quasi tutto il tempo passa in prodotti scalari. Il Cortex-M33 con estensione DSP ha istruzioni che lavorano su due mezze parole insieme: <code>SXTB16</code> estende due byte di una parola a 16 bit, <code>SADD16</code> somma due coppie, <code>SMLAD</code> esegue due moltiplicazioni e le somma all'accumulatore [@cmsissimd]. Con una lettura di 32 bit si caricano quattro valori.</p>
+
+{{codice file="docs/libro/src/misure/cap25_kernel.c" da="^int32_t prodotto\(const" a="^#ifndef __arm__" titolo="Prodotto scalare semplice e con le istruzioni DSP (cap25_kernel.c)"}}
+
+<p>Il programma controlla sul PC, con funzioni C al posto delle istruzioni, che le due versioni diano lo stesso risultato in 100.000 casi. Compilato per il Cortex-M33 con GCC 14.2 e <code>-O3</code>, il ciclo della prima versione ha <b>6 istruzioni per MAC</b>, quello della seconda 15 istruzioni ogni 4 MAC, cioè <b>3,75</b>. Il compilatore non ha usato da solo le istruzioni DSP. Il conto delle istruzioni non è un conto dei cicli, e sulla scheda questo codice non è stato cronometrato.</p>
+
+<p>Le librerie di produzione vanno più lontano: elaborano più uscite insieme, evitano la somma dello scarto, riordinano i dati. Gli autori di CMSIS-NN riportano, sulla loro piattaforma di prova, un guadagno di 4,6 volte in velocità rispetto al codice di partenza [@lai18]. MCUNet mostra che conviene progettare insieme rete e motore di inferenza, pianificazione della memoria compresa [@lin20].</p>
+
+<h2 id="tempo">L'inferenza come task real-time</h2>
+
+<figure id="fig-catena" data-fig="catena">Acquisizione e inferenza si scambiano le finestre con due buffer.</figure>
+
+<p>L'acquisizione non può fermarsi mentre la rete calcola. Si usano due buffer: mentre uno si riempie, l'inferenza legge l'altro; a finestra completa si scambiano. Sia $T$ la durata di una finestra ed $R$ il peggior tempo che passa dal completamento di una finestra alla fine della sua lettura.</p>
+
+<div class="teo" id="teo-doppio" data-titolo="Condizione del doppio buffer">
+<p>Se l'inferenza usa la propria finestra fino a quando ne ha completato la lettura, l'acquisizione non ha mai bisogno di un buffer ancora in uso se e solo se $R \le T$.</p>
+</div>
+
+<p><i>Dimostrazione.</i> La finestra $k$ è completa all'istante $k T$. La $k + 1$ riempie l'altro buffer fino a $(k + 1) T$; in quell'istante la $k + 2$ ha bisogno del buffer della $k$, che a quel punto è libero se e solo se la sua lettura è finita, cioè è durata al più $T$. Se ciò vale per ogni finestra, ogni inferenza trova anche la precedente conclusa. ∎</p>
+
+<p>$R$ è il tempo di risposta del [[cap:8]]: comprende l'esecuzione dell'inferenza e l'interferenza dei task più prioritari. Se la rete legge l'ingresso solo nel primo strato, il buffer si può liberare prima e $R$ si misura fino a quel punto.</p>
+
+<p>Conviene fare subito un conto. A 4000 campioni al secondo una finestra di 128 dura 32 ms, cioè 4,8 milioni di cicli a 150 MHz: per i 22.304 MAC della prova sono 215 cicli per MAC, un margine enorme. Una rete mille volte più grande avrebbe 0,22 cicli per MAC: impossibile, anche con due MAC in ogni ciclo. Il conto si fa prima di scegliere il modello.</p>
+
+<p>All'inferenza si assegna una priorità più bassa dell'acquisizione e dei controlli urgenti, e la <b>prelazione</b> fa il resto: la rete viene interrotta e ripresa senza saperlo. Un vantaggio in più: nei prodotti scalari mostrati il numero di istruzioni non dipende dai dati, perché i cicli hanno limiti fissi; va controllato che valga anche per saturazione e riscalatura. Restano le variazioni dovute alla cache della flash e alle interruzioni, da misurare come nel [[cap:24]]. E se il task non usa la virgola mobile, al cambio di contesto non ha registri della FPU da salvare ([[cap:15]]).</p>
+
+<h2 id="magenta">MagentaRTOS</h2>
+
+<p>MagentaRTOS <b>non ha un motore di inferenza</b>, non ha un driver per il convertitore analogico, non offre il DMA ai task utente, e nessun tempo di inferenza è stato misurato sulla scheda. I registri del convertitore si possono però assegnare a un task utente, come regione di periferica. Ciò che segue è come si costruirebbe il sistema sulle sue primitive.</p>
+
+<table id="tab-magenta">
+<caption>Che cosa serve e che cosa c'è</caption>
+<thead><tr><th>Serve</th><th>In MagentaRTOS</th></tr></thead>
+<tbody>
+<tr><td>Priorità con prelazione</td><td>32 livelli, turni tra pari</td></tr>
+<tr><td>Periodi senza deriva</td><td><code>OS_DelayUntil</code></td></tr>
+<tr><td>Avviso «finestra pronta»</td><td>code (8, ciascuna con al più 512 byte in tutto) ed eventi</td></tr>
+<tr><td>Arena a indirizzi fissi</td><td>domini di memoria definiti a tempo di compilazione, nessuna <code>malloc</code></td></tr>
+<tr><td>Confinare un modello difettoso</td><td>task utente, MPU, riavvio</td></tr>
+<tr><td>Acquisizione</td><td>un driver da scrivere; privilegiato se usa il DMA</td></tr>
+<tr><td>Operatori della rete</td><td>da scrivere o da portare</td></tr>
+</tbody></table>
+
+<h3 id="vincolo">Il vincolo della memoria</h3>
+
+<p>Un task ha al più quattro regioni di memoria oltre allo stack, periferiche comprese, e una regione <b>privata</b> in lettura e scrittura non può superare 4096 byte. Il limite serve a contenere il tempo di azzeramento al riavvio di un task guasto. Con quattro regioni contigue un'arena privata arriva a 16 KB, dove l'esempio residuo della [[tab-arena]] starebbe esattamente. Nello schema che segue, però, una regione serve ai buffer condivisi con l'acquisizione, e l'arena privata scende a 12 KB. Regioni condivise o di sola lettura possono essere più grandi, ma quelle condivise non vengono azzerate al riavvio: l'arena va allora considerata sporca e riscritta prima di leggerla. I pesi restano in flash.</p>
+
+{{codice file="Magenta/rtos/src/os_mpu.c" da="if \(attr == OS_MPU_ATTR_USER_RW_DATA && !allow_shared &&" a="return OS_ERR_PARAM;" titolo="Il limite vale solo per le regioni private in scrittura"}}
+
+<h3 id="schema">Uno schema</h3>
+
+<div class="alg" id="alg-schema" data-titolo="Due task per la classificazione di un segnale">
+<pre><code>PRIMA DELL'AVVIO:
+  1  crea due code condivise di indici: PIENE e LIBERE
+  2  metti in LIBERE il buffer 1            # l'acquisizione parte con lo 0
+
+ACQUISIZIONE (priorità alta, privilegiata):
+  3  b ← 0
+  4  per sempre:
+  5      riempi il buffer b                  # driver con DMA: da scrivere
+  6      se LIBERE dà un indice n, senza attesa:
+  7          invia b su PIENE; b ← n
+  8      altrimenti: conta una finestra persa    # b verrà riscritto
+
+INFERENZA (priorità bassa, utente; arena privata):
+  9  per sempre:
+ 10      i ← ricevi da PIENE
+ 11      esegui la rete sul buffer i         # solo interi, arena fissa
+ 12      invia i su LIBERE
+ 13      comunica la decisione solo se è cambiata</code></pre>
+</div>
+
+<p>Ogni buffer appartiene a un solo task alla volta: a quello che ne ha ricevuto l'indice. Se l'inferenza non restituisce il suo entro la finestra successiva, cioè se $R$ supera $T$ ([[teo-doppio]]), la riga 8 scarta la finestra appena letta e la conta, invece di scrivere su dati in uso. Le code trasportano indici e non campioni, che stanno in una regione condivisa: nessuna copia. Vanno create con <code>OS_Kernel_QueueCreateShared</code>, perché una coda creata da un task privilegiato è riservata al kernel, e il task utente ne ottiene l'handle con <code>OS_IpcFind</code>.</p>
+
+<p>Il modello è un <b>dato non fidato</b>, specie se si può aggiornare. Prima di usarlo vanno controllati dimensioni, numero di operatori, spazio richiesto nell'arena. Eseguire l'inferenza in un task utente limita il danno di un errore rimasto: il guasto ferma quel task, non il resto del dispositivo ([[cap:15]]).</p>
+
+<h2 id="unix">Unix e Linux</h2>
+
+<p>Su Linux un programma di inferenza ha memoria virtuale, può allocare quando vuole e usa acceleratori attraverso il kernel, che ha un sottosistema dedicato [@linuxaccel]. Il prezzo è la prevedibilità: un page fault o un'allocazione in mezzo al calcolo allungano il tempo. Le applicazioni con scadenze riservano e bloccano la memoria in anticipo, usano un kernel con prelazione real-time [@linuxrt] e le politiche a priorità o a scadenza [@linuxdeadline]. L'arena pianificata in anticipo è utile anche lì. Per confrontare sistemi diversi su microcontrollori esiste un banco di prova comune, MLPerf Tiny [@banbury21].</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nell'inferenza su microcontrollore</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Calibrare su dati non rappresentativi o con anomalie</td><td>accuratezza persa</td><td>dati veri, percentili invece di minimo e massimo</td></tr>
+<tr><td>Valutare il modello solo in virgola mobile</td><td>sorprese sul dispositivo</td><td>misurare la versione quantizzata, con la stessa aritmetica</td></tr>
+<tr><td>Dimensionare la RAM sui pesi</td><td>arena che non ci sta</td><td>pianificare le attivazioni</td></tr>
+<tr><td>Stimare il tempo dai soli MAC</td><td>scadenze mancate</td><td>misurare sul dispositivo</td></tr>
+<tr><td>Un solo buffer di ingresso</td><td>finestre mescolate</td><td>doppio buffer e conteggio delle perdite</td></tr>
+<tr><td>Inferenza a priorità più alta dell'acquisizione</td><td>campioni persi</td><td>priorità secondo le scadenze</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>I pesi stanno in flash, le attivazioni in un'arena pianificata in anticipo.</li>
+<li>La quantizzazione a 8 bit riduce il modello a circa un quarto ed esegue con soli interi; l'effetto sull'accuratezza si misura.</li>
+<li>Le istruzioni DSP riducono il lavoro per MAC, ma vanno chieste esplicitamente.</li>
+<li>Con due buffer l'inferenza deve finire entro una finestra.</li>
+<li>Su MagentaRTOS il limite da conoscere subito è la memoria privata di un task.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Calcolare i MAC di uno strato denso da 256 a 64, e di una convoluzione $3 \times 3$ da 16 a 32 canali con uscita $32 \times 32$. Quanti ne richiede la versione separabile della seconda?</li>
+<li>Con attivazioni int8 sull'intervallo $[-1, 3]$, trovare scala e zero, quantizzare $0{,}5$ e calcolare l'errore.</li>
+<li>Campioni a 16.000 al secondo, finestre di 256: quanti cicli a 150 MHz ha a disposizione l'inferenza?</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Tre tensori di 100, 200 e 150 byte, vivi nei passi 0–1, 1–2, 2–3. Calcolare il limite inferiore e applicare l'algoritmo.</li>
+<li>L'acquisizione richiede 1 ms ogni 8 ms; l'inferenza 10 ms per finestre di 16 ms, a priorità più bassa. Il doppio buffer basta?</li>
+<li>Perché una scala per canale conviene rispetto a una per tensore? Perché nella prova la differenza è minima?</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>In una catena ogni tensore è letto solo dall'operatore successivo. Dimostrare che il limite inferiore si raggiunge sempre.</li>
+<li>Uno strato denso ha 100.000 ingressi. Che cosa si rischia con l'accumulatore a 32 bit, e quali rimedi ci sono?</li>
+<li><i>Laboratorio.</i> In <code>cap25_quant.py</code>, calibrare con i percentili 0,1 e 99,9 invece che con minimo e massimo, e confrontare con e senza il campione anomalo.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>Jacob e colleghi, l'aritmetica intera per l'inferenza [@jacob18].</li>
+<li>David e colleghi, le scelte di progetto di un motore di inferenza senza sistema operativo né <code>malloc</code> [@david21].</li>
+<li>Lin e colleghi, rete e motore progettati insieme [@lin20].</li>
+</ul>
