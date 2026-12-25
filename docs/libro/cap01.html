@@ -260,7 +260,7 @@
 
 <p>Si confronti con il programma iniziale. <code>OS_Delay</code> non occupa la CPU, ma la cede fino alla scadenza. <code>OS_GpioSet</code> non scrive nel registro del pin: lo chiede al kernel, che prima verifica i permessi.</p>
 
-<figure class="codice"><figcaption>Il controllo nel kernel <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1092-L1100">os_syscall.c, righe 1092–1100</a></figcaption><pre tabindex="0"><code><b>case</b> SYSCALL_GPIO_SET: {
+<figure class="codice"><figcaption>Il controllo nel kernel <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1093-L1101">os_syscall.c, righe 1093–1101</a></figcaption><pre tabindex="0"><code><b>case</b> SYSCALL_GPIO_SET: {
     <b>uint32_t</b> pin = frame[<span class="n">0</span>];
     <b>uint32_t</b> val = frame[<span class="n">1</span>];
     <i>/* Per-task capability + GPIO pin bitmask (never allows CYW43 23/24/25/29 by default) */</i>

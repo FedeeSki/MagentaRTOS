@@ -73,7 +73,7 @@
 
 <p>In MagentaRTOS il wrapper è quasi vuoto. La convenzione delle funzioni C pone già i primi quattro parametri in <code>R0–R3</code>, esattamente dove il kernel li cerca:</p>
 
-<figure class="codice"><figcaption>Un wrapper completo <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1740-L1743">os_syscall.c, righe 1740–1743</a></figcaption><pre tabindex="0"><code>__attribute__((naked)) <b>os_status_t</b> OS_SemWait(<b>os_handle_t</b> handle, <b>uint32_t</b> timeout_ms) {
+<figure class="codice"><figcaption>Un wrapper completo <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1741-L1744">os_syscall.c, righe 1741–1744</a></figcaption><pre tabindex="0"><code>__attribute__((naked)) <b>os_status_t</b> OS_SemWait(<b>os_handle_t</b> handle, <b>uint32_t</b> timeout_ms) {
     (<b>void</b>)handle; (<b>void</b>)timeout_ms;
     __asm <b>volatile</b> (<span class="n">"svc #15\n\tbx lr"</span>);
 }</code></pre></figure>
@@ -172,7 +172,7 @@
 
 <p>Ogni controllo riceve come primo argomento il TCB del chiamante. È la difesa contro l'intermediario confuso: la domanda non è «il kernel può leggere qui?», ma «<b>chi chiede</b> può leggere qui?». Lo stesso principio vale per le operazioni:</p>
 
-<figure class="codice"><figcaption>Tre condizioni prima di toccare un piedino <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1092-L1110">os_syscall.c, righe 1092–1110</a></figcaption><pre tabindex="0"><code>        <b>case</b> SYSCALL_GPIO_SET: {
+<figure class="codice"><figcaption>Tre condizioni prima di toccare un piedino <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1093-L1111">os_syscall.c, righe 1093–1111</a></figcaption><pre tabindex="0"><code>        <b>case</b> SYSCALL_GPIO_SET: {
             <b>uint32_t</b> pin = frame[<span class="n">0</span>];
             <b>uint32_t</b> val = frame[<span class="n">1</span>];
             <i>/* Per-task capability + GPIO pin bitmask (never allows CYW43 23/24/25/29 by default) */</i>
@@ -211,7 +211,7 @@
 
 <p>Quando il kernel restituisce una struttura, il compilatore può avervi inserito byte di riempimento per allineare i campi. Se non vengono inizializzati, contengono ciò che si trovava prima sullo stack del kernel. MagentaRTOS prepara perciò una copia interna, la azzera <b>per intero</b> e poi la compila:</p>
 
-<figure class="codice"><figcaption>Risposta senza residui <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1036-L1042">os_syscall.c, righe 1036–1042</a></figcaption><pre tabindex="0"><code><b>os_task_info_t</b> kinfo;
+<figure class="codice"><figcaption>Risposta senza residui <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_syscall.c#L1037-L1043">os_syscall.c, righe 1037–1043</a></figcaption><pre tabindex="0"><code><b>os_task_info_t</b> kinfo;
 memset(&amp;kinfo, <span class="n">0</span>, <b>sizeof</b>(kinfo));
 <b>os_status_t</b> st = OS_Kernel_GetTaskInfo(idx, &amp;kinfo);
 <b>if</b> (st == OS_OK) {

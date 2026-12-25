@@ -67,7 +67,7 @@
 
 <h3 id="nomi"><span class="num">13.3.2</span> Destinatari e nomi</h3>
 
-<p>Si può indirizzare un messaggio a un processo, oppure a un oggetto intermedio, coda o porta, da cui chiunque autorizzato riceve. La seconda forma permette di sostituire il ricevente senza che il mittente lo sappia. L'oggetto va poi nominato. In MagentaRTOS una coda ha un nome facoltativo; chi la cerca ottiene un <dfn>handle</dfn> che contiene tipo, posizione e generazione. Se la coda viene distrutta la generazione cambia, e un handle vecchio non raggiunge l'oggetto che ne ha preso il posto.</p>
+<p>Si può indirizzare un messaggio a un processo, oppure a un oggetto intermedio, coda o porta, da cui chiunque autorizzato riceve. La seconda forma permette di sostituire il ricevente senza che il mittente lo sappia. L'oggetto va poi nominato. In MagentaRTOS una coda ha un nome facoltativo; chi la cerca ottiene un <dfn>handle</dfn> che contiene tipo, posizione e generazione. Se la coda viene distrutta la generazione cambia, e un handle vecchio non raggiunge l'oggetto che ne ha preso il posto. Conoscere l'handle non basta per usare la coda: un task non privilegiato deve averla creata o trovata per nome (<a href="cap16.html">capitolo 16</a>).</p>
 
 <h3 id="messaggi-flussi"><span class="num">13.3.3</span> Messaggi o flusso</h3>
 
@@ -85,7 +85,7 @@
 
 <p>L'invio ha tre esiti. Se la coda è vuota e qualcuno attende, il messaggio passa <b>direttamente</b> nel suo buffer, con una sola copia:</p>
 
-<figure class="codice"><figcaption>Consegna diretta a chi sta aspettando <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_fifo.c#L328-L341">os_fifo.c, righe 328–341</a></figcaption><pre tabindex="0"><code><i>/* Fast path 1: direct handoff to highest-priority waiting receiver (if queue empty) */</i>
+<figure class="codice"><figcaption>Consegna diretta a chi sta aspettando <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_fifo.c#L329-L342">os_fifo.c, righe 329–342</a></figcaption><pre tabindex="0"><code><i>/* Fast path 1: direct handoff to highest-priority waiting receiver (if queue empty) */</i>
 <b>if</b> (q-&gt;count == <span class="n">0U</span> &amp;&amp; q-&gt;recv_wait_list != <b>NULL</b>) {
     <b>os_tcb_t</b> *cons = os_wait_list_remove_highest(&amp;q-&gt;recv_wait_list);
     <b>if</b> (cons-&gt;wait_buf != <b>NULL</b>) {
@@ -102,7 +102,7 @@
 
 <p>Altrimenti, se c'è posto, il messaggio entra nella coda circolare; se è piena, il mittente si sospende. In questo caso il suo messaggio resta nel suo buffer. A copiarlo sarà il ricevente che libera un posto:</p>
 
-<figure class="codice"><figcaption>Ricezione: il posto liberato va subito a un mittente in attesa <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_fifo.c#L406-L417">os_fifo.c, righe 406–417</a></figcaption><pre tabindex="0"><code><i>/* Atomically promote highest-priority blocked sender into ring tail to preserve FIFO order */</i>
+<figure class="codice"><figcaption>Ricezione: il posto liberato va subito a un mittente in attesa <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_fifo.c#L407-L418">os_fifo.c, righe 407–418</a></figcaption><pre tabindex="0"><code><i>/* Atomically promote highest-priority blocked sender into ring tail to preserve FIFO order */</i>
 <b>bool</b> preempt = <b>false</b>;
 <b>if</b> (q-&gt;send_wait_list != <b>NULL</b>) {
     <b>os_tcb_t</b> *prod = os_wait_list_remove_highest(&amp;q-&gt;send_wait_list);

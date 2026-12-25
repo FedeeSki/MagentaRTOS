@@ -82,7 +82,7 @@
 <pre><code>CONTIENI(t):                                       // in sezione critica
   1  togli t dalle liste di attesa, dei pronti e del tempo
   2  rilascia i mutex di t, avvisando il prossimo proprietario
-  3  distruggi gli oggetti creati da t, svegliando chi aspetta
+  3  distruggi gli oggetti creati da t, svegliando chi aspetta; azzera la lista di accesso di t
   4  chiudi i file di t; se possedeva la sessione SSH, chiudila
   5  aggiorna i contatori dei guasti; priorità ← priorità di base
   6  se t è riavviabile e non ha superato il limite:
@@ -94,6 +94,8 @@
 <p>Gli oggetti del passo 3 che altri stanno usando non spariscono subito: un mutex posseduto da un altro task resta, segnato come orfano, e viene distrutto quando è rilasciato.</p>
 
 <p>Ogni passo risponde a un modo in cui il guasto potrebbe propagarsi. Senza il passo 2 chi aspetta un mutex del task resterebbe bloccato per sempre; senza il passo 3, chi aspetta su una sua coda. Il passo 7 fa sì che il nuovo tentativo non erediti i dati corrotti.</p>
+
+<p>Con la lista di accesso azzerata ([[cap:16]]) il task riavviato non può usare gli oggetti altrui finché non li cerca di nuovo per nome. Un task riavviabile esegue quindi la ricerca all'inizio della propria funzione, non una volta sola in un'inizializzazione esterna.</p>
 
 <p>Il mutex merita attenzione. I dati che proteggeva possono essere a metà di una modifica. Chi lo ottiene dopo riceve il codice <code>OS_ERR_OWNER_DEAD</code>: <b>possiede</b> il mutex, ma sa di dover controllare i dati prima di usarli.</p>
 

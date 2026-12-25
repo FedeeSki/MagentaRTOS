@@ -124,23 +124,37 @@
 
 <h3 id="handle">Un handle non è una capability</h3>
 
-<p>Gli oggetti si indicano con un <b>handle</b> di 32 bit che contiene il tipo, una generazione e l'indice nel pool ([[cap:13]]). Tipo e indice sono pochi, la generazione parte da 1. L'handle non è quindi un segreto, e il kernel, quando lo riceve, controlla soltanto che l'oggetto esista e non sia riservato. Il programma <code>docs/libro/src/misure/cap16_handle.c</code> esegue sul vero kernel, sul PC, un task con la maschera dei permessi vuota.</p>
+<p>Gli oggetti si indicano con un <b>handle</b> di 32 bit che contiene il tipo, una generazione e l'indice nel pool ([[cap:13]]). Tipo e indice sono pochi, la generazione parte da 1: l'handle si indovina. Le prime versioni di MagentaRTOS, quando ne ricevevano uno, controllavano soltanto che l'oggetto esistesse e non fosse riservato. <code>IPC_LOOKUP</code> proteggeva così il <b>nome</b>, non l'<b>oggetto</b>. La generazione non aiuta: serve a riconoscere gli handle vecchi, non chi li presenta.</p>
+
+<p>Il programma <code>docs/libro/src/misure/cap16_handle.c</code> esegue sul vero kernel, sul PC, un task con la maschera dei permessi vuota che costruisce gli handle a mano. La tabella ne confronta gli esiti prima e dopo la correzione descritta più avanti.</p>
 
 <table id="tab-handle">
-<caption>Che cosa ottiene un task senza capability con gli oggetti non riservati di un altro</caption>
-<thead><tr><th>Operazione dell'intruso</th><th>Esito</th></tr></thead>
+<caption>Che cosa ottiene un task senza capability con gli oggetti di un altro</caption>
+<thead><tr><th>Operazione dell'intruso</th><th>Prime versioni</th><th>Versione attuale</th></tr></thead>
 <tbody>
-<tr><td>Cercare il semaforo per nome</td><td>rifiutata (<code>OS_ERR_PERM</code>)</td></tr>
-<tr><td>Segnalarlo, con l'handle costruito a mano</td><td><b>riuscita</b></td></tr>
-<tr><td>Distruggerlo</td><td>rifiutata</td></tr>
-<tr><td>Bloccare il mutex del proprietario</td><td><b>riuscita</b>; il proprietario non riesce più a ottenerlo</td></tr>
-<tr><td>Ricevere dalla coda del proprietario</td><td><b>riuscita</b>: legge il messaggio</td></tr>
-<tr><td>Usare un oggetto riservato al kernel</td><td>rifiutata</td></tr>
+<tr><td>Cercare il semaforo per nome</td><td>rifiutata</td><td>rifiutata</td></tr>
+<tr><td>Segnalarlo, con l'handle costruito a mano</td><td><b>riuscita</b></td><td>rifiutata</td></tr>
+<tr><td>Distruggerlo</td><td>rifiutata</td><td>rifiutata</td></tr>
+<tr><td>Bloccare il mutex del proprietario</td><td><b>riuscita</b>; il proprietario non riesce più a ottenerlo</td><td>rifiutata</td></tr>
+<tr><td>Ricevere dalla coda del proprietario</td><td><b>riuscita</b>: legge il messaggio</td><td>rifiutata</td></tr>
+<tr><td>Usare un oggetto riservato al kernel</td><td>rifiutata</td><td>rifiutata</td></tr>
 </tbody></table>
 
-<p>Questo è un limite reale del progetto. <code>IPC_LOOKUP</code> protegge il <b>nome</b>, non l'<b>oggetto</b>: un task difettoso o ostile può leggere, segnalare o bloccare gli oggetti condivisi tra altri task non privilegiati. La generazione serve a un altro scopo, riconoscere gli handle vecchi.</p>
+<p>Rendere l'handle casuale non sarebbe bastato: un segreto che passa per memoria e messaggi si può copiare, e il kernel non saprebbe chi lo ha ricevuto legittimamente. Il kernel deve invece ricordare <b>chi</b> può usare <b>che cosa</b>, cioè conservare un pezzo della matrice degli accessi.</p>
 
-<p>Per farne capability ci sono due strade. Una tabella di handle per task, come i descrittori di Unix: il numero che il task presenta è un indice nella <i>sua</i> tabella, e ciò che non vi compare non è nominabile. Oppure una lista per oggetto dei task ammessi, controllata a ogni operazione. Rendere l'handle casuale non basterebbe: un segreto che passa per memoria e messaggi si può copiare, e il kernel non saprebbe chi lo ha ricevuto legittimamente.</p>
+<h3 id="lista">La lista di accesso di ogni task</h3>
+
+<p>Ci sono due strade. Una tabella di handle per task, come i descrittori di Unix: il numero che il task presenta è un indice nella <i>sua</i> tabella, e ciò che non vi compare non è nominabile. Oppure si lascia l'handle com'è e si controlla a parte se il task è autorizzato. MagentaRTOS segue la seconda, che non cambia le system call. Poiché gli oggetti stanno in pool fissi, l'autorizzazione è un solo bit per ogni posto: 48 bit nella configurazione di base, 68 con la rete, cioè due o tre parole nel TCB.</p>
+
+{{codice file="Magenta/rtos/src/os_sync.c" da="^bool OS_Ipc_CallerCanUseLocked" a="^}" titolo="Il controllo eseguito a ogni operazione"}}
+
+<p>Il bit si accende in due soli casi: il task <b>crea</b> l'oggetto, oppure lo <b>trova per nome</b> con <code>OS_IpcFind</code>, che richiede <code>IPC_LOOKUP</code>. Si spegne quando il task termina o cade, e quando il posto viene assegnato a un oggetto nuovo. Quest'ultimo punto è essenziale: il bit riguarda il <i>posto</i>, non l'oggetto, e senza la revoca chi usava il vecchio occupante erediterebbe l'accesso al nuovo.</p>
+
+{{codice file="Magenta/rtos/src/os_sync.c" da="^void OS_Ipc_GrantNewObjectLocked" a="^}" titolo="Un oggetto nuovo: revoca a tutti, concessione al creatore"}}
+
+<p>Il controllo costa tempo costante; la creazione scorre invece l'elenco dei task, che sono pochi. Tra la distruzione e il riuso il bit resta acceso senza danno, perché la generazione rende già inutile il vecchio handle. Codice privilegiato e gestori di interruzione non sono soggetti alla lista.</p>
+
+<p>Restano tre limiti. L'accesso è intero: chi trova una coda può sia inviare sia ricevere. Chi ha <code>IPC_LOOKUP</code>, cioè ogni task con i permessi di base, può trovare qualunque oggetto non riservato di cui conosca il nome: un oggetto da non condividere va creato <b>senza nome</b>. Infine un task non può cedere l'accesso a un altro, quindi un handle ricevuto in un messaggio non serve a nulla se non si trova anche l'oggetto per nome.</p>
 
 <figure id="sim-permessi" data-sim="sim16">Scegliere chi chiede e che cosa. Il simulatore elenca i controlli nell'ordine in cui il kernel li compie.</figure>
 
@@ -152,7 +166,7 @@
 <caption>Avversari e difese in MagentaRTOS</caption>
 <thead><tr><th>Avversario</th><th>Difesa</th><th>Che cosa resta scoperto</th></tr></thead>
 <tbody>
-<tr><td>Task utente difettoso</td><td>MPU, capability, quote</td><td>oggetti condivisi di altri</td></tr>
+<tr><td>Task utente difettoso</td><td>MPU, capability, quote, lista di accesso</td><td>oggetti con un nome, se il task ha <code>IPC_LOOKUP</code></td></tr>
 <tr><td>Programma caricato dall'utente</td><td>macchina virtuale in un task isolato, permessi ridotti</td><td>consumo di CPU; lettura e sovrascrittura di qualsiasi file, perché i diritti non distinguono tra file</td></tr>
 <tr><td>Attaccante in rete</td><td>SSH con autenticazione ([[cap:21]])</td><td>la pila di rete è privilegiata: un suo difetto non è contenuto</td></tr>
 <tr><td>Chi ha la scheda in mano</td><td>nessuna</td><td>flash e segreti leggibili e modificabili</td></tr>
@@ -179,7 +193,7 @@
 <li>Minimo privilegio, rifiuto per difetto e mediazione completa guidano ogni interfaccia protetta.</li>
 <li>ACL e capability sono due modi di memorizzare la stessa matrice.</li>
 <li>Una capability non si può fabbricare; un numero che si indovina è solo un nome.</li>
-<li>MagentaRTOS controlla privilegi per task, quote e oggetti riservati; non controlla chi usa gli oggetti condivisi né chi accede a un dato file.</li>
+<li>MagentaRTOS controlla privilegi per task, quote, oggetti riservati e quali oggetti ogni task ha creato o trovato; non distingue i diritti su un oggetto né chi accede a un dato file.</li>
 <li>Ogni affermazione di sicurezza va riferita a un avversario e a una base fidata.</li>
 </ul>
 
@@ -194,13 +208,13 @@
 <ol class="esercizi" start="4">
 <li>Perché <code>setuid</code> viola facilmente il minimo privilegio? Proporre un'alternativa per un programma che deve solo ascoltare su una porta riservata.</li>
 <li>Con capability passate tra processi, come si revoca a B un diritto che A gli aveva delegato, senza toglierlo ad A?</li>
-<li>In MagentaRTOS un intruso conosce la disposizione degli handle. Con i pool di 16 semafori, 16 mutex, 8 code e 8 gruppi di eventi, quanti tentativi bastano per raggiungere tutti gli oggetti che stanno in posti mai riusati?</li>
+<li>Un intruso conosce la disposizione degli handle. Con i pool di 16 semafori, 16 mutex, 8 code e 8 gruppi di eventi, quanti tentativi bastano per costruire gli handle di tutti gli oggetti in posti mai riusati? Che cosa impedisce, nella versione attuale, di usarli?</li>
 </ol>
 <h3 id="es-alto">Livello avanzato</h3>
 <ol class="esercizi" start="7">
 <li>Un servizio di log scrive nel file il cui nome riceve dal cliente. Descrivere l'attacco e due correzioni, una con le sole ACL e una con le capability.</li>
-<li>Progettare per MagentaRTOS una tabella di handle per task: strutture, controllo a ogni operazione, come un oggetto condiviso raggiunge due task, costo in memoria e in tempo.</li>
-<li><i>Laboratorio.</i> Eseguire <code>cap16_handle.c</code>. Aggiungere un gruppo di eventi del proprietario e far sì che l'intruso ne attivi i bit. Poi rendere privilegiato il proprietario e spiegare che cosa cambia.</li>
+<li>Progettare una tabella di handle per task, con diritti distinti per operazione, in alternativa alla lista di bit di MagentaRTOS: strutture, controllo a ogni operazione, come un oggetto condiviso raggiunge due task. Confrontare le due soluzioni per memoria, tempo e possibilità offerte.</li>
+<li><i>Laboratorio.</i> Eseguire <code>cap16_handle.c</code>. Aggiungere un gruppo di eventi del proprietario e verificare che l'intruso non possa attivarne i bit. Poi togliere da una copia del kernel la revoca in <code>OS_Ipc_GrantNewObjectLocked</code> e costruire una sequenza in cui un task usa un oggetto che non ha mai creato né trovato.</li>
 </ol>
 
 <h2 id="letture">Letture consigliate</h2>

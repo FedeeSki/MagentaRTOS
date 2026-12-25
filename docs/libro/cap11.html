@@ -170,7 +170,7 @@ PRODUCI(x):                      CONSUMA():
 
 <p>Con più task in attesa l'azzeramento dei bit è delicato. Se il primo risvegliato li azzerasse subito, gli altri non li vedrebbero. Il kernel valuta perciò tutte le condizioni sullo stesso valore e azzera alla fine:</p>
 
-<figure class="codice"><figcaption>Impostare bit di evento: risveglio di tutti, azzeramento alla fine <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L1170-L1196">os_sync.c, righe 1170–1196</a></figcaption><pre tabindex="0"><code><i>/* Broadcast: wake ALL waiters whose condition is now satisfied */</i>
+<figure class="codice"><figcaption>Impostare bit di evento: risveglio di tutti, azzeramento alla fine <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L1221-L1247">os_sync.c, righe 1221–1247</a></figcaption><pre tabindex="0"><code><i>/* Broadcast: wake ALL waiters whose condition is now satisfied */</i>
 <b>uint32_t</b> clear_mask = <span class="n">0U</span>;
 <b>bool</b> need_switch = <b>false</b>;
 <b>os_tcb_t</b> **pp = &amp;ev-&gt;wait_list;
@@ -204,7 +204,7 @@ ev-&gt;bits &amp;= ~clear_mask;</code></pre></figure>
 
 <p>Ecco la parte centrale dell'attesa su un semaforo in MagentaRTOS. L'intera funzione è una sezione critica:</p>
 
-<figure class="codice"><figcaption>OS_Internal_SemWait: prendere subito, rinunciare o sospendersi <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L555-L585">os_sync.c, righe 555–585</a></figcaption><pre tabindex="0"><code><b>if</b> (sem-&gt;count &gt; <span class="n">0U</span>) {
+<figure class="codice"><figcaption>OS_Internal_SemWait: prendere subito, rinunciare o sospendersi <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L603-L633">os_sync.c, righe 603–633</a></figcaption><pre tabindex="0"><code><b>if</b> (sem-&gt;count &gt; <span class="n">0U</span>) {
     sem-&gt;count--;
     OS_EXIT_CRITICAL();
     <b>return</b> (<b>int32_t</b>)OS_OK;
@@ -242,7 +242,7 @@ OS_TRIGGER_PENDSV();
 
 <h3 id="risvegliare"><span class="num">11.6.2</span> Risvegliare</h3>
 
-<figure class="codice"><figcaption>Post: consegna diretta oppure incremento <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L588-L621">os_sync.c, righe 588–621</a></figcaption><pre tabindex="0"><code><b>static</b> <b>os_status_t</b> sem_post_common(<b>os_handle_t</b> handle, <b>const</b> <b>os_tcb_t</b> *caller) {
+<figure class="codice"><figcaption>Post: consegna diretta oppure incremento <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L636-L669">os_sync.c, righe 636–669</a></figcaption><pre tabindex="0"><code><b>static</b> <b>os_status_t</b> sem_post_common(<b>os_handle_t</b> handle, <b>const</b> <b>os_tcb_t</b> *caller) {
     OS_CRITICAL_STATE();
     OS_ENTER_CRITICAL();
 
@@ -251,7 +251,7 @@ OS_TRIGGER_PENDSV();
         OS_EXIT_CRITICAL();
         <b>return</b> OS_ERR_INVALID_HANDLE;
     }
-    <b>if</b> (!OS_Ipc_CallerCanAccess(caller, sem-&gt;ipc_flags)) {
+    <b>if</b> (!OS_Ipc_CallerCanUseLocked(caller, OS_OBJ_SEM, os_handle_idx(handle), sem-&gt;ipc_flags)) {
         OS_EXIT_CRITICAL();
         <b>return</b> OS_ERR_PERM;
     }

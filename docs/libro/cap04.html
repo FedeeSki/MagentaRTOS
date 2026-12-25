@@ -75,7 +75,7 @@
 
 <p>Il kernel rappresenta ogni attività con una struttura, chiamata <dfn>PCB</dfn> (<i>process control block</i>) o <dfn>TCB</dfn> (<i>task control block</i>). Contiene tutto ciò che il sistema deve sapere quando l'attività non è in esecuzione.</p>
 
-<figure class="codice"><figcaption>Il TCB di MagentaRTOS: intestazione e liste <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/inc/os_types.h#L269-L293">os_types.h, righe 269–293</a></figcaption><pre tabindex="0"><code><b>typedef</b> <b>struct</b> os_tcb {
+<figure class="codice"><figcaption>Il TCB di MagentaRTOS: intestazione e liste <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/inc/os_types.h#L273-L297">os_types.h, righe 273–297</a></figcaption><pre tabindex="0"><code><b>typedef</b> <b>struct</b> os_tcb {
     <i>/* --- Assembly ABI header (fixed offsets on 32-bit ARM) --- */</i>
     <b>os_stack_t</b>      *stackPtr;         <i>/* Offset 0  */</i>
     <b>os_stack_t</b>      *stack_base;       <i>/* Offset 4  */</i>
@@ -111,7 +111,7 @@
 
 <p>Le liste con i puntatori interni agli elementi si dicono <dfn>intrusive</dfn>. Inserire un task non richiede di allocare un nodo, quindi l'operazione <b>non può fallire</b>: rimettere in esecuzione un task non deve mai dipendere dalla memoria disponibile. Il tempo dipende invece dal tipo di lista: costante nella coda dei pronti, lineare in quelle ordinate. In cambio un task può trovarsi in una lista per ogni gruppo di puntatori, non di più.</p>
 
-<p>Un TCB di MagentaRTOS occupa 200 byte. In Linux il descrittore <code>task_struct</code> occupa diversi kilobyte <span class="cita">[<a href="bibliografia.html#linuxsched">Linux task</a>]</span>, perché descrive anche memoria virtuale, segnali, spazi dei nomi e statistiche.</p>
+<p>Un TCB di MagentaRTOS occupa 208 byte, 216 nella configurazione con rete. In Linux il descrittore <code>task_struct</code> occupa diversi kilobyte <span class="cita">[<a href="bibliografia.html#linuxsched">Linux task</a>]</span>, perché descrive anche memoria virtuale, segnali, spazi dei nomi e statistiche.</p>
 
 <div class="riq nota" id="nota-clone"><p class="testa"><b>Nota</b> Linux non distingue processi e thread</p>
 <p>Per il kernel Linux esistono solo task. La chiamata <code>clone</code> riceve un elenco di risorse da <b>condividere</b>: con <code>CLONE_VM</code> si condivide la memoria, con <code>CLONE_FILES</code> i file aperti. Condividendo quasi tutto si ottiene un thread, condividendo quasi nulla un processo. I due concetti sono gli estremi di una scala, e i container usano altre posizioni della stessa scala.</p>

@@ -124,7 +124,7 @@ quando un'attesa scade o si annulla:   la priorità del proprietario si ricalcol
 
 <p>MagentaRTOS realizza l'ereditarietà transitiva sui mutex. Ogni TCB conserva la priorità di base, quella attuale, la lista dei mutex posseduti e il mutex su cui è bloccato. Quando un task si blocca, la priorità risale la catena dei proprietari:</p>
 
-<figure class="codice"><figcaption>Propagazione lungo la catena <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L663-L676">os_sync.c, righe 663–676</a></figcaption><pre tabindex="0"><code><b>static</b> <b>void</b> mutex_propagate_pi_locked(<b>os_mutex_t</b> *m, <b>os_priority_t</b> prio) {
+<figure class="codice"><figcaption>Propagazione lungo la catena <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L711-L724">os_sync.c, righe 711–724</a></figcaption><pre tabindex="0"><code><b>static</b> <b>void</b> mutex_propagate_pi_locked(<b>os_mutex_t</b> *m, <b>os_priority_t</b> prio) {
     <b>uint32_t</b> steps = <span class="n">0U</span>;
     <b>os_mutex_t</b> *cur = m;
     <b>while</b> (cur != <b>NULL</b> &amp;&amp; cur-&gt;owner != <b>NULL</b> &amp;&amp; steps &lt; OS_MAX_MUTEXES) {
@@ -143,7 +143,7 @@ quando un'attesa scade o si annulla:   la priorità del proprietario si ricalcol
 
 <p>Al rilascio non basta tornare alla priorità di base: il task può possedere altri mutex con altri task in attesa. La priorità si ricalcola dalla definizione dell'<a href="#alg-eredita">algoritmo 12.1</a>:</p>
 
-<figure class="codice"><figcaption>Ricalcolo della priorità effettiva <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L679-L710">os_sync.c, righe 679–710</a></figcaption><pre tabindex="0"><code><b>static</b> <b>void</b> mutex_recalculate_chain_locked(<b>os_tcb_t</b> *tcb) {
+<figure class="codice"><figcaption>Ricalcolo della priorità effettiva <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L727-L758">os_sync.c, righe 727–758</a></figcaption><pre tabindex="0"><code><b>static</b> <b>void</b> mutex_recalculate_chain_locked(<b>os_tcb_t</b> *tcb) {
     <b>uint32_t</b> steps = <span class="n">0U</span>;
     <b>os_tcb_t</b> *cur = tcb;
     <b>while</b> (cur != <b>NULL</b> &amp;&amp; steps &lt;= OS_MAX_MUTEXES) {
@@ -251,7 +251,7 @@ quando un'attesa scade o si annulla:   la priorità del proprietario si ricalcol
 
 <p>Si può anche lasciare che accada e accorgersene. Con i mutex ogni task attende al più un lock e ogni lock ha un proprietario: dal richiedente esce una sola catena, che si percorre in tempo proporzionale alla sua lunghezza. MagentaRTOS lo fa <b>prima</b> di bloccare:</p>
 
-<figure class="codice"><figcaption>La richiesta chiuderebbe un ciclo? <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L649-L660">os_sync.c, righe 649–660</a></figcaption><pre tabindex="0"><code><b>static</b> <b>bool</b> mutex_would_deadlock_locked(<b>os_mutex_t</b> *m, <b>const</b> <b>os_tcb_t</b> *requester) {
+<figure class="codice"><figcaption>La richiesta chiuderebbe un ciclo? <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/src/os_sync.c#L697-L708">os_sync.c, righe 697–708</a></figcaption><pre tabindex="0"><code><b>static</b> <b>bool</b> mutex_would_deadlock_locked(<b>os_mutex_t</b> *m, <b>const</b> <b>os_tcb_t</b> *requester) {
     <b>uint32_t</b> steps = <span class="n">0U</span>;
     <b>os_mutex_t</b> *cur = m;
     <b>while</b> (cur != <b>NULL</b> &amp;&amp; cur-&gt;owner != <b>NULL</b> &amp;&amp; steps &lt; OS_MAX_MUTEXES) {

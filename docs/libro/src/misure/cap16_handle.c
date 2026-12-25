@@ -3,7 +3,8 @@
  * gcc -DMAGENTA_HOST_TEST -IMagenta/rtos/inc -IMagenta/rtos/port docs/libro/src/misure/cap16_handle.c \
  *     Magenta/rtos/src/os_*.c -o /tmp/handle && /tmp/handle
  * I numeri stampati sono codici di os_status_t: 0 riuscita, -4 rifiuto, -8 tempo scaduto.
- * «intruso» non ha alcuna capability: non può cercare oggetti per nome, ma ne costruisce l'handle. */
+ * «intruso» non ha alcuna capability: non può cercare oggetti per nome, ma ne costruisce l'handle.
+ * «collega» ha i permessi di base: dopo aver trovato il semaforo per nome lo può usare. */
 #include "magenta.h"
 #include "os_sync.h"
 #include "os_fifo.h"
@@ -43,15 +44,16 @@ static os_handle_t indovina(uint32_t tipo, uint32_t indice) {
 }
 
 int main(void) {
-    __attribute__((aligned(32))) static os_stack_t s[3][128];
-    __attribute__((aligned(8))) static os_tcb_t t[3];
-    os_tcb_t *proprietario = &t[0], *intruso = &t[1], *servizio = &t[2];
+    __attribute__((aligned(32))) static os_stack_t s[4][128];
+    __attribute__((aligned(8))) static os_tcb_t t[4];
+    os_tcb_t *proprietario = &t[0], *intruso = &t[1], *servizio = &t[2], *collega = &t[3];
     uint32_t v = 1234, letto = 0, esito = 0;
 
     OS_Init();
     OS_Ipc_Init();
     OS_TaskCreate(proprietario, "proprietario", nulla, s[0], sizeof s[0], 5);
     OS_TaskCreate(intruso, "intruso", nulla, s[1], sizeof s[1], 5);
+    OS_TaskCreate(collega, "collega", nulla, s[3], sizeof s[3], 5);
     OS_TaskCreatePrivileged(servizio, "servizio", nulla, s[2], sizeof s[2], 5);
     OS_Kernel_SetTaskCaps(intruso, OS_CAP_NONE, 0, 0);
 
@@ -73,6 +75,10 @@ int main(void) {
     int r = (int)OS_Internal_QueueRecv(coda, &letto, 0, &esito);
     printf("riceve dalla coda %08lx:      %d, letto %u\n", (unsigned long)coda, r, (unsigned)letto);
     printf("segnala l'oggetto riservato:     %d\n", (int)OS_Internal_SemPost(ris));
+    corri(collega);
+    printf("il collega segnala il semaforo:  %d\n", (int)OS_Internal_SemPost(sem));
+    printf("lo cerca per nome:               %s\n", OS_Internal_IpcFind("privato") == sem ? "stesso handle" : "errore");
+    printf("e lo segnala:                    %d\n", (int)OS_Internal_SemPost(sem));
     corri(proprietario);
     printf("il proprietario blocca il mutex: %d\n", (int)OS_Internal_MutexLock(mtx, 0, &esito));
     return 0;

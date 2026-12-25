@@ -70,7 +70,7 @@
 
 <p>Le liste con i puntatori interni agli elementi si dicono <dfn>intrusive</dfn>. Inserire un task non richiede di allocare un nodo, quindi l'operazione <b>non può fallire</b>: rimettere in esecuzione un task non deve mai dipendere dalla memoria disponibile. Il tempo dipende invece dal tipo di lista: costante nella coda dei pronti, lineare in quelle ordinate. In cambio un task può trovarsi in una lista per ogni gruppo di puntatori, non di più.</p>
 
-<p>Un TCB di MagentaRTOS occupa 200 byte. In Linux il descrittore <code>task_struct</code> occupa diversi kilobyte [@linuxsched], perché descrive anche memoria virtuale, segnali, spazi dei nomi e statistiche.</p>
+<p>Un TCB di MagentaRTOS occupa 208 byte, 216 nella configurazione con rete. In Linux il descrittore <code>task_struct</code> occupa diversi kilobyte [@linuxsched], perché descrive anche memoria virtuale, segnali, spazi dei nomi e statistiche.</p>
 
 <div class="nota" id="nota-clone" data-titolo="Linux non distingue processi e thread">
 <p>Per il kernel Linux esistono solo task. La chiamata <code>clone</code> riceve un elenco di risorse da <b>condividere</b>: con <code>CLONE_VM</code> si condivide la memoria, con <code>CLONE_FILES</code> i file aperti. Condividendo quasi tutto si ottiene un thread, condividendo quasi nulla un processo. I due concetti sono gli estremi di una scala, e i container usano altre posizioni della stessa scala.</p>

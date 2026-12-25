@@ -15,7 +15,8 @@
   const OP = {
     'Cercare per nome un semaforo altrui': [ha('IPC_LOOKUP'), si('l’oggetto non è riservato al kernel')],
     'Creare un semaforo': [si('nel pool c’è posto'), ha('IPC_CREATE'), ['è sotto la quota di 4 oggetti', (t) => t.priv || t.pieni < 4], si('resta libera la riserva di 4 posti')],
-    'Segnalare un semaforo altrui con l’handle indovinato': [si('l’handle indica un oggetto esistente'), si('l’oggetto non è riservato al kernel')],
+    'Segnalare un semaforo altrui con l’handle indovinato': [si('l’handle indica un oggetto esistente'), si('l’oggetto non è riservato al kernel'), ['il task ha creato l’oggetto o lo ha trovato per nome', (t) => t.priv]],
+    'Trovare per nome un semaforo altrui, poi segnalarlo': [ha('IPC_LOOKUP'), si('l’handle indica un oggetto esistente'), si('l’oggetto non è riservato al kernel'), si('il task ha creato l’oggetto o lo ha trovato per nome')],
     'Segnalare un oggetto riservato al kernel': [si('l’handle indica un oggetto esistente'), nonRis],
     'Distruggere l’oggetto di un altro task': [si('l’oggetto non è riservato al kernel'), ['è il creatore o ha IPC_ADMIN', (t) => t.priv || t.cap.includes('IPC_ADMIN')]],
     'Distruggere un oggetto condiviso nato all’avvio': [si('l’oggetto non è riservato al kernel'), ['ha privilegio: senza, gli oggetti dell’avvio non si distruggono', (t) => t.priv]],

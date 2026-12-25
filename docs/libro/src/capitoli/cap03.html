@@ -47,10 +47,10 @@
 <caption>Sezioni principali di MagentaRTOS, configurazione con rete</caption>
 <thead><tr><th>Sezione</th><th>Contenuto</th><th>Byte</th><th>Occupa Flash</th><th>Occupa SRAM</th></tr></thead>
 <tbody>
-<tr><td><code>.text</code></td><td>istruzioni</td><td>271.812</td><td>sì</td><td>no</td></tr>
-<tr><td><code>.rodata</code></td><td>costanti e stringhe</td><td>265.524</td><td>sì</td><td>no</td></tr>
+<tr><td><code>.text</code></td><td>istruzioni</td><td>272.428</td><td>sì</td><td>no</td></tr>
+<tr><td><code>.rodata</code></td><td>costanti e stringhe</td><td>265.532</td><td>sì</td><td>no</td></tr>
 <tr><td><code>.data</code></td><td>variabili con valore iniziale diverso da zero, funzioni da eseguire in SRAM</td><td>7.112</td><td>sì</td><td>sì</td></tr>
-<tr><td><code>.bss</code></td><td>variabili inizializzate a zero</td><td>229.880</td><td>no</td><td>sì</td></tr>
+<tr><td><code>.bss</code></td><td>variabili inizializzate a zero</td><td>230.072</td><td>no</td><td>sì</td></tr>
 </tbody></table>
 
 <p>La sezione <code>.data</code> compare in <b>due</b> luoghi. (In MagentaRTOS è formata per circa tre quarti da funzioni: quelle che scrivono la Flash non possono essere eseguite dalla Flash stessa.) Il valore iniziale deve sopravvivere allo spegnimento, quindi sta in Flash; la variabile deve essere modificabile, quindi sta in SRAM. Per <code>.bss</code> basta invece ricordare inizio e fine: conservare in Flash 230 KB di zeri sarebbe uno spreco.</p>
@@ -114,7 +114,7 @@
 
 <p>Prima del passo 4 una variabile globale può contenere qualsiasi cosa, quindi il codice dei passi 1–4 non deve usarne. Per questo nell'SDK del Pico è scritto in assembly, benché lo stack esista già. L'ordine dei passi non è arbitrario, e un errore qui è insidioso: il programma parte ugualmente, con dati iniziali sbagliati.</p>
 
-<p>Il costo è proporzionale alla memoria da preparare. Con cicli di una parola per volta, MagentaRTOS esegue $7112 / 4 = 1778$ iterazioni di copia e $229880 / 4 = 57470$ di azzeramento. A 150 MHz, con una decina di cicli per iterazione, basterebbero 4 ms. In questa fase però il clock definitivo non è ancora configurato: il processore usa un oscillatore interno poco preciso, con frequenza nominale di 11 MHz, più alta e variabile nelle revisioni recenti del chip [@rp2350]. La stessa operazione richiede allora alcune <b>decine</b> di millisecondi. Chi deve avviarsi in fretta configura il clock prima di preparare la memoria.</p>
+<p>Il costo è proporzionale alla memoria da preparare. Con cicli di una parola per volta, MagentaRTOS esegue $7112 / 4 = 1778$ iterazioni di copia e $230072 / 4 = 57518$ di azzeramento. A 150 MHz, con una decina di cicli per iterazione, basterebbero 4 ms. In questa fase però il clock definitivo non è ancora configurato: il processore usa un oscillatore interno poco preciso, con frequenza nominale di 11 MHz, più alta e variabile nelle revisioni recenti del chip [@rp2350]. La stessa operazione richiede allora alcune <b>decine</b> di millisecondi. Chi deve avviarsi in fretta configura il clock prima di preparare la memoria.</p>
 
 <div class="nota" id="nota-bss" data-titolo="Memoria che non va azzerata">
 <p>A volte si desidera che un dato <b>sopravviva</b> a un riavvio. MagentaRTOS colloca la descrizione dell'ultimo guasto in una sezione esclusa sia dalla copia sia dall'azzeramento. Dopo l'accensione quella memoria contiene valori casuali, perciò il kernel la considera valida solo se coincidono un numero riconoscibile e una somma di controllo ([[cap:17]]).</p>

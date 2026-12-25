@@ -284,7 +284,7 @@
 
 <p>Il <i>Task Control Block</i> contiene tutto ciò che il kernel sa di un task. Al cambio di contesto servono soltanto i primi campi, che il codice assembly raggiunge con distanze fisse.</p>
 
-<figure class="codice"><figcaption>I campi del TCB usati dall'assembly <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/inc/os_types.h#L269-L277">os_types.h, righe 269–277</a></figcaption><pre tabindex="0"><code><b>typedef</b> <b>struct</b> os_tcb {
+<figure class="codice"><figcaption>I campi del TCB usati dall'assembly <a href="https://github.com/FedeeSki/MagentaRTOS/blob/main/Magenta/rtos/inc/os_types.h#L273-L281">os_types.h, righe 273–281</a></figcaption><pre tabindex="0"><code><b>typedef</b> <b>struct</b> os_tcb {
     <i>/* --- Assembly ABI header (fixed offsets on 32-bit ARM) --- */</i>
     <b>os_stack_t</b>      *stackPtr;         <i>/* Offset 0  */</i>
     <b>os_stack_t</b>      *stack_base;       <i>/* Offset 4  */</i>

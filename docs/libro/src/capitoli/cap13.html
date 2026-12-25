@@ -50,7 +50,7 @@
 
 <h3 id="nomi">Destinatari e nomi</h3>
 
-<p>Si può indirizzare un messaggio a un processo, oppure a un oggetto intermedio, coda o porta, da cui chiunque autorizzato riceve. La seconda forma permette di sostituire il ricevente senza che il mittente lo sappia. L'oggetto va poi nominato. In MagentaRTOS una coda ha un nome facoltativo; chi la cerca ottiene un <dfn>handle</dfn> che contiene tipo, posizione e generazione. Se la coda viene distrutta la generazione cambia, e un handle vecchio non raggiunge l'oggetto che ne ha preso il posto.</p>
+<p>Si può indirizzare un messaggio a un processo, oppure a un oggetto intermedio, coda o porta, da cui chiunque autorizzato riceve. La seconda forma permette di sostituire il ricevente senza che il mittente lo sappia. L'oggetto va poi nominato. In MagentaRTOS una coda ha un nome facoltativo; chi la cerca ottiene un <dfn>handle</dfn> che contiene tipo, posizione e generazione. Se la coda viene distrutta la generazione cambia, e un handle vecchio non raggiunge l'oggetto che ne ha preso il posto. Conoscere l'handle non basta per usare la coda: un task non privilegiato deve averla creata o trovata per nome ([[cap:16]]).</p>
 
 <h3 id="messaggi-flussi">Messaggi o flusso</h3>
 
