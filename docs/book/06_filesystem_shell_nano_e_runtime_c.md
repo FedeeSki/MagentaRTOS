@@ -52,7 +52,7 @@ seq:    41    42    43    36    37    38    39    40
 
 Al boot il kernel esamina gli 8 slot e monta quello valido con `seq` maggiore. Se la corrente manca durante la scrittura dello slot 3, il suo CRC non torna e resta attivo lo slot 2: il file appare com'era **prima** della modifica, mai a metà. L'anello ha un secondo vantaggio: distribuisce l'usura dei metadati su 8 settori.
 
-Ogni blocco dati porta con sé il `commit_seq` che lo ha creato. Se il mount ripiega su un superblock vecchio, un blocco riutilizzato da un commit più recente viene riconosciuto e la lettura fallisce con `OS_ERR_IO`, invece di restituire dati di un altro file.
+Ogni blocco dati porta con sé il `commit_seq` che lo ha creato. Se il mount ripiega su un superblock vecchio, un blocco riutilizzato da un commit più recente viene riconosciuto e la lettura fallisce con `OS_ERR_IO`, invece di restituire dati di un altro file. Il mount registra questi settori in `lost_map` (128 bit nel superblock, prima riservati): il confronto tra sequenze da solo scadrebbe appena i nuovi commit raggiungono quel `commit_seq`. Un settore esce dalla mappa quando il file viene riscritto o cancellato.
 
 ### 6.2.3 Scrivere in Flash mentre si esegue dalla Flash
 

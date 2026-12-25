@@ -405,12 +405,19 @@ static bool sb_has_valid_crc_header(const mgfs_superblock_t *sb) {
     return (sb->magic == MGFS_MAGIC && sb->seq != 0U && sb_calc_crc(sb) == sb->crc32);
 }
 
+/* A lost sector is still linked to a file but holds data of a rolled-back commit. Recorded in the
+ * superblock: comparing commit_seq alone stops working once new commits catch up with it. */
+static bool sector_is_lost(const mgfs_superblock_t *sb, uint32_t sector) {
+    return (sb->lost_map[sector / 8U] & (1U << (sector % 8U))) != 0U;
+}
+
 static os_status_t read_and_verify_data_sector(uint32_t sector, uint8_t expected_inode,
                                                uint32_t max_seq, mgfs_data_sector_t *out) {
     if (sector < MGFS_DATA_FIRST || sector >= MGFS_SECTOR_COUNT) {
         return OS_ERR_IO;
     }
-    if (flash_hal_read(sector, 0U, out, MGFS_SECTOR_SIZE) != OS_OK) {
+    if (sector_is_lost(&g_active_sb, sector) ||
+        flash_hal_read(sector, 0U, out, MGFS_SECTOR_SIZE) != OS_OK) {
         return OS_ERR_IO;
     }
     if (out->magic != MGFS_BLK_MAGIC ||
@@ -426,8 +433,9 @@ static os_status_t read_and_verify_data_sector(uint32_t sector, uint8_t expected
     return OS_OK;
 }
 
-/* Non-fatal boot diagnostic scan of allocated data blocks (ADR-0007) */
-static uint32_t scan_corrupt_data_blocks(const mgfs_superblock_t *sb) {
+/* Non-fatal boot diagnostic scan of allocated data blocks (ADR-0007). Sectors written by a commit
+ * newer than the mounted superblock are marked lost; the next commit makes the mark permanent. */
+static uint32_t scan_corrupt_data_blocks(mgfs_superblock_t *sb) {
     uint32_t bad = 0U;
     for (uint32_t i = 1U; i < MGFS_MAX_INODES; i++) {
         if (sb->inodes[i].type != OS_FS_TYPE_FILE || sb->inodes[i].first_block == MGFS_BLK_NONE) {
@@ -441,12 +449,16 @@ static uint32_t scan_corrupt_data_blocks(const mgfs_superblock_t *sb) {
             if (read_and_verify_data_sector(b, (uint8_t)i, sb->seq, &g_read_buf) != OS_OK ||
                 g_read_buf.data_len != expect_len) {
                 bad++;
+                if (g_read_buf.magic == MGFS_BLK_MAGIC && g_read_buf.commit_seq > sb->seq) {
+                    sb->lost_map[b / 8U] |= (uint8_t)(1U << (b % 8U));
+                }
             }
             rem = (rem > expect_len) ? (rem - expect_len) : 0U;
             b = sb->next_block[b];
             hops++;
         }
     }
+    sb->crc32 = sb_calc_crc(sb);
     return bad;
 }
 
@@ -601,6 +613,12 @@ static void apply_ram_bad_sectors_to_staging(void) {
 /* Commit g_staging_sb to next slot in 8-sector ring with XIP verify & READONLY fallback */
 static os_status_t commit_staging_sb(bool *out_flash_written) {
     apply_ram_bad_sectors_to_staging();
+    /* A sector no longer linked to a file will be rewritten before its next use */
+    for (uint32_t s = MGFS_DATA_FIRST; s < MGFS_SECTOR_COUNT; s++) {
+        if (g_staging_sb.next_block[s] == MGFS_BLK_FREE || g_staging_sb.next_block[s] == MGFS_BLK_BAD) {
+            g_staging_sb.lost_map[s / 8U] &= (uint8_t)~(1U << (s % 8U));
+        }
+    }
     g_staging_sb.seq = g_active_sb.seq + 1U;
     g_staging_sb.commit_count = g_active_sb.commit_count + 1U;
     g_staging_sb.crc32 = sb_calc_crc(&g_staging_sb);

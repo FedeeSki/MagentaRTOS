@@ -585,6 +585,81 @@ static void test_corruption_bad_blocks_and_readonly(void) {
     printf("[PASS] test_corruption_bad_blocks_and_readonly\n");
 }
 
+/* 6a. A sector reused by a commit that was lost stays unreadable after any number of new commits */
+static void test_lost_commit_sectors_stay_unreadable(void) {
+    uint8_t *raw = flash_hal_host_raw_ptr();
+    static uint8_t fill[OS_FS_MAX_RW_CHUNK], out[256];
+    uint8_t body[100];
+    os_fs_info_t info;
+    bool w = false;
+
+    flash_hal_host_reset();
+    assert(OS_Fs_Init() == OS_OK);
+    /* Fill the disk until 2 data sectors are left, so that the third version reuses the first one */
+    for (uint32_t i = 0U;; i++) {
+        assert(OS_Fs_GetInfo(&g_tcb_admin, &info) == OS_OK);
+        uint32_t left = info.free_bytes / MGFS_DATA_PAYLOAD;
+        if (left == 2U) {
+            break;
+        }
+        uint32_t blocks = (left - 2U > MGFS_MAX_FILE_BLOCKS) ? MGFS_MAX_FILE_BLOCKS : (left - 2U);
+        char path[24];
+        (void)snprintf(path, sizeof(path), "/home/fill%u", (unsigned)i);
+        int32_t fd = OS_Fs_Open(&g_tcb_admin, path, OS_FS_O_WRONLY | OS_FS_O_CREAT);
+        assert(fd >= 0);
+        for (uint32_t n = 0U; n < blocks * MGFS_DATA_PAYLOAD;) {
+            uint32_t chunk = blocks * MGFS_DATA_PAYLOAD - n;
+            chunk = (chunk > sizeof(fill)) ? (uint32_t)sizeof(fill) : chunk;
+            int32_t r = OS_Fs_Write(&g_tcb_admin, fd, fill, chunk, &w);
+            assert(r > 0);
+            n += (uint32_t)r;
+        }
+        assert(OS_Fs_Close(&g_tcb_admin, fd, &w) == OS_OK);
+    }
+    uint32_t seq1 = 0U;
+    for (uint8_t v = 1U; v <= 3U; v++) {
+        memset(body, v, sizeof(body));
+        assert(write_whole_file(&g_tcb_admin, "/home/a", body, sizeof(body), OS_FS_O_TRUNC) == OS_OK);
+        assert(OS_Fs_GetInfo(&g_tcb_admin, &info) == OS_OK);
+        seq1 = (v == 1U) ? info.seq : seq1;
+    }
+    assert(info.seq == seq1 + 2U);
+
+    /* Both newest superblocks are damaged: version 1 is mounted, but its sector holds version 3 */
+    for (uint32_t s = 0U; s < MGFS_SB_SLOTS; s++) {
+        mgfs_superblock_t *sb = (mgfs_superblock_t *)(raw + s * MGFS_SECTOR_SIZE);
+        if (sb->magic == MGFS_MAGIC && sb->seq > seq1) {
+            sb->crc32 ^= 1U;
+        }
+    }
+    assert(OS_Fs_Init() == OS_OK);
+    assert(OS_Fs_GetInfo(&g_tcb_admin, &info) == OS_OK);
+    assert(info.seq == seq1 && info.corrupt_data_blocks == 1U);
+    assert(read_whole_file(&g_tcb_admin, "/home/a", out, sizeof(out)) == (int32_t)OS_ERR_IO);
+
+    /* Commits overtake the commit_seq of version 3: still an error, also after a reboot */
+    for (uint32_t i = 0U; i < 6U; i++) {
+        char dir[8];
+        (void)snprintf(dir, sizeof(dir), "/d%u", (unsigned)i);
+        assert(OS_Fs_Mkdir(&g_tcb_admin, dir, &w) == OS_OK);
+        assert(read_whole_file(&g_tcb_admin, "/home/a", out, sizeof(out)) == (int32_t)OS_ERR_IO);
+        assert(OS_Fs_Init() == OS_OK);
+        assert(read_whole_file(&g_tcb_admin, "/home/a", out, sizeof(out)) == (int32_t)OS_ERR_IO);
+        assert_fs_healthy();
+    }
+    /* Appending cannot revive it either; rewriting it makes both file and sector usable again */
+    assert(write_whole_file(&g_tcb_admin, "/home/a", body, sizeof(body), OS_FS_O_APPEND) == OS_ERR_IO);
+    for (uint8_t v = 4U; v <= 9U; v++) {
+        memset(body, v, sizeof(body));
+        assert(write_whole_file(&g_tcb_admin, "/home/a", body, sizeof(body), OS_FS_O_TRUNC) == OS_OK);
+        assert(OS_Fs_Init() == OS_OK);
+        assert(read_whole_file(&g_tcb_admin, "/home/a", out, sizeof(out)) == (int32_t)sizeof(body));
+        assert(memcmp(out, body, sizeof(body)) == 0);
+    }
+    assert(OS_Fs_GetInfo(&g_tcb_admin, &info) == OS_OK && info.corrupt_data_blocks == 0U);
+    printf("[PASS] test_lost_commit_sectors_stay_unreadable\n");
+}
+
 /* 6b. OS_Time_SyncToHwMs coverage (pre-OS_Start no-op, delta 0, 50 ms, > 1000 ms waking sleeper) */
 static void dummy_sleeper_fn(void) {}
 static void test_time_sync_to_hw_ms(void) {
@@ -897,6 +972,7 @@ int main(void) {
     test_transactional_abort_on_error();
     test_power_cut_and_mkfs();
     test_corruption_bad_blocks_and_readonly();
+    test_lost_commit_sectors_stay_unreadable();
     test_time_sync_to_hw_ms();
     OS_Init();
     init_mock_tcbs();

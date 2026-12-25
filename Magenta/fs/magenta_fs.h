@@ -65,7 +65,8 @@ typedef struct __attribute__((packed)) {
     uint32_t     format_epoch;
     uint8_t      next_block[MGFS_SECTOR_COUNT];
     mgfs_inode_t inodes[MGFS_MAX_INODES];
-    uint8_t      pad[92];
+    uint8_t      lost_map[MGFS_SECTOR_COUNT / 8U]; /* Sectors reused by a commit that was later lost */
+    uint8_t      pad[76];
     uint32_t     crc32;                /* IEEE 802.3 CRC-32 over bytes 0..4091 */
 } mgfs_superblock_t;
 
