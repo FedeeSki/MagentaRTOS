@@ -746,7 +746,8 @@ static int32_t userapp_start(uintptr_t user_job) {
 
     uint32_t id = (g_userapp.st.run_count + 1U) & 0x7FFFFFFFU;
     memset(&g_userapp.st, 0, sizeof(g_userapp.st));
-    memcpy(g_userapp.st.path, g_fs_svc_path1, sizeof(g_userapp.st.path));
+    /* Copy only this path: the scratch buffer still holds the tail of paths used by other tasks */
+    memcpy(g_userapp.st.path, g_fs_svc_path1, strlen(g_fs_svc_path1) + 1U);
     g_userapp.st.mode      = mode;
     g_userapp.st.run_count = (id == 0U) ? 1U : id;
     g_userapp.owner        = currentTCB;

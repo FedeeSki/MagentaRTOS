@@ -14,6 +14,7 @@ static bool      g_stall_tx;
 
 /* Probe hook: replaces the UserApp body to simulate a buggy or hostile program */
 static void (*g_app_probe)(void) = NULL;
+static os_userapp_job_t g_probe_job; /* Job as delivered by the kernel to the probe */
 
 static void shell_entry(uintptr_t arg) {
     OS_Shell_RunChannelWithMem(0U, OS_CONSOLE_CH_SSH, (os_shell_mem_t *)arg);
@@ -25,6 +26,7 @@ static void app_entry(uintptr_t arg) {
         while (OS_UserAppPollJob(&job) != OS_OK) {
             OS_Delay(20U);
         }
+        g_probe_job = job;
         if (g_app_probe != NULL) {
             g_app_probe();
         }
@@ -441,6 +443,7 @@ static void probe_session_change(void) {
     g_p_write_after = OS_ConsoleWrite("LEAK", 4U, 0U);
     assert(OS_UserAppCheckStop() == 1);
 }
+static void probe_nothing(void) {}
 static void probe_fault(void) {
     assert(OS_FsOpen("/home/hello.c", OS_FS_O_RDONLY) >= 0);
     h_fault();
@@ -504,6 +507,27 @@ static void test_isolation(void) {
 }
 
 /* 8. A program printing into a stalled SSH terminal: resumes without loss, stops on Ctrl+C, or gives up */
+/* 8. The path handed to the program must not carry the tail of paths used earlier by other tasks */
+static void assert_only_path(const char *buf, size_t size, const char *want) {
+    size_t n = strlen(want);
+    assert(memcmp(buf, want, n + 1U) == 0);
+    for (size_t i = n; i < size; i++) {
+        assert(buf[i] == '\0');
+    }
+}
+
+static void test_run_path_has_no_residue(void) {
+    g_app_probe = probe_nothing;
+    setup(true);
+    put_file("/home/a.c", "int main() { return 0; }");
+    put_file("/home/very-private-diary-of-somebody.txt", "x");
+    EXPECT_EXEC("cat /home/very-private-diary-of-somebody.txt", 0);
+    memset(&g_probe_job, 0xAA, sizeof(g_probe_job));
+    EXPECT_EXEC("run /home/a.c", 0);
+    assert_only_path(g_probe_job.path, sizeof(g_probe_job.path), "/home/a.c");
+    printf("[PASS] test_run_path_has_no_residue\n");
+}
+
 static void test_run_backpressure(void) {
     setup(false);
     put_file("/home/p.c", "int main() { int i; for (i = 0; i < 300; i++) print(\"line %03d\\n\", i); return 4; }");
@@ -567,6 +591,7 @@ int main(void) {
     test_job_control();
     test_isolation();
     test_run_backpressure();
+    test_run_path_has_no_residue();
     printf("ALL test_shell_host TESTS PASSED!\n");
     return 0;
 }
