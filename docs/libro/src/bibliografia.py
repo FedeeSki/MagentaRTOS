@@ -48,5 +48,6 @@ FONTI = {
  "lamport77": ("Lamport 1977", 'L. Lamport, «Proving the Correctness of Multiprocess Programs», <i>IEEE Transactions on Software Engineering</i>, SE-3(2), 1977, pp. 125–143. <a href="https://doi.org/10.1109/TSE.1977.229904">doi:10.1109/TSE.1977.229904</a>'),
  "liedtke93": ("Liedtke 1993", 'J. Liedtke, «Improving IPC by Kernel Design», <i>14th ACM Symposium on Operating Systems Principles (SOSP)</i>, 1993. <a href="https://rcs.uwaterloo.ca/papers/l4.pdf">rcs.uwaterloo.ca</a>'),
  "linuxpipe": ("Linux pipe", 'Codice sorgente di Linux 6.12: <a href="https://github.com/torvalds/linux/blob/v6.12/fs/pipe.c">fs/pipe.c</a> e <a href="https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/limits.h">include/uapi/linux/limits.h</a> (<code>PIPE_BUF</code>).'),
+ "linuxlocktypes": ("Linux locktypes", 'Documentazione di Linux 6.12: <a href="https://github.com/torvalds/linux/blob/v6.12/Documentation/locking/locktypes.rst">Documentation/locking/locktypes.rst</a>.'),
  "buttazzo": ("Buttazzo", "G. Buttazzo, <i>Hard Real-Time Computing Systems: Predictable Scheduling Algorithms and Applications</i>, Springer."),
 }

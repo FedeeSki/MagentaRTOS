@@ -1,0 +1,265 @@
+<div class="sommario"><p>Il lock che protegge i dati crea due pericoli nuovi: un task urgente che aspetta uno per niente urgente, e un gruppo di task che si aspettano a vicenda per sempre. Come si riconoscono, come si limitano e come si escludono per costruzione.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>distinguere l'inversione di priorità inevitabile da quella senza limite;</li>
+<li>spiegare l'ereditarietà di priorità e il tetto di priorità, e calcolare il tempo di blocco;</li>
+<li>riconoscere le quattro condizioni di un deadlock e spezzarne una;</li>
+<li>usare un ordine sui lock, il grafo delle attese e l'algoritmo del banchiere;</li>
+<li>leggere come un kernel realizza l'ereditarietà lungo una catena di mutex.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:8]] e [[cap:11]].</p>
+</div>
+
+<h2 id="problema">Il problema: un computer che si riavvia su Marte</h2>
+
+<p>Nel 1997, pochi giorni dopo l'atterraggio, il computer della sonda Mars Pathfinder cominciò a riavviarsi da solo. Il responsabile del software di bordo ha raccontato la causa [@reeves97]. Un task urgente, che distribuiva i dati di un bus, doveva finire entro ogni ciclo di 125 ms. Per farlo usava un mutex interno al sistema operativo, usato anche da un task poco urgente che raccoglieva dati meteorologici.</p>
+
+<p>Se il task meteorologico veniva interrotto mentre possedeva il mutex, quello urgente si bloccava. Fin qui l'attesa sarebbe stata brevissima. Ma nel frattempo diventavano pronti task di priorità intermedia, che non avevano nulla a che fare con il mutex. Avendo priorità maggiore del task meteorologico, lo tenevano fermo, e con lui quello urgente. A fine ciclo un terzo task si accorgeva della scadenza mancata e riavviava il sistema.</p>
+
+<p>Il problema era comparso anche nelle prove a terra, ma non si era riusciti a riprodurlo. La correzione, inviata alla sonda, consistette nell'attivare un'opzione del mutex: l'ereditarietà di priorità.</p>
+
+<h2 id="inversione">Inversione di priorità</h2>
+
+<div class="def" id="def-inversione" data-titolo="Inversione di priorità">
+<p>Si ha un'<b>inversione di priorità</b> quando un task attende, direttamente o indirettamente, un task di priorità inferiore.</p>
+</div>
+
+<p>Si considerino tre task, $L$, $M$ e $H$, in ordine di priorità crescente. $L$ possiede un lock e $H$ lo richiede. Che $H$ aspetti la fine della sezione critica di $L$ è inevitabile: il lock serve proprio a questo. È un'inversione <b>limitata</b>, dalla durata di quella sezione.</p>
+
+<p>Se però si sveglia $M$, interrompe $L$ e la sezione critica non avanza. $H$ aspetta ora anche tutto il lavoro di $M$, e di ogni altro task intermedio. La durata dipende da codice che con il lock non ha alcun rapporto: l'inversione è <b>senza limite</b>.</p>
+
+<figure id="fig-inversione" data-fig="inversione">Lo stesso scenario senza protocollo e con ereditarietà di priorità.</figure>
+
+<p>La prova seguente esegue sul PC il vero kernel di MagentaRTOS con un orologio simulato. $L$ possiede la risorsa per 4 ms, $H$ la richiede dopo 1 ms, poi $M$ calcola per un tempo variabile. La risorsa è protetta prima da un semaforo binario, poi da un mutex:</p>
+
+<table id="tab-inversione">
+<caption>Attesa di H, secondo la durata del lavoro di M</caption>
+<thead><tr><th>Lavoro di M</th><th>Con un semaforo</th><th>Con un mutex di MagentaRTOS</th></tr></thead>
+<tbody>
+<tr><td>1 ms</td><td>4 ms</td><td>3 ms</td></tr>
+<tr><td>10 ms</td><td>13 ms</td><td>3 ms</td></tr>
+<tr><td>100 ms</td><td>103 ms</td><td>3 ms</td></tr>
+<tr><td>1000 ms</td><td><b>1003 ms</b></td><td><b>3 ms</b></td></tr>
+</tbody></table>
+
+<p>Con il semaforo l'attesa è la somma dei 3 ms che restano a $L$ e di tutto il lavoro di $M$. Con il mutex sono i soli 3 ms, qualunque cosa faccia $M$.</p>
+
+<p>Alzare per sempre la priorità di $L$ non sarebbe un rimedio: $L$ interromperebbe altri task anche quando non possiede nulla. Occorre alzarla solo mentre serve.</p>
+
+<h2 id="protocolli">I protocolli</h2>
+
+<h3 id="senza-prelazione">Sezioni non interrompibili</h3>
+
+<p>La soluzione più semplice vieta la prelazione finché un lock è posseduto. $M$ non può interrompere $L$. Il prezzo è che anche un task più urgente di tutti, che il lock non lo usa, deve aspettare. Va bene per sezioni di pochi microsecondi, come quelle del kernel ([[cap:10]]).</p>
+
+<h3 id="ereditarieta">Ereditarietà di priorità</h3>
+
+<div class="alg" id="alg-eredita" data-titolo="Ereditarietà di priorità">
+<pre><code>priorità effettiva di T = massimo tra la sua priorità di base e
+                          le priorità effettive di chi attende un lock posseduto da T
+
+quando un task si blocca su un lock:   il proprietario eredita la sua priorità
+quando il proprietario rilascia:       la sua priorità si ricalcola dalla definizione
+quando un'attesa scade o si annulla:   la priorità del proprietario si ricalcola</code></pre>
+</div>
+
+<p>La definizione è ricorsiva. Se il proprietario è a sua volta bloccato, la priorità si trasmette al proprietario del lock che attende, e così via: l'ereditarietà è <b>transitiva</b>.</p>
+
+<p>Con questo protocollo il tempo di blocco diventa calcolabile [@sha90].</p>
+
+<div class="teo" id="teo-eredita" data-titolo="Blocco con ereditarietà">
+<p>Si supponga un solo core, priorità di base fisse e nessun deadlock. Si supponga inoltre che il task $J$, durante un'attivazione, non si sospenda se non per attendere un lock, e che lo stesso valga per ogni task mentre possiede un lock. Allora $J$ viene bloccato al massimo per una sezione critica esterna di ciascun task meno urgente, e al massimo per una sezione relativa a ciascun lock.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Mentre $J$ è pronto o in esecuzione, un task meno urgente può avanzare solo se ha ereditato una priorità almeno pari a quella di $J$, quindi solo se possiede un lock richiesto, direttamente o indirettamente, da un task urgente. Quando $J$ attende, quel proprietario non si sospende: la CPU resta a lui o a task più urgenti. Un task $L$ che, quando $J$ si attiva, non si trova in una sezione critica non può entrarvi prima che $J$ termini. Se vi si trova, al rilascio del lock più esterno torna alla priorità di base e non avanza più: conta al massimo una sezione. Per lo stesso motivo un lock che blocca $J$ è posseduto da un task meno urgente già al momento dell'attivazione. Una volta rilasciato, nessun altro task meno urgente può acquisirlo prima che $J$ termini. ∎</p>
+
+<p>L'ipotesi sui proprietari è necessaria. Se uno di loro si addormenta con il lock in mano, altri task meno urgenti vengono eseguiti, entrano in nuove sezioni critiche e possono bloccare $J$ ancora e ancora. È un motivo concreto per non attendere altro mentre si possiede un lock.</p>
+
+<p>Con $n$ task meno urgenti e $m$ lock rilevanti il blocco comprende quindi al massimo $\min(n, m)$ sezioni. Il limite è finito, ma $J$ può subirne più di una in fila: è il <dfn>blocco a catena</dfn>. L'ereditarietà, inoltre, <b>non impedisce i deadlock</b>.</p>
+
+<h3 id="tetto">Tetto di priorità</h3>
+
+<p>Se si conoscono in anticipo i task che useranno ogni lock, si può fare meglio. Il <dfn>tetto</dfn> di un lock è la priorità massima tra i suoi utilizzatori. Nella forma detta immediata, chi acquisisce il lock sale <b>subito</b> al tetto, senza attendere che qualcuno si blocchi.</p>
+
+<div class="teo" id="teo-tetto" data-titolo="Proprietà del tetto immediato">
+<p>Su un solo core, se chi possiede un lock non si sospende e a parità di priorità non avviene prelazione, un task che ha iniziato l'esecuzione trova liberi tutti i lock che userà.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Si supponga che $J$ abbia iniziato mentre un lock $R$, che userà, è posseduto da $L$. La priorità effettiva di $L$ è almeno il tetto di $R$, che è almeno la priorità di $J$. Per ottenere la CPU $J$ avrebbe dovuto essere strettamente più urgente di $L$: contraddizione. Dopo l'inizio, i task più urgenti che interrompono $J$ rilasciano i propri lock prima di restituirgli la CPU. ∎</p>
+
+<p>Ne seguono due conseguenze. Nessun task attende mai un lock a metà esecuzione, quindi <b>non possono verificarsi deadlock</b>. Se inoltre $J$ non si sospende durante l'attivazione, il blocco avviene al più una volta, prima di iniziare: se due task meno urgenti possedessero entrambi lock con tetto alto, uno avrebbe dovuto interrompere l'altro, cosa che il tetto impedisce. Nel calcolo dei tempi di risposta ([[cap:8]]) il termine $B_i$ è la durata della <b>sola</b> sezione critica più lunga, tra quelle dei task meno urgenti su lock con tetto almeno pari alla priorità di $i$. Un task che si sospende a metà può invece subire un nuovo blocco a ogni ripresa.</p>
+
+<table id="tab-protocolli">
+<caption>Protocolli a confronto</caption>
+<thead><tr><th></th><th>Non interrompibile</th><th>Ereditarietà</th><th>Tetto immediato</th></tr></thead>
+<tbody>
+<tr><td>Serve conoscere gli utilizzatori</td><td>no</td><td>no</td><td>sì</td></tr>
+<tr><td>Chi viene ritardato</td><td>tutti i task</td><td>solo se c'è contesa</td><td>i task sotto il tetto</td></tr>
+<tr><td>Blocco di un task urgente</td><td>una sezione, anche estranea</td><td>fino a $\min(n, m)$ sezioni</td><td>una sezione</td></tr>
+<tr><td>Deadlock</td><td>esclusi</td><td>possibili</td><td>esclusi</td></tr>
+<tr><td>In POSIX</td><td>nessuna opzione</td><td><code>PTHREAD_PRIO_INHERIT</code></td><td><code>PTHREAD_PRIO_PROTECT</code></td></tr>
+</tbody></table>
+
+<figure id="sim-protocolli" data-sim="sim12">Tre situazioni e tre protocolli. Confrontare quando termina il task H.</figure>
+
+<h2 id="magenta">L'ereditarietà in MagentaRTOS</h2>
+
+<p>MagentaRTOS realizza l'ereditarietà transitiva sui mutex. Ogni TCB conserva la priorità di base, quella attuale, la lista dei mutex posseduti e il mutex su cui è bloccato. Quando un task si blocca, la priorità risale la catena dei proprietari:</p>
+
+{{codice file="Magenta/rtos/src/os_sync.c" da="^static void mutex_propagate_pi_locked" a="^}" titolo="Propagazione lungo la catena"}}
+
+<p>Il ciclo si ferma al primo proprietario già abbastanza urgente. Il contatore <code>steps</code> è una difesa contro un ciclo, e non tronca catene legittime: ogni passo attraversa un mutex diverso, quindi i passi non superano il numero dei mutex.</p>
+
+<p>Al rilascio non basta tornare alla priorità di base: il task può possedere altri mutex con altri task in attesa. La priorità si ricalcola dalla definizione dell'[[alg-eredita]]:</p>
+
+{{codice file="Magenta/rtos/src/os_sync.c" da="^static void mutex_recalculate_chain_locked" a="^}" titolo="Ricalcolo della priorità effettiva"}}
+
+<p>Lo stesso ricalcolo avviene quando un'attesa scade: chi se ne va non deve lasciare al proprietario una priorità ormai ingiustificata. L'aggiornamento di un task pronto ne richiede lo spostamento in un'altra coda, in tempo costante ([[cap:7]]).</p>
+
+<p>Restano fuori dall'ereditarietà i <b>semafori</b>, le <b>code</b> e i <b>gruppi di eventi</b>. Non hanno un proprietario: il kernel non può sapere chi dovrà segnalare. Lo stesso limite vale per i semafori di Linux [@linuxlocktypes]. MagentaRTOS non offre il tetto di priorità.</p>
+
+<p>L'ereditarietà non accorcia le sezioni critiche e non compare da sola in un'analisi: il progettista deve comunque conoscerne la durata massima.</p>
+
+<h2 id="deadlock">Deadlock</h2>
+
+<div class="def" id="def-deadlock" data-titolo="Deadlock">
+<p>Un insieme di task è in <b>deadlock</b> quando ciascuno attende un evento che solo un task dell'insieme può provocare.</p>
+</div>
+
+<p>L'esempio minimo usa due lock presi in ordine opposto. $T_1$ prende $A$ e chiede $B$; $T_2$ possiede $B$ e chiede $A$. Nessuno dei due rilascerà mai. Con un solo lock non ricorsivo basta un task che lo richieda due volte.</p>
+
+<p>La situazione si descrive con il <dfn>grafo delle attese</dfn>: un arco va da un task a quello che possiede ciò che il primo attende.</p>
+
+<figure id="fig-attese" data-fig="attese">Tre task in un ciclo di attese, e un quarto che resta bloccato senza farne parte.</figure>
+
+<h3 id="condizioni">Le quattro condizioni</h3>
+
+<p>Perché un deadlock sia possibile devono valere insieme quattro condizioni [@coffman71]:</p>
+
+<ol>
+<li><b>mutua esclusione</b>: la risorsa è usata da un task alla volta;</li>
+<li><b>possesso e attesa</b>: chi possiede una risorsa può chiederne un'altra e aspettare;</li>
+<li><b>assenza di prelazione</b>: una risorsa non può essere tolta a chi la possiede;</li>
+<li><b>attesa circolare</b>: esiste un ciclo di task in cui ciascuno attende il successivo.</li>
+</ol>
+
+<p>Sono necessarie: basta negarne una per escludere il deadlock. Le prime tre descrivono le regole del sistema, la quarta ciò che può accadere sotto quelle regole. Quando ogni risorsa esiste in un solo esemplare, un ciclo nel grafo equivale a un deadlock.</p>
+
+<h3 id="prevenzione">Prevenzione</h3>
+
+<table id="tab-prevenzione">
+<caption>Spezzare una condizione</caption>
+<thead><tr><th>Condizione negata</th><th>Come</th><th>Prezzo</th></tr></thead>
+<tbody>
+<tr><td>Mutua esclusione</td><td>dati non condivisi, o immutabili; algoritmi senza lock</td><td>non sempre possibile</td></tr>
+<tr><td>Possesso e attesa</td><td>acquisire tutto in una volta</td><td>risorse bloccate a lungo; serve conoscerle prima</td></tr>
+<tr><td>Assenza di prelazione</td><td>se la seconda richiesta fallisce, rilasciare tutto e ritentare</td><td>lavoro ripetuto, rischio di livelock</td></tr>
+<tr><td>Attesa circolare</td><td>un ordine totale sui lock</td><td>disciplina in tutto il codice</td></tr>
+</tbody></table>
+
+<div class="teo" id="teo-ordine" data-titolo="Ordine sui lock">
+<p>Si assegni a ogni lock un numero distinto. Se ogni task acquisisce solo lock con numero maggiore di tutti quelli che già possiede, non si formano cicli di attesa tra lock.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Per assurdo, esista un ciclo $T_1 \to T_2 \to \ldots \to T_k \to T_1$, e sia $r_i$ il lock atteso da $T_i$, posseduto da $T_{i+1}$. Il task $T_{i+1}$ possiede $r_i$ e chiede $r_{i+1}$, quindi il numero di $r_{i+1}$ è maggiore di quello di $r_i$. Percorrendo il ciclo i numeri crescono sempre, fino a ottenere che $r_1$ ha numero maggiore di se stesso. ∎</p>
+
+<p>È la tecnica più usata nei kernel. Il difficile non è la regola ma rispettarla: l'ordine va scritto, e una funzione di libreria che acquisisce un lock al suo interno lo estende senza che chi la chiama lo veda. A volte conviene non avere due lock. In MagentaRTOS il driver del Wi-Fi e la pila di rete condividono <b>un solo</b> mutex: tra i due non esiste alcun ordine da rispettare.</p>
+
+<h3 id="evitare">Evitare: l'algoritmo del banchiere</h3>
+
+<p>Se ogni task dichiara in anticipo il massimo che chiederà, il sistema può concedere una richiesta solo quando resta un modo di soddisfare tutti. Uno stato è <dfn>sicuro</dfn> se esiste un ordine in cui ogni task può ottenere il suo massimo, terminare e restituire. L'idea è di Dijkstra [@dijkstra68].</p>
+
+<div class="alg" id="alg-banchiere" data-titolo="Verifica di uno stato sicuro">
+<pre><code>SICURO(libere, assegnate, massimo):
+  1  finché esiste un task T non ancora concluso con massimo[T] − assegnate[T] ≤ libere:
+  2      libere ← libere + assegnate[T]      // T può terminare e restituisce tutto
+  3      segna T come concluso
+  4  restituisci: tutti i task sono conclusi</code></pre>
+</div>
+
+<p>Si concede una richiesta solo se lo stato risultante è sicuro. Con $n$ task e $m$ tipi di risorsa la verifica costa $O(n^2 m)$.</p>
+
+<div class="ese" id="ese-banchiere" data-titolo="Dodici unità, tre task">
+<p>I massimi sono 10, 4 e 9; le assegnazioni 5, 2 e 2; restano libere 3 unità. $P_2$ ne richiede al più altre 2: può concludere, e le libere diventano 5. Ora conclude $P_1$, che ne richiede 5, e le libere sono 10; infine $P_3$. Lo stato è sicuro.</p>
+<p>Se $P_3$ ottenesse un'unità in più, ne resterebbero 2. $P_2$ concluderebbe portandole a 4, ma $P_1$ ne richiede 5 e $P_3$ 6. Lo stato non è sicuro e la richiesta va rimandata, anche se l'unità è disponibile.</p>
+</div>
+
+<p>Uno stato non sicuro non è un deadlock: i task potrebbero restituire prima di chiedere il massimo. Il banchiere rifiuta per prudenza. Nei sistemi generali si usa poco, perché i massimi non sono noti e il numero dei task cambia.</p>
+
+<h3 id="rilevare">Rilevare e recuperare</h3>
+
+<p>Si può anche lasciare che accada e accorgersene. Con i mutex ogni task attende al più un lock e ogni lock ha un proprietario: dal richiedente esce una sola catena, che si percorre in tempo proporzionale alla sua lunghezza. MagentaRTOS lo fa <b>prima</b> di bloccare:</p>
+
+{{codice file="Magenta/rtos/src/os_sync.c" da="^static bool mutex_would_deadlock_locked" a="^}" titolo="La richiesta chiuderebbe un ciclo?"}}
+
+<p>Se la catena torna al richiedente, la chiamata restituisce <code>OS_ERR_DEADLOCK</code> senza sospenderlo. Il kernel non risolve il problema: avvisa il task che ha chiuso il ciclo, che deve rilasciare ciò che possiede e riprovare. Un programma che ignora il valore restituito prosegue senza il lock.</p>
+
+<p>Il controllo vede solo i mutex. Un ciclo che passa per un semaforo, una coda o una periferica resta invisibile. Un caso dal progetto: un modulo di una libreria crittografica terrebbe occupato l'acceleratore SHA-256 per tutta la vita di un suo oggetto, e la successiva richiesta dello stesso lock hardware attenderebbe per sempre. Per questo MagentaRTOS non usa quel modulo.</p>
+
+<p>Un altro rimedio generico è il tempo massimo: chi non ottiene il lock in tempo rilascia e riprova. Non distingue un deadlock da un sistema carico.</p>
+
+<h3 id="recupero">Quando il proprietario muore</h3>
+
+<p>Un lock posseduto da un task terminato non verrebbe mai rilasciato. MagentaRTOS rilascia i mutex di un task che esce. Se la causa è un guasto, il successivo proprietario riceve <code>OS_ERR_OWNER_DEAD</code>: possiede il lock, ma i dati potrebbero essere a metà di una modifica e deve controllarli. POSIX offre lo stesso con i mutex <i>robusti</i> e <code>EOWNERDEAD</code>.</p>
+
+<h3 id="affini">Livelock e starvation</h3>
+
+<p>In un <dfn>livelock</dfn> i task non sono bloccati ma non avanzano: due che rilasciano e riprovano nello stesso istante si ostacolano all'infinito. Un'attesa casuale prima di riprovare rompe la simmetria. Nella <dfn>starvation</dfn> il sistema avanza, ma un particolare task viene sempre scavalcato.</p>
+
+<h2 id="linux">Linux</h2>
+
+<p>Il kernel Linux non rileva i deadlock dei propri lock in produzione: li previene con regole di ordine. Per verificarle offre <dfn>lockdep</dfn> [@linuxlockdep]. Non aspetta che il deadlock accada: registra in quale ordine le <b>classi</b> di lock vengono acquisite e segnala un'inversione anche se i due percorsi si sono verificati in momenti diversi. Basta che ciascuno sia stato eseguito una volta.</p>
+
+<p>Per i thread utente, l'ereditarietà passa da una variante dei futex ([[cap:11]]). Quando c'è contesa il kernel usa un <i>rt-mutex</i>, che conosce il proprietario, percorre la catena e può restituire <code>EDEADLK</code> [@linuxrtmutex]. Con <code>PREEMPT_RT</code> anche gran parte degli spinlock del kernel diventa rt-mutex, con ereditarietà [@linuxlocktypes].</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti con più lock e più priorità</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Proteggere dati con un semaforo tra priorità diverse</td><td>inversione senza limite</td><td>mutex con ereditarietà o tetto</td></tr>
+<tr><td>Acquisire due lock in ordine diverso in due funzioni</td><td>deadlock raro</td><td>un ordine scritto e unico</td></tr>
+<tr><td>Chiamare codice sconosciuto con un lock posseduto</td><td>ordine violato senza saperlo</td><td>rilasciare prima, o documentare i lock usati</td></tr>
+<tr><td>Ignorare <code>OS_ERR_DEADLOCK</code></td><td>accesso senza protezione</td><td>controllare sempre il valore restituito</td></tr>
+<tr><td>Attendere una risposta di un task meno urgente con un lock in mano</td><td>inversione che il kernel non vede</td><td>non possedere lock durante l'attesa</td></tr>
+<tr><td>Credere che l'ereditarietà impedisca i deadlock</td><td>blocco sul campo</td><td>ordine o tetto</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>L'inversione limitata è il costo di un lock; quella senza limite nasce da task intermedi che fermano il proprietario.</li>
+<li>L'ereditarietà la limita senza informazioni preventive. Il tetto richiede di conoscere gli utilizzatori, in cambio dà un solo blocco e nessun deadlock.</li>
+<li>Un deadlock richiede quattro condizioni insieme. L'ordine sui lock nega l'attesa circolare.</li>
+<li>Il rilevamento costa poco per i mutex, ma non vede cicli che passano per oggetti senza proprietario.</li>
+<li>MagentaRTOS offre ereditarietà transitiva e rilevamento sui mutex, non il tetto.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>$L$ possiede un mutex e gli restano 2 ms di sezione critica quando $H$ lo chiede. Subito dopo si sveglia $M$, con 30 ms di lavoro. Quanto attende $H$ con e senza ereditarietà?</li>
+<li>Quale condizione negano: (a) prendere tutti i lock insieme; (b) numerarli; (c) rilasciare il primo se il secondo non arriva entro un tempo; (d) usare dati di sola lettura?</li>
+<li>Scrivere il codice di due task e due mutex di MagentaRTOS che rischiano il deadlock. Quale dei due riceve l'errore, e che cosa deve fare?</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>$L$ (priorità 5) possiede $M_1$. $X$ (12) prende $M_2$ e chiede $M_1$ con un tempo massimo. $H$ (25) chiede $M_2$. Indicare le priorità effettive dopo ogni passo, e dopo la scadenza dell'attesa di $X$.</li>
+<li>Nel simulatore, situazione «catena», spiegare perché con l'ereditarietà $H$ si blocca due volte e con il tetto una. Quali sono i tetti di $A$ e $B$?</li>
+<li>Con 10 unità, tre task hanno massimi 8, 4 e 7 e assegnazioni 3, 2 e 2. Lo stato è sicuro? Si possono concedere a $P_3$ altre 2 unità? E una sola?</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>Mostrare che se i task di pari priorità si alternano a turni, il tetto immediato non garantisce più l'assenza di deadlock. Proporre due correzioni.</li>
+<li>$H$ invia una richiesta a un task servitore di priorità bassa e attende la risposta su una coda. Perché nessun meccanismo di questo capitolo interviene? Proporre tre soluzioni.</li>
+<li><i>Laboratorio.</i> Modificare <code>docs/libro/src/misure/cap12_inversione.c</code> in modo che $H$ chieda il mutex con un tempo massimo di 2 ms. Prevedere e verificare l'esito, e la priorità di $L$ dopo la scadenza.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>Il racconto di Reeves: un guasto reale, come fu trovato e perché sfuggì alle prove [@reeves97].</li>
+<li>L'articolo di Sha, Rajkumar e Lehoczky, con i protocolli e le loro dimostrazioni [@sha90].</li>
+<li>La documentazione di lockdep, un esempio di verifica automatica di una regola di progetto [@linuxlockdep].</li>
+</ul>

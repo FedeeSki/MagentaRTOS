@@ -63,7 +63,7 @@ str   r3, [r2]      ; 3. scrittura</code></pre>
 
 <h3 id="dati">Corse sui dati e altre corse</h3>
 
-<p>Lo standard C chiama <dfn>corsa sui dati</dfn> (<i>data race</i>) l'accesso contemporaneo di due thread alla stessa locazione, almeno uno in scrittura, senza operazioni atomiche né sincronizzazione. In quel caso il comportamento è <b>indefinito</b>: il compilatore può presumere che non accada e trasformare il codice di conseguenza.</p>
+<p>Lo standard C chiama <dfn>corsa sui dati</dfn> (<i>data race</i>) l'accesso contemporaneo di due thread alla stessa locazione, almeno uno in scrittura, quando almeno uno dei due accessi non è atomico e nessuna sincronizzazione li ordina. In quel caso il comportamento è <b>indefinito</b>: il compilatore può presumere che non accada e trasformare il codice di conseguenza.</p>
 
 <p>Eliminare le corse sui dati non elimina quelle critiche. In questo esempio ogni accesso è atomico, ma due task possono superare insieme il controllo e prelevare entrambi l'ultima unità:</p>
 
@@ -104,9 +104,9 @@ ESCI(i):
 <p>Se le operazioni sulla memoria appaiono a tutti nell'ordine del programma, l'algoritmo garantisce la mutua esclusione, e un flusso in attesa viene preceduto al massimo una volta.</p>
 </div>
 
-<p><i>Dimostrazione.</i> Si supponga che entrambi siano nella sezione critica, e sia $i$ l'ultimo ad aver eseguito il passo 2. Da allora <code>precedenza</code> vale $j$. L'altro aveva già eseguito il passo 1, quindi <code>interessato[j]</code> è vero. Al passo 3 il flusso $i$ trova vere entrambe le condizioni e attende: contraddizione. Per il secondo punto, se $j$ esce e tenta di rientrare, al passo 2 assegna la precedenza a $i$, che può così procedere. ∎</p>
+<p><i>Dimostrazione.</i> Si supponga che entrambi siano nella sezione critica, e sia $i$ l'ultimo ad aver eseguito il passo 2. Da allora <code>precedenza</code> vale $j$. L'altro aveva già eseguito il passo 1, quindi <code>interessato[j]</code> è vero. Al passo 3 il flusso $i$ trova vere entrambe le condizioni e attende: contraddizione. Il progresso segue dal fatto che <code>precedenza</code> ha un solo valore: se entrambi attendono, per uno dei due la condizione del passo 3 è falsa. Infine, se $j$ esce e tenta di rientrare, al passo 2 assegna la precedenza a $i$, che può così procedere. ∎</p>
 
-<p>L'ipotesi iniziale è essenziale e quasi nessun processore moderno la rispetta. Una scrittura può restare in un buffer mentre le letture successive proseguono ([[cap:2]]). Entrambi i flussi possono allora leggere <code>interessato[j] = falso</code> ed entrare. Per usare l'algoritmo occorre una barriera completa tra i passi 2 e 3.</p>
+<p>L'ipotesi iniziale è essenziale e quasi nessun processore moderno la rispetta. Una scrittura può restare in un buffer mentre le letture successive proseguono ([[cap:2]]). Entrambi i flussi possono allora leggere <code>interessato[j] = falso</code> ed entrare. Per usare l'algoritmo occorrono una barriera completa tra i passi 2 e 3 e, sui processori con ordinamento debole come Arm, le garanzie <i>acquire</i> in ingresso e <i>release</i> in uscita descritte più avanti. In C le variabili condivise devono essere atomiche.</p>
 
 <p>Oggi Peterson ha soprattutto valore di studio. Mostra due fatti generali: ragionare sugli intrecci richiede una dimostrazione, non qualche prova; e una dimostrazione vale solo se il modello della memoria è quello giusto.</p>
 
@@ -116,7 +116,7 @@ ESCI(i):
 
 <h3 id="cas">Confronto e scambio</h3>
 
-<p>L'istruzione <i>compare-and-swap</i>, su x86 <code>CMPXCHG</code>, scrive un nuovo valore solo se la memoria contiene ancora quello atteso. Con essa si costruisce qualsiasi modifica di una parola:</p>
+<p>L'istruzione <i>compare-and-swap</i>, su x86 <code>LOCK CMPXCHG</code>, scrive un nuovo valore solo se la memoria contiene ancora quello atteso. Con essa si costruisce qualsiasi modifica di una parola:</p>
 
 <div class="alg" id="alg-cas" data-titolo="Modifica atomica con confronto e scambio">
 <pre><code>MODIFICA(p, f):
@@ -140,7 +140,7 @@ ESCI(i):
    cmp    r2, #0
    bne    1b             ; qualcuno è intervenuto: riprova</code></pre>
 
-<p>Sui Cortex-M l'ingresso e l'uscita da un'eccezione invalidano il monitor. Una prelazione tra le due istruzioni fa quindi fallire la scrittura e il ciclo riparte con il valore corretto. Il problema ABA non si presenta, perché si controlla che nessuno abbia interferito, non che il valore sia uguale.</p>
+<p>Sui Cortex-M l'ingresso e l'uscita da un'eccezione invalidano il monitor. Una prelazione tra le due istruzioni fa quindi fallire la scrittura e il ciclo riparte con il valore corretto. Se tutta la modifica sta tra le due istruzioni, il problema ABA non si presenta, perché si controlla che nessuno abbia interferito, non che il valore sia uguale. Una CAS realizzata con la stessa coppia confronta invece il valore, e il problema rimane.</p>
 
 <h3 id="ordine">L'ordine degli altri dati</h3>
 
@@ -171,7 +171,7 @@ SBLOCCA(l):
 
 <p>I biglietti garantiscono l'ordine di arrivo e quindi l'attesa limitata. Uno spinlock elementare, che tenta di portare un bit da 0 a 1, garantisce solo i primi due requisiti: un core sfortunato può restare escluso a lungo. Linux usa una variante più elaborata, in cui ogni core attende su una propria locazione per ridurre il traffico tra le cache [@linuxqspin].</p>
 
-<p>L'attesa attiva spreca CPU, ma conviene se è più breve di due cambi di contesto. Richiede però che chi possiede il lock <b>stia avanzando</b>. Con un solo core ciò è impossibile: se un task attende girando a vuoto, il possessore non è in esecuzione. Peggio, se chi attende ha priorità maggiore, il possessore non lo sarà mai e il sistema si ferma. Per questo nel kernel Linux acquisire uno spinlock disabilita la prelazione su quel core.</p>
+<p>L'attesa attiva spreca CPU, ma conviene se è più breve di due cambi di contesto. Richiede però che chi possiede il lock <b>stia avanzando</b>. Con un solo core ciò è impossibile: se un task attende girando a vuoto, il possessore non è in esecuzione. Peggio, se chi attende ha priorità maggiore, il possessore non lo sarà mai e il sistema si ferma. Per questo nel kernel Linux, nella configurazione non real-time, acquisire uno spinlock disabilita la prelazione su quel core.</p>
 
 <h2 id="interruzioni">Mascherare le interruzioni</h2>
 
@@ -187,7 +187,7 @@ SBLOCCA(l):
 
 <p><b>Non abbassa mai la protezione.</b> La scrittura su <code>BASEPRI_MAX</code> ha effetto solo se rende la maschera più restrittiva. Entrare in una sezione critica non può indebolire quella in corso.</p>
 
-<p><b>Non blocca tutto.</b> La maschera <code>0xA0</code> ferma le interruzioni di priorità pari o inferiore, cioè system call, driver del Wi-Fi, tick e cambio di contesto. L'interruzione USB, a <code>0x80</code>, continua a essere servita.</p>
+<p><b>Non blocca tutto.</b> La maschera <code>0xA0</code> ferma le interruzioni di priorità pari o inferiore, cioè driver del Wi-Fi, tick e cambio di contesto. L'interruzione USB, a <code>0x80</code>, continua a essere servita. Riguarda anche le system call, ma in modo diverso: un'istruzione <code>SVC</code> eseguita mentre la sua eccezione è mascherata non può attendere e provoca un guasto ([[cap:5]]). Dentro una sezione critica non si invocano system call.</p>
 
 <figure id="fig-maschera" data-fig="maschera">Durante la sezione critica il tick attende, l'interruzione USB no.</figure>
 
@@ -262,7 +262,7 @@ SBLOCCA(l):
 <ol class="esercizi">
 <li>Una variabile vale 5. Un flusso esegue <code>x = x + 3</code>, un altro <code>x = x * 2</code>. Elencare tutti i valori finali possibili e un intreccio per ciascuno.</li>
 <li>Due flussi si alternano rigidamente: 0 entra se <code>turno = 0</code> e uscendo pone <code>turno = 1</code>, e viceversa. Quale dei tre requisiti è violato?</li>
-<li>Una funzione usa <code>CPSID i</code> all'ingresso e <code>CPSIE i</code> all'uscita. Mostrare con un esempio perché non può essere chiamata da un'altra sezione critica.</li>
+<li>Una funzione usa <code>CPSID i</code> all'ingresso e <code>CPSIE i</code> all'uscita. Mostrare con un esempio perché non può essere chiamata da un'altra sezione critica realizzata allo stesso modo.</li>
 </ol>
 <h3 id="es-medio">Livello intermedio</h3>
 <ol class="esercizi" start="4">
@@ -274,7 +274,7 @@ SBLOCCA(l):
 <ol class="esercizi" start="7">
 <li>Una pila concatenata realizza l'estrazione con <code>CAS(&amp;testa, vecchia, vecchia-&gt;next)</code>. Costruire una sequenza in cui il problema ABA la corrompe e proporre due rimedi.</li>
 <li>Dimostrare che lo spinlock a biglietti soddisfa i tre requisiti. Quali ipotesi servono sul numero di core e sul comportamento di chi possiede il lock?</li>
-<li><i>Laboratorio.</i> Compilare <code>docs/libro/src/misure/cap10_corsa.c</code> ed eseguirlo su due core diversi, poi due volte sullo stesso core. Spiegare perché la percentuale perduta con un core è così alta e prevedere che cosa accade riducendo gli incrementi a 1000 per thread.</li>
+<li><i>Laboratorio.</i> Compilare <code>docs/libro/src/misure/cap10_corsa.c</code> ed eseguirlo su due core diversi, poi con i due thread sullo stesso core (<code>./corsa 0 0</code>). Spiegare perché la percentuale perduta con un core è così alta e prevedere che cosa accade riducendo gli incrementi a 1000 per thread.</li>
 </ol>
 
 <h2 id="letture">Letture consigliate</h2>

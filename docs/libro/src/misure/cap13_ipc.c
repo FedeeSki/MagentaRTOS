@@ -56,17 +56,24 @@ int main(int argc, char **argv) {
             fflush(stdout);
             double t0 = ora();
             if (fork() == 0) {
+                int errato = 0;
+                close(p[1]);
                 lega(core[1]);
                 for (long i = 0; i < msg; i++) {
-                    if (modo == 0) { tutto(p[0], buf, n, 0); continue; }
+                    if (modo == 0) {
+                        tutto(p[0], buf, n, 0);
+                        errato |= memcmp(buf, &i, sizeof i) != 0;
+                        continue;
+                    }
                     unsigned l = atomic_load_explicit(&q->letti, memory_order_relaxed);
                     while (atomic_load_explicit(&q->scritti, memory_order_acquire) == l) { }
                     memcpy(buf, q->dati[l % POSTI], n);
-                    if (memcmp(buf, &i, sizeof i) != 0) _exit(2);      /* ordine e integrità */
+                    errato |= memcmp(buf, &i, sizeof i) != 0;          /* ordine dei messaggi */
                     atomic_store_explicit(&q->letti, l + 1, memory_order_release);
                 }
-                _exit(0);
+                _exit(errato ? 2 : 0);   /* a errore continua a leggere, per non fermare il padre */
             }
+            close(p[0]);
             lega(core[0]);
             for (long i = 0; i < msg; i++) {
                 memcpy(buf, &i, sizeof i);
@@ -80,7 +87,6 @@ int main(int argc, char **argv) {
             double d = ora() - t0;
             printf("%5zu byte %-18s %8.0f ns per messaggio %8.0f MB/s%s\n", n, modo ? "memoria condivisa" : "pipe",
                    d / msg * 1e9, n * msg / d / 1e6, stato ? "  ERRORE" : "");
-            close(p[0]);
             close(p[1]);
         }
     }

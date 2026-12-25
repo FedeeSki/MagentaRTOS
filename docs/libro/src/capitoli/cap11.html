@@ -98,7 +98,7 @@ PRODUCI(x):                      CONSUMA():
 <tr><td>Uso naturale</td><td>segnalare</td><td>proteggere dati</td></tr>
 </tbody></table>
 
-<p>La regola pratica: se la <code>Wait</code> e la <code>Post</code> sono eseguite dallo <b>stesso</b> task, serve un mutex; se da task diversi, un semaforo.</p>
+<p>La regola pratica, quando l'unità è una sola: se la <code>Wait</code> e la <code>Post</code> sono eseguite dallo <b>stesso</b> task per proteggere dei dati, serve un mutex; se da task diversi, per segnalare, un semaforo. Per contare più risorse serve un semaforo anche se chi prende e chi restituisce coincidono.</p>
 
 <p>Un mutex <dfn>ricorsivo</dfn> può essere acquisito più volte dal proprietario e si libera dopo altrettanti rilasci. I mutex di MagentaRTOS lo sono. È comodo quando una funzione protetta ne chiama un'altra, ma nasconde un rischio: la funzione interna trova i dati nello stato lasciato a metà da quella esterna, e l'invariante potrebbe non valere.</p>
 
@@ -133,9 +133,9 @@ PRODUCI(x):                      CONSUMA():
 
 <p><i>Dimostrazione.</i> Il ciclo termina solo dopo aver verificato $C$ con il mutex posseduto. Nessun altro può modificare i dati finché il mutex non viene rilasciato. Il ragionamento non dipende dal motivo del risveglio. ∎</p>
 
-<p>POSIX, Java, C++ e Python adottano la regola di Mesa e ammettono anche <dfn>risvegli spuri</dfn>, senza alcun segnale. Il ciclo rende innocui entrambi i casi.</p>
+<p>POSIX, Java, C++ e Python adottano la regola di Mesa. I primi tre ammettono anche <dfn>risvegli spuri</dfn>, senza alcun segnale. Il ciclo rende innocui entrambi i casi.</p>
 
-<p><b>MagentaRTOS non offre variabili di condizione.</b> Le code di messaggi ([[cap:13]]) coprono il caso più frequente, quello del buffer. Per attese più complesse si combinano un mutex e un gruppo di eventi, descritto di seguito.</p>
+<p><b>MagentaRTOS non offre variabili di condizione.</b> Le code di messaggi ([[cap:13]]) coprono il caso più frequente, quello del buffer. Per attese più complesse si possono combinare un mutex e un gruppo di eventi, descritto di seguito, ma con attenzione: rilasciare il mutex e attendere sono due operazioni distinte. Uno schema sicuro usa un bit per condizione: chi attende azzera il bit a mutex posseduto, rilascia, attende <b>senza</b> chiedere l'azzeramento all'uscita, riprende il mutex e ricontrolla. Un segnale arrivato nel frattempo resta memorizzato nel bit.</p>
 
 <h2 id="eventi">Gruppi di eventi</h2>
 
@@ -181,7 +181,7 @@ PRODUCI(x):                      CONSUMA():
 
 <p>Un task può smettere di attendere per tre motivi: ha ottenuto l'oggetto, il tempo è scaduto, l'oggetto è stato distrutto. Tutti passano dalla stessa funzione:</p>
 
-{{codice file="Magenta/rtos/src/os_kernel.c" da="^void OS_Kernel_WakeTask" a="^}" titolo="Ogni risveglio rimuove il task da entrambe le liste e scrive l'esito"}}
+{{codice file="Magenta/rtos/src/os_kernel.c" da="^void OS_Kernel_WakeTask" a="^}" titolo="Il risveglio: chi chiama ha già tolto il task dalla lista dell'oggetto; qui lo si toglie da quella dei tempi e si scrive l'esito"}}
 
 <p>Un problema interessante riguarda il valore di ritorno. Il task ha chiesto il semaforo con una system call e si è sospeso; il gestore è terminato da tempo quando si conosce l'esito. Il kernel conserva allora l'indirizzo della copia di <code>R0</code> nello stack del task e vi scrive il risultato. Quando il task riprenderà, l'hardware caricherà quel valore nel registro, come se la chiamata fosse appena tornata ([[cap:6]]).</p>
 
@@ -189,7 +189,7 @@ PRODUCI(x):                      CONSUMA():
 
 <p>Con la consegna diretta il lock passa a un task che deve ancora ottenere la CPU. Finché non la ottiene, nessuno può usarlo, neppure chi lo ha appena rilasciato e potrebbe riprenderlo subito. Se molti task chiedono spesso lo stesso lock, ogni passaggio impone un cambio di contesto e si forma un <dfn>convoglio</dfn>.</p>
 
-<p>L'alternativa lascia libero il lock e risveglia un candidato, che dovrà competere con gli altri. Migliora il numero di operazioni al secondo, ma permette il sorpasso e rende l'attesa non limitata. I mutex generici di Linux scelgono la prima forma di efficienza, con una correzione: chi attende da troppo tempo ottiene la consegna diretta. Un kernel real-time preferisce la prevedibilità.</p>
+<p>L'alternativa lascia libero il lock e risveglia un candidato, che dovrà competere con gli altri. Migliora il numero di operazioni al secondo, ma permette il sorpasso e rende l'attesa non limitata. I mutex generici di Linux scelgono questa seconda forma, che privilegia la quantità di lavoro, con una correzione: se il primo in coda si risveglia e trova il lock già ripreso, chiede che al rilascio successivo gli sia consegnato. Un kernel real-time preferisce la prevedibilità.</p>
 
 <h2 id="futex">Linux: evitare il kernel</h2>
 
@@ -218,9 +218,9 @@ UNLOCK(v):
 <tr><td>Andata e ritorno tra due thread su core diversi</td><td>3,4–3,9 µs</td></tr>
 </tbody></table>
 
-<p>Attendere davvero costa quindi circa 80–230 volte più che trovare il lock libero. Con core diversi il costo cresce ancora: il core inattivo entra in risparmio energetico e va risvegliato con un'interruzione.</p>
+<p>Un'andata e ritorno comprende due attese e due risvegli. Attendere davvero costa quindi da alcune decine a oltre cento volte più che trovare il lock libero. Con core diversi il costo cresce ancora: il core inattivo entra in risparmio energetico e va risvegliato con un'interruzione.</p>
 
-<p>In MagentaRTOS ogni operazione passa dal kernel, anche a lock libero. Il costo è maggiore ma quasi uguale in ogni caso, e il kernel conosce sempre il proprietario. Con i futex questa conoscenza manca: per l'ereditarietà di priorità serve una variante in cui la parola contiene l'identificatore del proprietario.</p>
+<p>In MagentaRTOS ogni operazione passa dal kernel, anche a lock libero. Il costo è maggiore, ma il percorso attraversa sempre il kernel, che conosce sempre il proprietario. Con i futex questa conoscenza manca: per l'ereditarietà di priorità serve una variante in cui la parola contiene l'identificatore del proprietario.</p>
 
 <h2 id="lettori">Lettori e scrittori</h2>
 

@@ -1,0 +1,241 @@
+<div class="sommario"><p>L'isolamento impedisce a un processo di toccare la memoria di un altro. Eppure devono collaborare. Memoria condivisa e scambio di messaggi, quante copie servono, chi aspetta chi e quanto costa.</p></div>
+
+<div class="obiettivi">
+<p><b>Al termine del capitolo si saprà:</b></p>
+<ul>
+<li>scegliere tra memoria condivisa e messaggi in base a copie, sincronizzazione e protezione;</li>
+<li>descrivere le decisioni di progetto di una coda: capienza, attesa, ordine, destinatario;</li>
+<li>spiegare una coda circolare senza lock tra un produttore e un consumatore, e dimostrarne la correttezza;</li>
+<li>usare le pipe e riconoscerne le insidie;</li>
+<li>spiegare perché il costo della comunicazione decide la sorte di un microkernel.</li>
+</ul>
+<p><b>Prerequisiti:</b> [[cap:6]], [[cap:10]] e [[cap:11]].</p>
+</div>
+
+<h2 id="problema">Il problema: parlare attraverso un muro</h2>
+
+<p>La protezione della memoria fa sì che l'errore di un processo non corrompa gli altri. Ma un sistema utile è fatto di parti che si passano dati: il driver consegna i pacchetti alla pila di rete, la shell invia l'uscita di un programma all'ingresso del successivo, un sensore alimenta un filtro. Il kernel ha alzato un muro e deve ora aprirvi un passaggio controllato.</p>
+
+<p>Ogni passaggio risponde a tre domande. <b>Dove</b> stanno i dati mentre passano. <b>Come</b> sa il destinatario che sono arrivati. <b>Chi</b> ha il permesso di usare il passaggio.</p>
+
+<h2 id="famiglie">Due famiglie</h2>
+
+<p>Nella <dfn>memoria condivisa</dfn> il kernel rende visibile la stessa regione a due processi, poi si fa da parte: i dati si scrivono e si leggono con normali istruzioni. Nello <dfn>scambio di messaggi</dfn> ogni trasferimento è un'operazione del kernel, che copia i dati da un processo all'altro.</p>
+
+<figure id="fig-famiglie" data-fig="famiglie">Con i messaggi ogni trasferimento attraversa il kernel. Con la memoria condivisa il kernel interviene solo per preparare la regione.</figure>
+
+<table id="tab-famiglie">
+<caption>Le due famiglie a confronto</caption>
+<thead><tr><th></th><th>Memoria condivisa</th><th>Messaggi</th></tr></thead>
+<tbody>
+<tr><td>Intervento del kernel</td><td>alla creazione</td><td>a ogni messaggio</td></tr>
+<tr><td>Copie</td><td>anche nessuna</td><td>una o due</td></tr>
+<tr><td>Sincronizzazione</td><td>a carico dei processi</td><td>compresa nell'operazione</td></tr>
+<tr><td>Un errore del mittente</td><td>può corrompere i dati mentre l'altro li legge</td><td>non raggiunge ciò che è già stato copiato</td></tr>
+<tr><td>Grandi quantità di dati</td><td>adatta</td><td>costosa</td></tr>
+<tr><td>Tra computer diversi</td><td>no</td><td>sì, con lo stesso modello</td></tr>
+</tbody></table>
+
+<p>Le due si combinano spesso: i dati stanno nella memoria condivisa e un piccolo messaggio annuncia quale blocco è pronto.</p>
+
+<h2 id="progetto">Progettare una coda di messaggi</h2>
+
+<p>Una coda di messaggi è il buffer limitato del [[cap:11]] realizzato dal kernel. Dietro l'interfaccia ci sono alcune decisioni.</p>
+
+<h3 id="capienza">Capienza e attesa</h3>
+
+<p>Con una coda di capienza $N > 0$ il mittente prosegue appena il messaggio è depositato, e attende solo se la coda è piena: l'invio è <dfn>asincrono</dfn>. Con capienza zero mittente e destinatario devono incontrarsi: il primo che arriva aspetta l'altro. È il <dfn>rendezvous</dfn>, o invio sincrono. Non richiede memoria nel kernel, basta una copia, e al ritorno il mittente sa che il messaggio è stato ricevuto.</p>
+
+<p>Una capienza maggiore assorbe le raffiche, ma non cura uno squilibrio permanente. Se in media si produce più di quanto si consuma, qualunque coda si riempie: si può solo rallentare il produttore, scartare messaggi o far crescere la memoria senza fine. Far attendere il mittente, detto <dfn>contropressione</dfn>, è la scelta che non perde dati. Un gestore di interruzione però non può attendere: per lui la scelta è tra scartare e sovrascrivere, e le perdite vanno contate.</p>
+
+<h3 id="nomi">Destinatari e nomi</h3>
+
+<p>Si può indirizzare un messaggio a un processo, oppure a un oggetto intermedio, coda o porta, da cui chiunque autorizzato riceve. La seconda forma permette di sostituire il ricevente senza che il mittente lo sappia. L'oggetto va poi nominato. In MagentaRTOS una coda ha un nome facoltativo; chi la cerca ottiene un <dfn>handle</dfn> che contiene tipo, posizione e generazione. Se la coda viene distrutta la generazione cambia, e un handle vecchio non raggiunge l'oggetto che ne ha preso il posto.</p>
+
+<h3 id="messaggi-flussi">Messaggi o flusso</h3>
+
+<p>Una coda di <b>messaggi</b> conserva i confini: a ogni invio corrisponde una ricezione. Un <b>flusso di byte</b> non li conserva: due scritture da 10 byte possono essere lette come una da 20, o in quattro parti. Chi usa un flusso per inviare messaggi deve delimitarli, con una lunghezza in testa o un carattere separatore.</p>
+
+<h3 id="quanto-copiare">Copiare o passare un riferimento</h3>
+
+<p>Copiare protegge: dopo l'invio il mittente può riusare il proprio buffer. Per blocchi grandi il costo della copia domina, e si preferisce inviare un puntatore. Il puntatore però vale solo se i due condividono l'indirizzamento, e solleva la domanda su chi possieda i dati dopo l'invio. La regola più semplice è il <b>passaggio di proprietà</b>: chi invia non tocca più il blocco, chi riceve lo libera o lo restituisce.</p>
+
+<p>La pila di rete di MagentaRTOS usa le code proprio così: nei messaggi viaggiano puntatori ai pacchetti, tra i task di rete, privilegiati, che condividono la memoria.</p>
+
+<h2 id="magenta">Le code di MagentaRTOS</h2>
+
+<p>Le code hanno posti di dimensione fissa e memoria riservata alla compilazione: per impostazione predefinita 8 code da 512 byte ciascuna. Alla creazione, dimensione dell'elemento per capienza non deve superare 512. Niente allocazioni a tempo di esecuzione e niente frammentazione, in cambio di un limite rigido.</p>
+
+<p>L'invio ha tre esiti. Se la coda è vuota e qualcuno attende, il messaggio passa <b>direttamente</b> nel suo buffer, con una sola copia:</p>
+
+{{codice file="Magenta/rtos/src/os_fifo.c" da="Fast path 1: direct handoff" a="^    }" titolo="Consegna diretta a chi sta aspettando"}}
+
+<p>Altrimenti, se c'è posto, il messaggio entra nella coda circolare; se è piena, il mittente si sospende. In questo caso il suo messaggio resta nel suo buffer. A copiarlo sarà il ricevente che libera un posto:</p>
+
+{{codice file="Magenta/rtos/src/os_fifo.c" da="Atomically promote highest-priority blocked sender" a="^        }" titolo="Ricezione: il posto liberato va subito a un mittente in attesa"}}
+
+<p>L'operazione avviene nella stessa sezione critica del prelievo, quindi nessun terzo mittente può occupare il posto nel frattempo. I messaggi già in coda escono nell'ordine di inserimento. Tra i mittenti <b>in attesa</b> invece passa per primo il più urgente, non il primo arrivato.</p>
+
+<p>Si noti un fatto delicato: il kernel scrive nel buffer di un task, o ne legge, <b>dopo</b> che la system call è iniziata e mentre è in esecuzione un altro. L'indirizzo va perciò verificato al momento della chiamata, quando è certo chi l'ha fornito ([[cap:6]]).</p>
+
+<figure id="sim-coda" data-sim="sim13">Una coda di due posti con due mittenti e un ricevente. Cercare i tre casi dell'invio e la promozione di un mittente.</figure>
+
+<p>Le copie avvengono a interruzioni mascherate, un byte per volta, per evitare accessi non allineati nella memoria di un task. Il tempo cresce con la dimensione del messaggio ed entra nel blocco $B_i$ di tutti i task ([[cap:8]]): fino a 512 byte per copia, e il doppio quando la ricezione promuove un mittente, perché preleva e inserisce nella stessa sezione critica. È un motivo per tenere piccoli i messaggi.</p>
+
+<p>Le code non hanno ereditarietà di priorità ([[cap:12]]) né priorità dei messaggi. MagentaRTOS <b>non offre</b> ai task utente pipe, segnali o socket.</p>
+
+<h2 id="anello">Una coda senza lock</h2>
+
+<p>Quando il produttore è uno solo e il consumatore è uno solo, una coda circolare in memoria condivisa non richiede lock [@lamport77]. Due contatori crescono sempre: <code>scritti</code>, modificato solo dal produttore, e <code>letti</code>, solo dal consumatore. La differenza è il numero di elementi presenti.</p>
+
+<figure id="fig-anello" data-fig="anello">Coda di 8 posti con scritti = 11 e letti = 6. I cinque elementi occupati vanno dal posto 6 al posto 2.</figure>
+
+<div class="alg" id="alg-anello" data-titolo="Un produttore, un consumatore, N posti">
+<pre><code>PRODUCI(x):                                   // solo il produttore
+  1  s ← scritti
+  2  se s − LEGGI-ACQUIRE(letti) = N: restituisci pieno
+  3  posto[s mod N] ← x
+  4  SCRIVI-RELEASE(scritti, s + 1)
+CONSUMA():                                    // solo il consumatore
+  5  l ← letti
+  6  se LEGGI-ACQUIRE(scritti) = l: restituisci vuoto
+  7  x ← posto[l mod N]
+  8  SCRIVI-RELEASE(letti, l + 1); restituisci x</code></pre>
+</div>
+
+<div class="teo" id="teo-anello" data-titolo="Correttezza della coda">
+<p>Se i contatori sono illimitati, oppure hanno $w$ bit senza segno e $N$ è una potenza di due minore di $2^w$, il produttore non sovrascrive mai un elemento non ancora letto, e il consumatore legge ogni elemento, per intero, una sola volta e nell'ordine di produzione.</p>
+</div>
+
+<p><i>Dimostrazione.</i> Si ragiona sui contatori illimitati; con le ipotesi dette, differenze e posti calcolati a $w$ bit coincidono. Il produttore scrive il posto di $s$ solo se $s - l' < N$, dove $l'$ è un valore di <code>letti</code> non maggiore di quello attuale: un dato vecchio fa sembrare la coda più piena, mai più vuota. Gli elementi non letti hanno indici tra $l$ e $s - 1$, meno di $N$, quindi nessuno occupa il posto di $s$. L'<i>acquire</i> del passo 2 garantisce inoltre che la lettura precedente di quel posto sia terminata. Il consumatore legge il posto di $l$ solo se ha visto <code>scritti</code> maggiore di $l$; per la coppia <i>release</i> e <i>acquire</i> vede allora anche il contenuto scritto al passo 3 ([[cap:10]]). Poiché $l$ cresce di uno per ogni lettura, nessun elemento è saltato o ripetuto. ∎</p>
+
+<p>L'ipotesi di un solo produttore e un solo consumatore è essenziale: con due produttori, entrambi leggerebbero lo stesso $s$. La condizione su $N$ non è un dettaglio: un contatore a 32 bit riparte da zero, la differenza senza segno resta corretta ([[cap:9]]), ma l'indice $s \bmod N$ resta continuo solo se $N$ divide $2^{32}$.</p>
+
+<p>Molti anelli usano invece indici ridotti modulo $N$ e lasciano un posto vuoto per distinguere il pieno dal vuoto. La console di MagentaRTOS adotta questa forma.</p>
+
+<p>La coda dice <i>se</i> c'è un dato, non <i>aspetta</i>. Chi la usa deve scegliere tra interrogare di continuo, che ha latenza minima e occupa un core intero, e sospendersi con un semaforo o un futex quando è vuota.</p>
+
+<h2 id="unix">Unix: la pipe</h2>
+
+<p>La <dfn>pipe</dfn> è un flusso di byte in una direzione, con un buffer nel kernel. Si usa con le stesse <code>read</code> e <code>write</code> dei file [@unix74], e per questo un programma non ha bisogno di sapere che cosa c'è dall'altra parte. La shell collega due comandi così:</p>
+
+<div class="alg" id="alg-pipeline" data-titolo="La shell esegue «a | b»">
+<pre><code>(lettura, scrittura) ← pipe()
+se fork() = 0:  dup2(scrittura, 1); chiudi lettura e scrittura; exec(a)
+se fork() = 0:  dup2(lettura, 0);   chiudi lettura e scrittura; exec(b)
+chiudi lettura e scrittura            // anche la shell deve farlo
+attendi i due figli</code></pre>
+</div>
+
+<p>Il comportamento ai limiti è la parte da conoscere [@linuxpipe]:</p>
+
+<table id="tab-pipe">
+<caption>Comportamento di una pipe su Linux, in modalità bloccante</caption>
+<thead><tr><th>Situazione</th><th>Effetto</th></tr></thead>
+<tbody>
+<tr><td>Lettura da pipe vuota, con scrittori aperti</td><td>il lettore attende</td></tr>
+<tr><td>Lettura da pipe vuota, senza scrittori</td><td>restituisce 0: fine del flusso</td></tr>
+<tr><td>Scrittura su pipe piena, di norma 64 KB</td><td>lo scrittore attende</td></tr>
+<tr><td>Scrittura senza lettori</td><td>segnale <code>SIGPIPE</code>, errore <code>EPIPE</code></td></tr>
+<tr><td>Scrittura fino a <code>PIPE_BUF</code> (4096 byte)</td><td>atomica: non si mescola con quelle di altri</td></tr>
+</tbody></table>
+
+<p>La seconda riga spiega l'insidia classica: se un processo conserva aperto un estremo di scrittura che non usa, il lettore non riceve mai la fine del flusso. La quarta fa terminare il produttore di <code>yes | head</code> quando il consumatore ha letto abbastanza.</p>
+
+<h3 id="altri">Gli altri meccanismi</h3>
+
+<table id="tab-linux">
+<caption>Comunicazione tra processi in Linux</caption>
+<thead><tr><th>Meccanismo</th><th>Forma</th><th>Uso tipico</th></tr></thead>
+<tbody>
+<tr><td>Pipe e FIFO</td><td>flusso, una direzione</td><td>catene di comandi</td></tr>
+<tr><td>Socket Unix</td><td>flusso o datagrammi, due direzioni</td><td>servizi locali; può passare descrittori</td></tr>
+<tr><td>Socket TCP e UDP</td><td>flusso o datagrammi</td><td>anche tra computer ([[cap:20]])</td></tr>
+<tr><td>Code POSIX</td><td>messaggi con priorità</td><td>sistemi real-time</td></tr>
+<tr><td>Memoria condivisa (<code>mmap</code>)</td><td>regione comune</td><td>grandi volumi; con futex per attendere</td></tr>
+<tr><td>Segnali</td><td>notifica asincrona, quasi senza dati</td><td>terminazione, errori, interruzione</td></tr>
+</tbody></table>
+
+<p>I <dfn>segnali</dfn> meritano cautela. Interrompono il processo in un punto qualsiasi, quindi il gestore può chiamare solo le funzioni sicure in quel contesto. È lo stesso problema delle interruzioni del [[cap:10]], trasportato nello spazio utente.</p>
+
+<h2 id="costo">Quanto costa</h2>
+
+<table id="tab-costi">
+<caption>Trasferimento tra due processi su core diversi, Linux 7.0, otto esecuzioni in due giorni</caption>
+<thead><tr><th>Dimensione</th><th>Pipe, per messaggio</th><th>Memoria condivisa, per messaggio</th><th>Pipe, MB/s</th><th>Condivisa, MB/s</th></tr></thead>
+<tbody>
+<tr><td>16 byte</td><td>180–241 ns</td><td>32–41 ns</td><td>66–89</td><td>390–500</td></tr>
+<tr><td>1 KB</td><td>413–448 ns</td><td>54–68 ns</td><td>2290–2480</td><td>15000–19000</td></tr>
+<tr><td>64 KB</td><td>14,5–16,4 µs</td><td>8,2–8,6 µs</td><td>3990–4530</td><td>7600–7970</td></tr>
+</tbody></table>
+
+<p>Il programma usa per la memoria condivisa l'[[alg-anello]] e copia il messaggio due volte, dentro e fuori, proprio come la pipe. Con messaggi piccoli la memoria condivisa è da circa cinque a otto volte più rapida: si risparmiano le due system call e la gestione del buffer nel kernel. Con 64 KB la copia diventa la voce principale e il vantaggio scende a meno di due volte. Per guadagnare ancora si deve evitare di copiare, costruendo il dato direttamente nel posto della coda.</p>
+
+<p>La misura però nasconde un prezzo. Ciascuno dei due processi attende interrogando di continuo e occupa un intero core. Con i due processi sullo <b>stesso</b> core, in una prova ridotta a 2000 messaggi, la memoria condivisa è salita a circa 90 µs per messaggio, oltre 200 volte la pipe per i messaggi piccoli: chi aspetta consuma tutto il proprio turno girando a vuoto, mentre l'altro, l'unico che potrebbe sbloccarlo, non è in esecuzione. La pipe invece sospende chi aspetta.</p>
+
+<h2 id="microkernel">La comunicazione nei microkernel</h2>
+
+<p>In un microkernel file system e driver sono processi ([[cap:1]]). Un'operazione che in un kernel monolitico è una chiamata di funzione diventa uno scambio di messaggi: richiesta e risposta, ciascuna con un cambio di contesto. Il costo dell'IPC si paga ovunque.</p>
+
+<p>I primi microkernel erano lenti proprio per questo. Liedtke osservò che un messaggio breve richiedeva tipicamente 100 µs su un processore a 50 MHz, e mostrò che si poteva scendere a 5 µs [@liedtke93], con scelte che valgono ancora:</p>
+
+<ul>
+<li>invio <b>sincrono</b>, senza buffer nel kernel;</li>
+<li>messaggi brevi trasportati nei <b>registri</b>, senza passare dalla memoria;</li>
+<li><b>passaggio diretto</b> al destinatario, senza interpellare lo scheduler;</li>
+<li>una struttura del kernel disegnata intorno a questo percorso.</li>
+</ul>
+
+<p>In uno scambio sincrono il kernel sa anche chi aspetta chi. Può quindi far ereditare al servitore la priorità di chi attende la risposta ([[cap:12]]), cosa che una coda con memoria non permette da sola.</p>
+
+<p>I discendenti di quel lavoro, tra cui seL4, mantengono l'invio sincrono tramite punti di incontro [@sel4]. MagentaRTOS sceglie diversamente: code con memoria e servizi nel kernel. Semplifica la programmazione, e rinuncia in parte all'ideale del microkernel: i suoi driver e file system non sono processi separati.</p>
+
+<h2 id="errori">Errori tipici</h2>
+
+<table id="tab-errori">
+<caption>Errori frequenti nella comunicazione</caption>
+<thead><tr><th>Errore</th><th>Effetto</th><th>Rimedio</th></tr></thead>
+<tbody>
+<tr><td>Trattare un flusso come una sequenza di messaggi</td><td>messaggi spezzati o fusi</td><td>delimitare e leggere in ciclo</td></tr>
+<tr><td>Ignorare una lettura o scrittura parziale</td><td>dati troncati</td><td>ripetere fino alla quantità richiesta</td></tr>
+<tr><td>Non chiudere gli estremi inutilizzati di una pipe</td><td>il lettore non termina</td><td>chiuderli dopo <code>fork</code></td></tr>
+<tr><td>Inviare l'indirizzo di una variabile locale</td><td>il destinatario legge memoria riusata</td><td>copiare, o passare la proprietà di un blocco duraturo</td></tr>
+<tr><td>Modificare un blocco dopo averlo inviato</td><td>dati incoerenti</td><td>rispettare il passaggio di proprietà</td></tr>
+<tr><td>Due processi che scrivono molto l'uno all'altro senza leggere</td><td>deadlock a buffer pieni</td><td>leggere e scrivere in modo indipendente</td></tr>
+</tbody></table>
+
+<h2 id="riepilogo">Riepilogo</h2>
+<ul>
+<li>La memoria condivisa è rapida e lascia la sincronizzazione ai processi; i messaggi costano di più e isolano meglio.</li>
+<li>Una coda assorbe le raffiche, non uno squilibrio permanente: a coda piena occorre decidere chi paga.</li>
+<li>Con un solo produttore e un solo consumatore bastano due contatori e la coppia <i>release</i>–<i>acquire</i>.</li>
+<li>Una pipe è un flusso senza confini tra messaggi; la fine arriva solo quando tutti gli scrittori hanno chiuso.</li>
+<li>L'attesa attiva vince solo se i due lati hanno ciascuno un core.</li>
+</ul>
+
+<h2 id="esercizi">Esercizi</h2>
+<h3 id="es-base">Livello base</h3>
+<ol class="esercizi">
+<li>Quante volte viene copiato un messaggio in MagentaRTOS se: (a) il ricevente sta già aspettando; (b) la coda ha posto e nessuno aspetta; (c) la coda è piena?</li>
+<li>Con elementi di 24 byte, quale capienza massima può avere una coda di MagentaRTOS? E con elementi di 512 byte?</li>
+<li>Un produttore invia ogni 100 ms una raffica di 20 messaggi senza interruzioni. Il consumatore, meno urgente, già in attesa, impiega 2 ms per messaggio. Quale capienza evita al produttore di bloccarsi?</li>
+</ol>
+<h3 id="es-medio">Livello intermedio</h3>
+<ol class="esercizi" start="4">
+<li>Nell'[[alg-anello]] con contatori a 32 bit si scelga $N = 3$. Mostrare che cosa accade quando <code>scritti</code> riparte da zero.</li>
+<li>In «<code>a | b</code>» la shell dimentica di chiudere l'estremo di scrittura. Che cosa osserva l'utente, e perché?</li>
+<li>Un padre scrive 1 MB a un figlio con una pipe e solo dopo legge la risposta da una seconda pipe. Il figlio restituisce i dati man mano che li legge. Spiegare perché si bloccano e correggere.</li>
+</ol>
+<h3 id="es-alto">Livello avanzato</h3>
+<ol class="esercizi" start="7">
+<li>In MagentaRTOS, costruire una sequenza in cui due messaggi di mittenti diversi arrivano in ordine opposto a quello delle chiamate di invio.</li>
+<li>Progettare il trasferimento senza copie di blocchi da 4 KB tra due task isolati dalla MPU. Indicare dove stanno i blocchi, che cosa viaggia nella coda e che cosa impedisce al mittente di modificare un blocco ceduto.</li>
+<li><i>Laboratorio.</i> Compilare <code>docs/libro/src/misure/cap13_ipc.c</code> ed eseguirlo su core diversi. Prima di provare <code>./ipc 2 2</code> ridurre il numero di messaggi, prevedere il risultato e spiegarlo. Poi far sospendere chi attende con un semaforo condiviso e confrontare.</li>
+</ol>
+
+<h2 id="letture">Letture consigliate</h2>
+<ul>
+<li>L'articolo di Liedtke: come si ottiene un fattore venti progettando tutto intorno a un percorso [@liedtke93].</li>
+<li>L'articolo originale su Unix, dove la pipe compare come un file qualsiasi [@unix74].</li>
+<li>Il lavoro di Lamport sulla correttezza dei programmi concorrenti, con la coda tra produttore e consumatore [@lamport77].</li>
+</ul>

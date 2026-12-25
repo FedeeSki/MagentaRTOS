@@ -1,0 +1,17 @@
+<p><b>1.</b> Senza ereditarietà 32 ms: i 30 di $M$ più i 2 di $L$. Con ereditarietà 2 ms.</p>
+
+<p><b>2.</b> (a) Possesso e attesa. (b) Attesa circolare. (c) Assenza di prelazione: il task si toglie da sé ciò che possiede. (d) Mutua esclusione, perché non serve più.</p>
+
+<p><b>3.</b> $T_1$ esegue <code>OS_MutexLock(a, OS_WAIT_FOREVER)</code> e poi <code>OS_MutexLock(b, OS_WAIT_FOREVER)</code>; $T_2$ l'opposto, con un ritardo o una prelazione tra le due acquisizioni. Riceve <code>OS_ERR_DEADLOCK</code> chi fa la richiesta che chiuderebbe il ciclo, cioè il secondo a bloccarsi. Deve rilasciare il mutex che possiede, così l'altro può proseguire, e riprovare più tardi, preferibilmente rispettando un ordine comune.</p>
+
+<p><b>4.</b> Dopo la richiesta di $X$: $L$ vale 12. Dopo quella di $H$: $X$ sale a 25 e, essendo bloccato su $M_1$, trasmette 25 a $L$. Alla scadenza dell'attesa di $X$, il kernel lo toglie dalla lista di $M_1$ e ricalcola $L$, che torna a 5. $X$ riceve <code>OS_ERR_TIMEOUT</code> e resta a 25, perché $H$ attende ancora $M_2$: torna pronto e viene eseguito subito.</p>
+
+<p><b>5.</b> $L$ possiede $B$ e viene interrotto da un task intermedio che prende $A$. Quando arriva $H$ chiede prima $A$ e attende l'intermedio, poi chiede $B$ e attende $L$: due sezioni, due task meno urgenti. Il tetto di entrambi i lock è la priorità di $H$. $L$, preso $B$, sale a quel livello, l'intermedio non può interromperlo e non arriva mai a prendere $A$: $H$ attende solo la sezione di $L$.</p>
+
+<p><b>6.</b> Restano 3 unità e i bisogni residui sono 5, 2 e 5. $P_2$ conclude e le libere diventano 5; poi $P_1$, e sono 8; poi $P_3$. Sicuro. Con 2 unità in più a $P_3$ ne resta 1, meno di ogni bisogno residuo (5, 2, 3): non sicuro. Con una sola ne restano 2: conclude $P_2$ e sono 4; $P_3$ ne richiede 4 e conclude, portandole a 7; poi $P_1$. Sicuro.</p>
+
+<p><b>7.</b> $L$ possiede $A$ ed è al tetto $P$, pari alla priorità di $J$. A fine turno tocca a $J$, che prende $B$ e chiede $A$: deve bloccarsi. $L$ riprende e chiede $B$: ciclo. Correzioni: porre il tetto un livello sopra il massimo degli utilizzatori, oppure non ruotare la coda finché il task in esecuzione possiede un lock.</p>
+
+<p><b>8.</b> La coda non ha un proprietario: il kernel non sa che $H$ dipende dal servitore, quindi non lo alza, e un task intermedio può tenerlo fermo senza limite. Soluzioni: dare al servitore una priorità almeno pari a quella del client più urgente; far sì che il kernel, già all'invio, alzi il servitore alla priorità del richiedente: scriverla soltanto nel messaggio non basta, perché per leggerlo il servitore deve già essere in esecuzione; usare uno scambio sincrono in cui il kernel conosce entrambe le parti e trasferisce la priorità ([[cap:13]]). In alternativa si elimina il servitore e si fa eseguire il lavoro a $H$ con un mutex.</p>
+
+<p><b>9.</b> $H$ riceve <code>OS_ERR_TIMEOUT</code> dopo 2 ms, mentre a $L$ ne restavano 3. Alla scadenza $L$ torna alla priorità 5: la sua eredità proveniva solo da $H$. Da quel momento $M$, se ha ancora lavoro, lo interrompe. Nel programma occorre far avanzare anche il tick simulato, chiamando <code>OS_Time_Update</code> a ogni millisecondo, e leggere l'esito dalla variabile <code>esito</code>.</p>

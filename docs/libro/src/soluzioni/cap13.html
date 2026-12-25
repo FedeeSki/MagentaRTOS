@@ -1,0 +1,17 @@
+<p><b>1.</b> (a) Una volta, dal mittente al ricevente. (b) Due: nel posto della coda e poi nel ricevente. (c) Ancora due: il messaggio aspetta nel buffer del mittente, viene copiato nel posto liberato e poi nel ricevente.</p>
+
+<p><b>2.</b> $\lfloor 512 / 24 \rfloor = 21$ elementi. Con 512 byte, uno solo.</p>
+
+<p><b>3.</b> Il primo messaggio va direttamente al consumatore, che diventa pronto ma, meno urgente, non viene eseguito. Gli altri 19 devono stare in coda: capienza 19. Il consumatore impiega 40 ms per smaltirli, meno dei 100 ms tra le raffiche, quindi la coda non si accumula.</p>
+
+<p><b>4.</b> $2^{32} - 1$ è divisibile per 3, quindi il suo posto è 0. Il valore successivo è di nuovo 0, ancora posto 0. Il produttore scrive due volte di seguito nello stesso posto. Se il primo dei due elementi non è ancora stato letto, viene perduto, e il consumatore legge due volte il secondo; poi tutto riprende regolarmente. Con $N$ potenza di due $2^{32}$ è multiplo di $N$ e la successione dei posti resta continua.</p>
+
+<p><b>5.</b> Il comando non termina. <code>a</code> finisce e chiude il suo estremo, ma la shell ne possiede ancora uno: <code>b</code>, svuotata la pipe, attende altri dati invece di ricevere 0.</p>
+
+<p><b>6.</b> Il figlio legge e riscrive. La seconda pipe si riempie, perché il padre non la legge ancora: il figlio si blocca in scrittura e smette di leggere. La prima si riempie a sua volta e il padre si blocca in scrittura. È un ciclo di attese con due risorse, i due buffer. Rimedi: il padre alterna scritture e letture con <code>poll</code> e descrittori non bloccanti, oppure usa un thread per ciascuna direzione.</p>
+
+<p><b>7.</b> La coda è piena. Il mittente poco urgente chiama l'invio per primo e si sospende. Poi lo chiama quello urgente e si sospende anche lui. Alla ricezione successiva il posto liberato va al più urgente: il suo messaggio precede l'altro, benché inviato dopo.</p>
+
+<p><b>8.</b> I blocchi stanno in memoria allineata come richiede la MPU, ciascuno una regione a sé. Nella coda viaggia solo il numero del blocco. Il rispetto del protocollo non basta, perché i task sono isolati proprio per non doversi fidare: la cessione deve essere un'operazione del kernel, che toglie il blocco dalle regioni del mittente e lo aggiunge a quelle del destinatario prima di consegnare il messaggio. Occorrono una system call che faccia entrambe le cose in modo indivisibile, la verifica che il mittente possieda davvero il blocco, il recupero quando un task termina e l'attenzione al numero di regioni disponibili, che è limitato. Lo stesso scambio al contrario restituisce il blocco.</p>
+
+<p><b>9.</b> Sullo stesso core ogni attesa dura fino alla fine del turno: in un turno si trasferiscono al massimo 64 messaggi, la capienza dell'anello, e il resto è attesa a vuoto. Con un semaforo chi aspetta cede subito la CPU. Il costo torna a quello dei cambi di contesto, ripartiti sui messaggi trasferiti a ogni risveglio; sui core diversi invece i semafori rallentano rispetto all'attesa attiva quando la coda si svuota spesso.</p>
